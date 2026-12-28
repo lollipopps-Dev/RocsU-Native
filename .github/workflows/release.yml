@@ -7,6 +7,9 @@ permissions:
   contents: read
 concurrency:
   group: release
+env:
+  # The public fingerprint of our signing key. Android only accepts updates signed by the same key.
+  SIGNER: 9f79b9532b39cde20dd93aa8e73d3cc147ac0b5a2b3a91e04574be7c99d78fc7
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -25,6 +28,19 @@ jobs:
           echo "version $version, new: $new"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "new=$new" >> "$GITHUB_OUTPUT"
+      - name: Check the signing key
+        env:
+          KEYSTORE: ${{ secrets.ROCSU_KEYSTORE }}
+          PASSWORD: ${{ secrets.ROCSU_KEYSTORE_PASSWORD }}
+        run: |
+          [ -n "$KEYSTORE" ] || { echo "::error::The secret ROCSU_KEYSTORE is missing"; exit 1; }
+          [ -n "$PASSWORD" ] || { echo "::error::The secret ROCSU_KEYSTORE_PASSWORD is missing"; exit 1; }
+          base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/key.p12" || { echo "::error::ROCSU_KEYSTORE is not the whole text"; exit 1; }
+          # Making a signing request needs the private key, so this proves that the password opens it.
+          keytool -certreq -keystore "$RUNNER_TEMP/key.p12" -storepass:env PASSWORD -alias rocsu > /dev/null || { echo "::error::The password does not open the key"; exit 1; }
+          got=$(keytool -exportcert -keystore "$RUNNER_TEMP/key.p12" -storepass:env PASSWORD -alias rocsu | sha256sum | cut -d' ' -f1)
+          [ "$got" = "$SIGNER" ] || { echo "::error::This is a different key"; exit 1; }
+          echo "The signing key works."
   test:
     needs: check
     if: needs.check.outputs.new == 'true'
@@ -48,19 +64,15 @@ jobs:
           KEYSTORE: ${{ secrets.ROCSU_KEYSTORE }}
           ROCSU_KEYSTORE_PASSWORD: ${{ secrets.ROCSU_KEYSTORE_PASSWORD }}
         run: |
-          signing=test
-          if [ -n "$KEYSTORE" ]; then
-            base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/release.p12"
-            export ROCSU_KEYSTORE_FILE="$RUNNER_TEMP/release.p12"
-            signing=signed
-          fi
+          base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/release.p12"
+          export ROCSU_KEYSTORE_FILE="$RUNNER_TEMP/release.p12"
           scripts/build_app.sh
           mkdir out
           cp build/rocsu.apk "out/rocsu-native-$VERSION.apk"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "out/rocsu-native-$VERSION.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "out/rocsu-native-$VERSION.apk" | grep -F "$SIGNER"
           "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "out/rocsu-native-$VERSION.apk" | grep -F "versionName='$VERSION'"
           (cd out && sha256sum *.apk > "rocsu-native-$VERSION.apk.sha256")
-          python3 scripts/release.py notes "$signing" > notes.md
+          python3 scripts/release.py notes > notes.md
       - uses: actions/upload-artifact@v4
         with:
           name: release

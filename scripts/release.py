@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reads CHANGELOG.md for the automatic releases.
   release.py version               the newest version that has an app
-  release.py notes <signed|test>   the text for its release page"""
+  release.py notes                 the text for its release page"""
 import pathlib, re, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
@@ -17,10 +17,8 @@ if not news: sys.exit(f"Write what is new in {version} first")
 
 if sys.argv[1:] == ["version"]:
     print(version)
-elif len(sys.argv) == 3 and sys.argv[1] == "notes" and sys.argv[2] in ("signed", "test"):
+elif sys.argv[1:] == ["notes"]:
     repo = "https://github.com/lollipopps-Dev/RocsU-Native"
-    signing = "" if sys.argv[2] == "signed" else (
-        "\n> [!NOTE]\n> This version has a temporary signature. If Android refuses to update, uninstall the old version first.\n")
     print(f"""**RocsU Native {version}**, made by **Lollipopps-Dev**
 
 RocsU Native is a free, open-source Android app in development for ARM64 handhelds. Its goal is to take a Wii U game \
@@ -40,7 +38,7 @@ you dumped from your own console, translate its code once on your device, and ru
 3. Open **RocsU Native**.
 
 **Needs:** Android 13 or newer, an ARM64 device and Vulkan. The target devices are the AYN Thor Pro and Max.
-{signing}
+
 ## Credits
 
 - **Lollipopps-Dev**: creator and lead developer
