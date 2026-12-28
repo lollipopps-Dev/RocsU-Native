@@ -1,0 +1,122 @@
+# Architecture
+
+How RocsU Native is planned to work. **Nothing here is built yet.** Facts about other projects were
+checked in their source code on 2026-12-28 unless marked otherwise.
+
+## The big picture
+
+```
+ BUILD (once per game, on the device)
+ dump folder ─▶ RPX reader ─▶ find functions ─▶ translate ─▶ ARM64 code file (private to the app)
+ code/ content/ meta/
+
+ PLAY
+ ARM64 code file ─▶ loader ─▶ game runs ─┬─▶ Cafe OS functions (threads, files, input, sound)
+                                         └─▶ GX2 ─▶ Vulkan (shaders: Latte ─▶ SPIR-V, saved after first use)
+```
+
+| Word | Meaning |
+| --- | --- |
+| RPX / RPL | The Wii U's program file / library file |
+| Cafe OS | The Wii U's operating system. `coreinit` is its core library |
+| GX2 / Latte | The Wii U's graphics functions / its graphics chip |
+| SPIR-V | The shader format Vulkan reads |
+| Interpreter | Runs instructions one at a time. Slow, simple, good for checking |
+
+## Parts
+
+| Folder (planned) | Job | Runs on Linux? |
+| --- | --- | --- |
+| `core/loader` | Read RPX/RPL, unpack sections, link imports | Yes |
+| `core/ppc` | Decode PowerPC; the interpreter | Yes |
+| `core/translator` | Find functions, make ARM64 code, save it | Yes (its output runs under QEMU) |
+| `runtime/os` | Our versions of the Cafe OS functions | Yes |
+| `runtime/gfx` | GX2, textures, shaders, Vulkan | Yes, with a software Vulkan driver |
+| `tools/` | Command-line versions, for tests | Yes |
+| `android/` | App: game picker, build screen, controls, logs | No |
+
+## Main decisions
+
+### 1. Make ARM64 code directly; do not ship a compiler
+XenonRecomp turns PowerPC into C++ and needs a PC compiler afterwards. Doing that on a handheld means
+shipping a large compiler and long, memory-hungry builds. We go PowerPC → a small in-between form → ARM64,
+with the [xbyak_aarch64](https://github.com/fujitsu/xbyak_aarch64) library (Apache-2.0). Cemu uses the same
+library. *Cost:* we must do our own optimizing, so early code will be slow.
+
+### 2. The interpreter comes first and stays
+It has two jobs: a **reference** to compare translated code against, and a **safety net** for code the build
+could not find ahead of time (for example, a jump whose target is only known while playing). Every use is
+logged, so we can measure how much the "once" in "translate once" really covers.
+
+### 3. Memory
+Wii U addresses are 32-bit. We reserve a 4 GB range of address space (reserved, not used RAM) and add each
+game address to its start. The game's memory stays big-endian; every read and write swaps bytes with ARM64's
+`REV` family. Texture and vertex data follow the byte order set by the game's GX2 state.
+
+### 4. Paired singles
+A Wii U float register can hold two numbers at once. We store both as 64-bit doubles, as the first version,
+because the chip keeps extra precision in places. Special cases (rounding, `ps_madds`, the `psq_l`/`psq_st`
+packed formats) follow the public IBM 750CL manual. QEMU cannot check these: a `ps_add` test crashed it.
+We check them with hand-worked answers from the manual and by comparing with Cemu's and decaf's interpreters.
+
+### 5. Running the code on Android
+Generated code is stored in the app's private folder, never on the SD card, where other apps could change it.
+Its hash is checked, it is loaded into memory, and memory is never writable and executable in the same mapping.
+Cemu's Android fork WatermelonU makes and runs code in its process with a current Android target (35), so
+this is possible. We still test it on the Thor early, in 0.0.2-a.
+
+A build is reused only if the game hash, the translator version and the settings all match.
+
+### 6. Cafe OS: replace, do not translate
+Game code (the RPX, and RPLs in the dump) is translated. Nintendo's system libraries are **replaced** by our
+own functions, so no console firmware is needed. rpxrecomp shows the other way: it can translate the console's
+own libraries, but needs a system dump and decrypted firmware. We will not require that.
+
+The Wii U has three CPU cores with its own thread rules. We start with strict, predictable scheduling and loosen
+it only when measured.
+
+### 7. Graphics
+- GX2 calls are recorded into a command list, then a separate thread replays it on Vulkan.
+- **Shaders:** adapt Cemu's Latte decompiler (MPL-2.0). It writes GLSL, which glslang turns into SPIR-V. decaf-emu
+  has a direct Latte → SPIR-V translator (GPL-3.0-or-later); it is our second choice and a useful cross-check.
+- The final form of a shader depends on settings seen only during play. Shaders are therefore translated on
+  first use and saved. Expect stutter on a first play.
+- **Texture layout ("tiling"):** Wii U textures are shuffled in memory. Adapt Cemu's or decaf's unshuffling code.
+
+### 8. Game files
+Input is a decrypted dump folder with `code/`, `content/` and `meta/`. Encrypted files and disc images are refused
+with a clear message. Keys are never needed or read.
+
+### 9. Two chips in the Thor family
+Most Thor models have a Snapdragon 8 Gen 2 (Adreno 740). The Thor Lite is reported to have a Snapdragon 865
+(Adreno 650) (from press listings, not checked). We build for ARMv8.2, ask Vulkan what it supports, and
+avoid assuming a memory page size of 4 KB, since newer Android versions can use 16 KB.
+
+## What we learned from other projects
+
+| Project | License checked | What it teaches us | Can we reuse code? |
+| --- | --- | --- | --- |
+| [Peanuts Native](https://github.com/igawa6/peanuts-native) | GPL-3.0-or-later; whole APK GPL-3.0 only; some parts MIT | App flow, build steps, logs, second screen, profiles. **Its translator does not help:** Switch games are already ARM64, so it only patches code | Yes, per file, with notices |
+| [Cemu](https://github.com/cemu-project/Cemu) | MPL-2.0 | The best reference: Cafe OS, GX2, shaders, tiling, and a PowerPC → ARM64 translator | Yes. Its files stay MPL-2.0. No source file was found marked "Incompatible With Secondary Licenses", which would forbid mixing with GPL |
+| [decaf-emu](https://github.com/decaf-emu/decaf-emu) | GPL-3.0-or-later; bundled parts vary | Clear interpreter, direct SPIR-V shaders, PowerPC tests. Last commit 2023 | Yes, with notices |
+| [XenonRecomp](https://github.com/hedge-dev/XenonRecomp) | MIT; its bundled GNU disassembler has its own license | Finding functions and jump tables; its known limits. Xbox 360 has different vector instructions | Yes for MIT files; check `thirdparty/` separately |
+| [rpxrecomp](https://github.com/sunryze-git/rpxrecomp) | GPL-2.0-or-later | **Closest to us**: a Wii U recompiler for Linux PCs. It lists 3 of 7 games reaching gameplay; Captain Toad is not listed | Yes (used under version 3), with notices |
+| [WatermelonU](https://github.com/SapphireRhodonite/Cemu) | MPL-2.0 (Cemu fork) | Cemu on Android with dual screen; ARM64 fixes | Yes, as for Cemu |
+| [wut](https://github.com/devkitPro/wut) | zlib | Community-made headers naming Cafe OS functions; toolkit for homebrew | Yes |
+| [CafeRecomp](https://github.com/hardkiller2565123123/CafeRecomp) | Mixed: MPL-2.0 and GPL-3.0 parts | Another PC Wii U recompiler | Reference only for now |
+| [nWiiURecomp](https://github.com/BlackLineInteractive/nWiiURecomp) | **None usable**: its LICENSE file only says "404: Not Found" | Another PC Wii U recompiler | **No** |
+
+This is a careful reading, not legal advice. Compatible licenses still need credit: see the rules in CLAUDE.md.
+
+## How we test
+
+| Level | Where | What it proves |
+| --- | --- | --- |
+| Instruction tests | Linux | Interpreter matches QEMU (normal instructions) or the manual (paired singles) |
+| Comparison tests | Linux, with ARM64 code under QEMU | Translated code gives the same registers and memory as the interpreter |
+| Our own homebrew | Linux, then Thor | The parts work together, with no Nintendo files |
+| Real game | **Only on the user's Thor** | The game works. The log comes back; game files never do |
+
+Checked in this project's Linux container: PowerPC code with paired singles can be assembled, normal PowerPC and
+ARM64 programs run under QEMU, generated ARM64 code can be made and run, and 4 GB can be reserved.
+**Not checked:** anything on a Thor, building an Android app, building a Wii U homebrew file.
