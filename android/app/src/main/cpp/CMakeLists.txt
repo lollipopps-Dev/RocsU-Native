@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.22)
+project(rocsu_app LANGUAGES C CXX)
+add_subdirectory(../../../../.. rocsu)
+add_library(rocsu_app SHARED app.cpp)
+target_compile_features(rocsu_app PRIVATE cxx_std_20)
+target_link_libraries(rocsu_app rocsu vulkan)

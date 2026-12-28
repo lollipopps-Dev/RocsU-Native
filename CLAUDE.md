@@ -63,6 +63,7 @@ Never put an AI model name in the repository's code or documents.
 ## Commands
 
 - Everything (builds for PC and ARM64, runs all tests on both, about a minute the first time): `scripts/test.sh`
+- Android app, into `build/rocsu.apk`: `scripts/build_app.sh` (needs `ANDROID_HOME`; versions are in the script)
 - One test: `ctest --test-dir build/arm64 -R translator_fast_path --output-on-failure` (or `build/pc`)
 - Look inside a program: `build/pc/rocsu-cli info file.rpx`
 - Paired singles against Cemu: `scripts/compare_with_cemu.sh`

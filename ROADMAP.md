@@ -1,7 +1,7 @@
 # Roadmap
 
 Same goals and order as the [README](README.md#roadmap). README's 0.0.1 to 0.0.3 keep their meaning but are split
-into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). Next: 0.0.2-a.** Steps without a mark are not started.
+into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). Next: 0.0.2-a, which is built but not tested: it needs a run on the Thor.** Steps without a mark are not started.
 
 Rules: do one step at a time. **Pass** means every part of the test passes. If a step fails, fix it or change the plan
 together; do not skip it. 🐧 = tested on Linux. 📱 = you test it on the Thor.
@@ -48,7 +48,7 @@ Known gaps, on purpose for now:
 
 | Step | Build | Pass if | Fail if |
 | --- | --- | --- | --- |
-| **0.0.2-a** 📱 | Tiny app: device facts, plus "can it run code we generate?" | On your Thor it shows model, Android, memory and Vulkan version, and generated code returns the right number | Android refuses to run it. **Then we stop and rethink** |
+| ⏳ **0.0.2-a** 📱 | Tiny app: device facts, plus "can it run code we generate?" | On your Thor it shows model, Android, memory and Vulkan version, and generated code returns the right number | Android refuses to run it. **Then we stop and rethink** |
 | **0.0.2-b** 📱 | The translator inside the app | The Thor passes the same tests as Linux, and the homebrew prints the same checksum | Any difference |
 | **0.0.2-c** 📱 | Game picker, build screen, log export, all usable by gamepad | Without touching the screen: pick the homebrew folder, build, run, export the log. Cancel and retry both work | Any step needs touch, or the app crashes |
 
