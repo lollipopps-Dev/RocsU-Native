@@ -1,0 +1,34 @@
+cmake_minimum_required(VERSION 3.22)
+project(rocsu LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+option(ROCSU_SANITIZE "Find memory mistakes while testing" OFF)
+if(ROCSU_SANITIZE)
+  add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
+add_library(rocsu_third_party STATIC third_party/xbyak_aarch64/src/xbyak_aarch64_impl.cpp third_party/puff/puff.c)
+target_include_directories(rocsu_third_party SYSTEM PUBLIC third_party/xbyak_aarch64 third_party/xbyak_aarch64/xbyak_aarch64)
+target_compile_options(rocsu_third_party PRIVATE -w -fno-sanitize=all)
+
+add_library(rocsu STATIC
+  core/selftest.cpp core/loader/rpx.cpp core/ppc/decode.cpp core/ppc/estimate.cpp core/ppc/interpreter.cpp
+  core/translator/translate.cpp core/translator/savefile.cpp core/translator/sha256.cpp core/translator/run.cpp)
+target_link_libraries(rocsu PUBLIC rocsu_third_party)
+target_compile_options(rocsu PRIVATE -Wall -Wextra)
+# The interpreter changes the rounding mode, and must not merge a multiply and an add by itself.
+set_source_files_properties(core/ppc/interpreter.cpp PROPERTIES COMPILE_OPTIONS "-frounding-math;-ffp-contract=off")
+
+if(ANDROID)
+  return()  # the app only needs the library
+endif()
+
+add_executable(rocsu-cli tools/rocsu.cpp)
+target_link_libraries(rocsu-cli rocsu)
+
+enable_testing()
+include(tests/tests.cmake)

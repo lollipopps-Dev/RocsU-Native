@@ -52,6 +52,11 @@ mlc.bin
 /saves/
 *.dmp
 
+# The key that signs our app. Whoever has it can fake our updates
+*.jks
+*.keystore
+*.p12
+
 # --- Build output ---
 /build/
 /build-*/

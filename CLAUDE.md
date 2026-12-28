@@ -14,7 +14,7 @@ so say "not tested" for the Pro's 12 GB. Do not spend time on the Lite or Base.
 **Read first:** [README.md](README.md) (the promise to users), [ARCHITECTURE.md](ARCHITECTURE.md)
 (how it works, and why), [ROADMAP.md](ROADMAP.md) (what to do next). If they disagree, stop and ask.
 
-**Status:** planning. No code exists. Do not write app or translator code until the user approves the plan.
+**Status:** the user approved the plan on 2026-12-28. 0.0.1 is done on Linux. Current step: see ROADMAP.md.
 
 ## Never
 
@@ -60,6 +60,22 @@ The user has approved adapting Cemu's graphics and system code, with credit.
 Commit and push only to the branch given for the session. Open a pull request only when asked.
 Never put an AI model name in the repository's code or documents.
 
+## Releases
+
+The user wants every update released to the public by itself (2026-12-28). `.github/workflows/release.yml` does it: a push
+whose newest version in `CHANGELOG.md` is not released yet is tested, built, tagged and published.
+So **adding a version there publishes it**. Give it a higher build number and an honest "what's new" in simple words, with
+what is Tested and Not tested. Never commit the signing key. Always credit Lollipopps-Dev as the creator.
+
 ## Commands
 
-None yet. Add the real build and test commands here in step 0.0.1-a.
+- Everything (builds for PC and ARM64, runs all tests on both, about a minute the first time): `scripts/test.sh`
+- Android app, into `build/rocsu.apk`: `scripts/build_app.sh` (needs `ANDROID_HOME`; versions are in the script)
+- One test: `ctest --test-dir build/arm64 -R translator_fast_path --output-on-failure` (or `build/pc`)
+- Look inside a program: `build/pc/rocsu-cli info file.rpx`
+- Paired singles against Cemu: `scripts/compare_with_cemu.sh`
+- Before every commit: `scripts/check_forbidden.sh`
+
+Tests that must stay strict: a new instruction goes in `core/ppc/opcodes.def`, the interpreter and the translator;
+the random tests then pick it up by themselves. If the generated code changes, raise `TRANSLATOR_VERSION`.
+After changing the translator, plant a bug once and see a test fail.

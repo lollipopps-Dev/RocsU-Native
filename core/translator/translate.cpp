@@ -1,0 +1,621 @@
+// First version: correct before fast. Every guest register lives in memory (State), and each instruction
+// loads what it needs and stores what it changes. So a jump may land on any instruction.
+//
+// Host registers while guest code runs:
+//   x19 State   x20 guest memory   x21 jump table   x22 code start   w23 text base   w24 text size
+//   x0-x16, d0-d7, d16-d17: free for one instruction
+//
+// When a rare case needs exact care (NaN, unusual numbers), the code calls the interpreter for that
+// one instruction. State is untouched until the result is known to be right, so this is always safe.
+#include "translate.h"
+#include <memory>
+#include "../ppc/decode.h"
+#include "../ppc/state.h"
+#include "xbyak_aarch64/xbyak_aarch64.h"
+
+namespace rocsu {
+namespace {
+using namespace Xbyak_aarch64;
+
+#define FIELD(f) uint32_t(offsetof(State, f))
+constexpr uint32_t gprAt(uint32_t r) { return FIELD(gpr) + r * 4; }
+constexpr uint32_t fprAt(uint32_t r, uint32_t half) { return FIELD(fpr) + r * 16 + half * 8; }
+
+class Emitter : public CodeGenerator {
+ public:
+  Emitter(const uint8_t* mem, uint32_t base, uint32_t size, Translation& t)
+      : CodeGenerator(4096, AutoGrow), mem_(mem), base_(base), size_(size), t_(t) {}
+
+  void all() {
+    wayIn();
+    const uint32_t n = size_ / 4;
+    // Direct jump targets get a label.
+    for (uint32_t k = 0; k < n; k++) {
+      uint32_t to;
+      if (directTarget(k, to) && inText(to)) labels_.try_emplace(to, std::make_unique<Label>());
+    }
+    t_.jumpTable.resize(n);
+    for (uint32_t k = 0; k < n; k++) {
+      pc_ = base_ + k * 4;
+      if (auto it = labels_.find(pc_); it != labels_.end()) L(*it->second);
+      t_.jumpTable[k] = uint32_t(getSize());
+      word_ = rd32(mem_, pc_);
+      i_ = Insn{word_};
+      op_ = decode(word_);
+      one();
+      // Rare-case code goes out of the way, but near enough for a conditional jump (1 MB) to reach.
+      if (!rare_.empty() && getSize() - rareSince_ > 256 * 1024) flushRare(true);
+    }
+    // Running past the end of the code.
+    mov(w0, base_ + size_);
+    b(leaveJump_);
+    flushRare(false);
+    ready();
+    t_.code.assign(getCode(), getCode() + getSize());
+  }
+
+ private:
+  // --- small helpers -------------------------------------------------------------------------
+  void lg(const WReg& r, uint32_t g) { ldr(r, ptr(x19, gprAt(g))); }
+  void sg(const WReg& r, uint32_t g) { str(r, ptr(x19, gprAt(g))); }
+  void ls(const WReg& r, uint32_t field) { ldr(r, ptr(x19, field)); }
+  void ss(const WReg& r, uint32_t field) { str(r, ptr(x19, field)); }
+  void lf(const DReg& r, uint32_t f, uint32_t half) { ldr(r, ptr(x19, fprAt(f, half))); }
+  void sf(const DReg& r, uint32_t f, uint32_t half) { str(r, ptr(x19, fprAt(f, half))); }
+  void imm(const WReg& r, uint32_t v) {
+    if ((v >> 16) == 0) movz(r, v);
+    else if ((v & 0xFFFF) == 0) movz(r, v >> 16, 16);
+    else if ((v >> 16) == 0xFFFF) movn(r, ~v & 0xFFFF);
+    else { movz(r, v & 0xFFFF); movk(r, v >> 16, 16); }
+  }
+  bool inText(uint32_t a) const { return a - base_ < size_ && !(a & 3); }
+  bool directTarget(uint32_t k, uint32_t& to) const {
+    uint32_t w = rd32(mem_, base_ + k * 4), pc = base_ + k * 4;
+    Insn i{w};
+    Op op = decode(w);
+    if (op == Op::B) to = (w & 2 ? 0 : pc) + i.li();
+    else if (op == Op::BC) to = (w & 2 ? 0 : pc) + i.bd();
+    else return false;
+    return true;
+  }
+
+  // The way in: x0 = State. Comes back with the reason in w0, and s.pc set.
+  void wayIn() {
+    stp(x29, x30, pre_ptr(sp, -96));
+    stp(x19, x20, ptr(sp, 16)); stp(x21, x22, ptr(sp, 32)); stp(x23, x24, ptr(sp, 48));
+    mov(x19, x0);
+    ldr(x20, ptr(x19, FIELD(mem))); ldr(x21, ptr(x19, FIELD(jumpTable))); ldr(x22, ptr(x19, FIELD(codeBase)));
+    ls(w23, FIELD(textBase)); ls(w24, FIELD(textSize));
+    ls(w0, FIELD(pc));
+    L(jump_);  // w0 = guest address to go to
+    sub(w1, w0, w23);
+    cmp(w1, w24);
+    b(HS, leaveJump_);
+    tst(w1, 3);
+    b(NE, leaveJump_);
+    ldr(w1, ptr(x21, x1));
+    cbz(w1, leaveJump_);
+    add(x1, x22, x1);
+    br(x1);
+    L(leaveJump_);
+    ss(w0, FIELD(pc));
+    mov(w0, uint32_t(Stop::Jump));
+    L(leave_);  // w0 = reason
+    ldp(x19, x20, ptr(sp, 16)); ldp(x21, x22, ptr(sp, 32)); ldp(x23, x24, ptr(sp, 48));
+    ldp(x29, x30, post_ptr(sp, 96));
+    ret();
+  }
+
+  // --- calling the interpreter for one instruction ------------------------------------------------
+  void callHelper(uint32_t pc, uint32_t word) {
+    imm(w1, pc);
+    ss(w1, FIELD(pc));
+    imm(w1, word);
+    mov(x0, x19);
+    ldr(x16, ptr(x19, FIELD(slow)));
+    blr(x16);
+    Label fine;
+    cbz(w0, fine);
+    b(leave_);  // a conditional jump only reaches 1 MB; this one reaches 128 MB
+    L(fine);
+  }
+  void helper() { callHelper(pc_, word_); t_.viaHelper[info(op_).name]++; helped_ = true; }
+
+  struct Rare { std::unique_ptr<Label> from, back; uint32_t pc, word; };
+  // The place to jump to when this instruction needs the interpreter after all.
+  Label& rare() {
+    if (rare_.empty()) rareSince_ = getSize();
+    if (rare_.empty() || rare_.back().pc != pc_) rare_.push_back({std::make_unique<Label>(), std::make_unique<Label>(), pc_, word_});
+    return *rare_.back().from;
+  }
+  void endRare() { if (!rare_.empty() && rare_.back().pc == pc_) L(*rare_.back().back); }
+  void flushRare(bool jumpOver) {
+    if (rare_.empty()) return;
+    Label over;
+    if (jumpOver) b(over);
+    for (Rare& r : rare_) { L(*r.from); callHelper(r.pc, r.word); b(*r.back); }
+    L(over);
+    rare_.clear();
+  }
+
+  // --- whole numbers --------------------------------------------------------------------------
+  // CR0 from w (compared with zero) and the SO bit.
+  void record(const WReg& w) { cmp(w, 0); mov(w8, 8); crFromFlags(0, LT, true); }
+  // After a compare: writes field n. `less` is the ARM condition for "less than".
+  void crFromFlags(uint32_t n, Cond less, bool loaded = false) {
+    if (!loaded) mov(w8, 8);
+    mov(w9, 4); mov(w10, 2);
+    csel(w9, w10, w9, EQ);
+    csel(w8, w8, w9, less);
+    ls(w10, FIELD(xer));
+    orr(w8, w8, w10, LSR, 31);
+    putCrf(n, w8);
+  }
+  void putCrf(uint32_t n, const WReg& v) { ls(w9, FIELD(cr)); bfi(w9, v, 28 - 4 * n, 4); ss(w9, FIELD(cr)); }
+  void setCa(const WReg& bit) { ls(w9, FIELD(xer)); bfi(w9, bit, 29, 1); ss(w9, FIELD(xer)); }
+  void getCa(const WReg& r) { ls(r, FIELD(xer)); ubfx(r, r, 29, 1); }
+  void toD(const WReg& v) { sg(v, i_.d()); if (i_.rc()) record(v); }
+  void toA(const WReg& v) { sg(v, i_.a()); if (i_.rc()) record(v); }
+
+  // w0 + w1 + carry (none, a constant 1, or the CA bit)
+  enum class Carry { No, One, Ca };
+  void sum(Carry c, bool setsCa) {
+    if (i_.oe()) return helper();
+    if (!setsCa && c == Carry::No) add(w0, w0, w1);
+    else {
+      add(x0, x0, x1);
+      if (c == Carry::One) add(x0, x0, 1);
+      if (c == Carry::Ca) { getCa(w2); add(x0, x0, x2); }
+      if (setsCa) { lsr(x3, x0, 32); setCa(w3); }
+    }
+    toD(w0);
+  }
+  void ab() { lg(w0, i_.a()); lg(w1, i_.b()); }
+  void sb() { lg(w0, i_.d()); lg(w1, i_.b()); }
+
+  // --- addresses: result in x0 -------------------------------------------------------------------
+  void eaD(int32_t off) {
+    if (!i_.a()) return imm(w0, uint32_t(off));
+    lg(w0, i_.a());
+    if (off > 0 && off < 4096) add(w0, w0, off);
+    else if (off < 0 && off > -4096) sub(w0, w0, -off);
+    else if (off) { imm(w1, uint32_t(off)); add(w0, w0, w1); }
+  }
+  void eaX() { lg(w0, i_.b()); if (i_.a()) { lg(w1, i_.a()); add(w0, w0, w1); } }
+  AdrReg at() { return ptr(x20, x0); }
+
+  template <class F> void load(bool x, bool update, F f) {
+    if (x) eaX(); else eaD(i_.simm());
+    f();
+    sg(w1, i_.d());
+    if (update) sg(w0, i_.a());
+  }
+  template <class F> void store(bool x, bool update, F f) {
+    if (x) eaX(); else eaD(i_.simm());
+    lg(w1, i_.d());
+    f();
+    if (update) sg(w0, i_.a());
+  }
+
+  // --- floats ------------------------------------------------------------------------------------
+  // Single in w1 -> double in d. A NaN takes the rare path, because converting would change it.
+  void widen(const DReg& d, const SReg& s) { fcmp(s, s); b(VS, rare()); fcvt(d, s); }
+  // Double from State -> single in s. Anything that does not fit exactly takes the rare path.
+  // Careful: s0 and d0 are the same register, so the double must live in another one (d16 and up).
+  void narrow(const SReg& s, uint32_t f, uint32_t half) {
+    lf(d16, f, half); fcvt(s, d16); fcvt(d17, s); fcmp(d17, d16); b(NE, rare());
+  }
+
+  void loadSingle(bool x, bool update) {
+    if (x) eaX(); else eaD(i_.simm());
+    ldr(w1, at()); rev(w1, w1); fmov(s0, w1);
+    widen(d0, s0);
+    sf(d0, i_.d(), 0); sf(d0, i_.d(), 1);
+    if (update) sg(w0, i_.a());
+  }
+  void storeSingle(bool x, bool update) {
+    if (x) eaX(); else eaD(i_.simm());
+    narrow(s0, i_.d(), 0);
+    fmov(w1, s0); rev(w1, w1); str(w1, at());
+    if (update) sg(w0, i_.a());
+  }
+  void loadDouble(bool x, bool update) {
+    if (x) eaX(); else eaD(i_.simm());
+    ldr(x1, at()); rev(x1, x1); str(x1, ptr(x19, fprAt(i_.d(), 0)));
+    if (update) sg(w0, i_.a());
+  }
+  void storeDouble(bool x, bool update) {
+    if (x) eaX(); else eaD(i_.simm());
+    ldr(x1, ptr(x19, fprAt(i_.d(), 0))); rev(x1, x1); str(x1, at());
+    if (update) sg(w0, i_.a());
+  }
+
+  enum class Fp { Add, Sub, Mul, Div, Madd, Msub, Nmadd, Nmsub };
+  template <class R> void fpOp(Fp op, const R& r, const R& a, const R& b, const R& c) {
+    switch (op) {
+      case Fp::Add: fadd(r, a, b); break;
+      case Fp::Sub: fsub(r, a, b); break;
+      case Fp::Mul: fmul(r, a, c); break;
+      case Fp::Div: fdiv(r, a, b); break;
+      case Fp::Madd: fmadd(r, a, c, b); break;
+      case Fp::Msub: fnmsub(r, a, c, b); break;                    // ARM's name for a*c - b
+      case Fp::Nmadd: fmadd(r, a, c, b); fneg(r, r); break;        // sign flips after rounding
+      case Fp::Nmsub: fnmsub(r, a, c, b); fneg(r, r); break;
+    }
+    fcmp(r, r);
+    this->b(VS, rare());  // NaN: which one comes out has its own rules
+  }
+  static bool hasB(Fp op) { return op != Fp::Mul; }
+  static bool hasC(Fp op) { return op != Fp::Add && op != Fp::Sub && op != Fp::Div; }
+
+  void arithDouble(Fp op) {
+    lf(d0, i_.a(), 0);
+    if (hasB(op)) lf(d1, i_.b(), 0);
+    if (hasC(op)) lf(d2, i_.c(), 0);
+    fpOp(op, d3, d0, d1, d2);
+    sf(d3, i_.d(), 0);
+  }
+  // Inputs that are real singles give exactly the chip's result with ARM's single-precision maths.
+  void half(Fp op, const SReg& r, uint32_t ha, uint32_t hb, uint32_t hc) {
+    narrow(s0, i_.a(), ha);
+    if (hasB(op)) narrow(s1, i_.b(), hb);
+    if (hasC(op)) narrow(s2, i_.c(), hc);
+    fpOp(op, r, s0, s1, s2);
+  }
+  void arithSingle(Fp op) { half(op, s3, 0, 0, 0); fcvt(d3, s3); sf(d3, i_.d(), 0); sf(d3, i_.d(), 1); }
+  void arithPair(Fp op, uint32_t c0 = 0, uint32_t c1 = 1) {
+    half(op, s3, 0, 0, c0); half(op, s4, 1, 1, c1);
+    fcvt(d3, s3); fcvt(d4, s4);
+    sf(d3, i_.d(), 0); sf(d4, i_.d(), 1);
+  }
+  void sumPair(bool first) {
+    narrow(s0, i_.a(), 0); narrow(s1, i_.b(), 1);
+    fpOp(Fp::Add, s3, s0, s1, s1);
+    narrow(s4, i_.c(), first ? 1 : 0);
+    fcvt(d3, s3); fcvt(d4, s4);
+    sf(first ? d3 : d4, i_.d(), 0); sf(first ? d4 : d3, i_.d(), 1);
+  }
+  void move(uint32_t from, uint32_t halves, int sign) {  // sign: 0 copy, 1 flip, 2 clear, 3 set
+    for (uint32_t h = 0; h < halves; h++) {
+      const DReg r = h ? d1 : d0;
+      lf(r, from, h);
+      if (sign == 1) fneg(r, r);
+      if (sign >= 2) fabs(r, r);
+      if (sign == 3) fneg(r, r);
+    }
+    for (uint32_t h = 0; h < halves; h++) sf(h ? d1 : d0, i_.d(), h);
+  }
+  void merge(uint32_t ha, uint32_t hb) { lf(d0, i_.a(), ha); lf(d1, i_.b(), hb); sf(d0, i_.d(), 0); sf(d1, i_.d(), 1); }
+  void select(uint32_t halves) {
+    for (uint32_t h = 0; h < halves; h++) { lf(d0, i_.a(), h); lf(d1, i_.b(), h); lf(d2, i_.c(), h); fcmp(d0, 0.0); fcsel(h ? d4 : d3, d2, d1, GE); }
+    sf(d3, i_.d(), 0);
+    if (halves == 2) sf(d4, i_.d(), 1);
+  }
+  void compareFloat(uint32_t h) {
+    lf(d0, i_.a(), h); lf(d1, i_.b(), h);
+    fcmp(d0, d1);
+    mov(w8, 8); mov(w9, 4); mov(w10, 2); mov(w11, 1);
+    csel(w9, w10, w9, EQ); csel(w8, w8, w9, MI); csel(w8, w11, w8, VS);
+    putCrf(i_.crf(), w8);
+    ls(w9, FIELD(fpscr)); bfi(w9, w8, 12, 4); ss(w9, FIELD(fpscr));
+  }
+  // Plain-float format only; the packed formats take the rare path.
+  void quant(bool x, bool isLoad, bool update) {
+    uint32_t q = x ? word_ >> 7 & 7 : word_ >> 12 & 7;
+    bool one = x ? word_ >> 10 & 1 : word_ >> 15 & 1;
+    ls(w2, FIELD(gqr) + 4 * q);
+    tst(w2, isLoad ? 0x70000 : 7);
+    b(NE, rare());
+    if (x) eaX(); else eaD(int32_t(word_ << 20) >> 20);
+    for (uint32_t h = 0; h < (one ? 1u : 2u); h++) {
+      const DReg d = h ? d1 : d0; const SReg s = h ? s1 : s0; const WReg w = h ? w4 : w3;
+      if (isLoad) {
+        if (h) { add(w5, w0, 4); ldr(w, ptr(x20, x5)); } else ldr(w, at());
+        rev(w, w); fmov(s, w); widen(d, s);
+      } else {
+        narrow(s, i_.d(), h); fmov(w, s);
+        tst(w, 0x7F800000); this->b(EQ, rare());  // zero and denormals: flushed there
+        rev(w, w);
+      }
+    }
+    if (isLoad) {
+      if (one) fmov(d1, 1.0);
+      sf(d0, i_.d(), 0); sf(d1, i_.d(), 1);
+    } else {
+      str(w3, at());
+      if (!one) { add(w5, w0, 4); str(w4, ptr(x20, x5)); }
+    }
+    if (update) sg(w0, i_.a());
+  }
+
+  // --- jumps -------------------------------------------------------------------------------------
+  void go(uint32_t to) {
+    if (auto it = labels_.find(to); it != labels_.end()) b(*it->second);
+    else { imm(w0, to); b(jump_); }
+  }
+  void link() { imm(w1, pc_ + 4); ss(w1, FIELD(lr)); }
+  void branch() {
+    if (op_ == Op::B) {
+      if (i_.rc()) link();
+      return go((word_ & 2 ? 0 : pc_) + i_.li());
+    }
+    const uint32_t bo = i_.d();
+    Label skip;
+    if (op_ == Op::BCLR) ls(w0, FIELD(lr));  // before LR changes
+    // CTR changes even if the other half of the condition fails.
+    if (!(bo & 4)) { ls(w2, FIELD(ctr)); sub(w2, w2, 1); ss(w2, FIELD(ctr)); }
+    if (i_.rc()) link();
+    if (op_ == Op::BCCTR) ls(w0, FIELD(ctr));
+    if (!(bo & 4)) { if (bo & 2) cbnz(w2, skip); else cbz(w2, skip); }
+    if (!(bo & 16)) {
+      ls(w3, FIELD(cr));
+      tst(w3, 0x80000000u >> i_.a());
+      b(bo & 8 ? EQ : NE, skip);
+    }
+    if (op_ == Op::BC) go((word_ & 2 ? 0 : pc_) + i_.bd());
+    else { and_(w0, w0, ~3u); b(jump_); }
+    L(skip);
+  }
+
+  void one();
+
+  const uint8_t* mem_;
+  uint32_t base_, size_;
+  Translation& t_;
+  std::map<uint32_t, std::unique_ptr<Label>> labels_;
+  std::vector<Rare> rare_;
+  size_t rareSince_ = 0;
+  Label jump_, leaveJump_, leave_;
+  uint32_t pc_ = 0, word_ = 0;
+  Insn i_{};
+  Op op_ = Op::Unknown;
+  bool helped_ = false;
+};
+
+void Emitter::one() {
+  helped_ = false;
+  const uint32_t D = i_.d(), A = i_.a(), B = i_.b();
+  switch (op_) {
+    case Op::Unknown: case Op::Count:
+      t_.unknown[word_]++;
+      imm(w1, pc_); ss(w1, FIELD(pc)); mov(w0, uint32_t(Stop::Unknown)); b(leave_);
+      return;
+
+    case Op::ADDI: eaD(i_.simm()); sg(w0, D); break;
+    case Op::ADDIS: eaD(int32_t(word_ << 16)); sg(w0, D); break;
+    case Op::ADDIC: case Op::ADDIC_RC:
+      lg(w0, A); imm(w1, uint32_t(i_.simm())); add(x0, x0, x1);
+      lsr(x3, x0, 32); setCa(w3); sg(w0, D);
+      if (op_ == Op::ADDIC_RC) record(w0);
+      break;
+    case Op::SUBFIC:
+      lg(w0, A); mvn(w0, w0); imm(w1, uint32_t(i_.simm())); add(x0, x0, x1); add(x0, x0, 1);
+      lsr(x3, x0, 32); setCa(w3); sg(w0, D);
+      break;
+    case Op::MULLI: lg(w0, A); imm(w1, uint32_t(i_.simm())); mul(w0, w0, w1); sg(w0, D); break;
+    case Op::ORI: case Op::ORIS: case Op::XORI: case Op::XORIS: case Op::ANDI_RC: case Op::ANDIS_RC: {
+      bool high = op_ == Op::ORIS || op_ == Op::XORIS || op_ == Op::ANDIS_RC;
+      uint32_t v = high ? i_.uimm() << 16 : i_.uimm();
+      if (op_ == Op::ORI && !v && D == A) break;  // nop
+      lg(w0, D);
+      if (op_ == Op::ANDI_RC || op_ == Op::ANDIS_RC) { imm(w1, v); and_(w0, w0, w1); sg(w0, A); record(w0); break; }
+      if (v) { imm(w1, v); if (op_ == Op::ORI || op_ == Op::ORIS) orr(w0, w0, w1); else eor(w0, w0, w1); }
+      sg(w0, A);
+      break;
+    }
+    case Op::CMPI: lg(w0, A); imm(w1, uint32_t(i_.simm())); cmp(w0, w1); crFromFlags(i_.crf(), LT); break;
+    case Op::CMPLI: lg(w0, A); imm(w1, i_.uimm()); cmp(w0, w1); crFromFlags(i_.crf(), LO); break;
+    case Op::CMP: ab(); cmp(w0, w1); crFromFlags(i_.crf(), LT); break;
+    case Op::CMPL: ab(); cmp(w0, w1); crFromFlags(i_.crf(), LO); break;
+
+    case Op::ADD: ab(); sum(Carry::No, false); break;
+    case Op::ADDC: ab(); sum(Carry::No, true); break;
+    case Op::ADDE: ab(); sum(Carry::Ca, true); break;
+    case Op::ADDZE: lg(w0, A); mov(w1, 0); sum(Carry::Ca, true); break;
+    case Op::ADDME: lg(w0, A); imm(w1, ~0u); sum(Carry::Ca, true); break;
+    case Op::SUBF: ab(); mvn(w0, w0); sum(Carry::One, false); break;
+    case Op::SUBFC: ab(); mvn(w0, w0); sum(Carry::One, true); break;
+    case Op::SUBFE: ab(); mvn(w0, w0); sum(Carry::Ca, true); break;
+    case Op::SUBFZE: lg(w0, A); mvn(w0, w0); mov(w1, 0); sum(Carry::Ca, true); break;
+    case Op::SUBFME: lg(w0, A); mvn(w0, w0); imm(w1, ~0u); sum(Carry::Ca, true); break;
+    case Op::NEG: lg(w0, A); mvn(w0, w0); mov(w1, 0); sum(Carry::One, false); break;
+    case Op::MULLW: if (i_.oe()) { helper(); break; } ab(); mul(w0, w0, w1); toD(w0); break;
+    case Op::MULHW: ab(); smull(x0, w0, w1); lsr(x0, x0, 32); toD(w0); break;
+    case Op::MULHWU: ab(); umull(x0, w0, w1); lsr(x0, x0, 32); toD(w0); break;
+    case Op::DIVW: case Op::DIVWU:
+      if (i_.oe()) { helper(); break; }
+      ab();
+      cbz(w1, rare());
+      if (op_ == Op::DIVW) {
+        Label fine;
+        cmn(w1, 1); b(NE, fine);                               // dividing by -1?
+        imm(w2, 0x80000000); cmp(w0, w2); b(EQ, rare());       // the one that overflows
+        L(fine);
+        sdiv(w0, w0, w1);
+      } else udiv(w0, w0, w1);
+      toD(w0);
+      break;
+    case Op::AND: sb(); and_(w0, w0, w1); toA(w0); break;
+    case Op::ANDC: sb(); bic(w0, w0, w1); toA(w0); break;
+    case Op::OR: sb(); orr(w0, w0, w1); toA(w0); break;
+    case Op::ORC: sb(); orn(w0, w0, w1); toA(w0); break;
+    case Op::XOR: sb(); eor(w0, w0, w1); toA(w0); break;
+    case Op::EQV: sb(); eon(w0, w0, w1); toA(w0); break;
+    case Op::NOR: sb(); orr(w0, w0, w1); mvn(w0, w0); toA(w0); break;
+    case Op::NAND: sb(); and_(w0, w0, w1); mvn(w0, w0); toA(w0); break;
+    // 64-bit shifts: a count of 32 to 63 pushes everything out, just like PowerPC.
+    case Op::SLW: sb(); and_(w1, w1, 63); lsl(x0, x0, x1); toA(w0); break;
+    case Op::SRW: sb(); and_(w1, w1, 63); lsr(x0, x0, x1); toA(w0); break;
+    case Op::SRAW: case Op::SRAWI:
+      lg(w0, D); sxtw(x0, w0);
+      if (op_ == Op::SRAWI) mov(w1, B); else { lg(w1, B); and_(w1, w1, 63); }
+      asr(x2, x0, x1); lsl(x3, x2, x1);
+      cmp(x3, x0); cset(w4, NE);        // bits were lost...
+      lsr(x5, x0, 63); and_(w4, w4, w5); // ...from a negative number
+      setCa(w4);
+      toA(w2);
+      break;
+    case Op::CNTLZW: lg(w0, D); clz(w0, w0); toA(w0); break;
+    case Op::EXTSB: lg(w0, D); sxtb(w0, w0); toA(w0); break;
+    case Op::EXTSH: lg(w0, D); sxth(w0, w0); toA(w0); break;
+    case Op::RLWINM: case Op::RLWIMI: case Op::RLWNM: {
+      uint32_t k = maskMbMe(i_.mb(), i_.me());
+      lg(w0, D);
+      if (op_ == Op::RLWNM) { lg(w1, B); neg(w1, w1); ror(w0, w0, w1); }
+      else if (B) ror(w0, w0, 32 - B);
+      if (k != ~0u) { imm(w1, k); and_(w0, w0, w1); }
+      if (op_ == Op::RLWIMI) { lg(w2, A); imm(w1, ~k); and_(w2, w2, w1); orr(w0, w0, w2); }
+      toA(w0);
+      break;
+    }
+    case Op::MFCR: ls(w0, FIELD(cr)); sg(w0, D); break;
+    case Op::MTCRF: {
+      uint32_t k = 0;
+      for (int n = 0; n < 8; n++) if (word_ >> (12 + n) & 1) k |= 15u << (4 * n);
+      lg(w0, D); imm(w1, k); and_(w0, w0, w1); ls(w2, FIELD(cr)); bic(w2, w2, w1); orr(w0, w0, w2); ss(w0, FIELD(cr));
+      break;
+    }
+    case Op::MCRF: ls(w0, FIELD(cr)); ubfx(w1, w0, 28 - 4 * (A >> 2), 4); bfi(w0, w1, 28 - 4 * i_.crf(), 4); ss(w0, FIELD(cr)); break;
+    case Op::CRAND: case Op::CROR: case Op::CRXOR: case Op::CRNAND: case Op::CRNOR: case Op::CREQV: case Op::CRANDC: case Op::CRORC:
+      ls(w0, FIELD(cr)); ubfx(w1, w0, 31 - A, 1); ubfx(w2, w0, 31 - B, 1);
+      switch (op_) {
+        case Op::CRAND: and_(w1, w1, w2); break;
+        case Op::CROR: orr(w1, w1, w2); break;
+        case Op::CRXOR: eor(w1, w1, w2); break;
+        case Op::CRNAND: and_(w1, w1, w2); mvn(w1, w1); break;
+        case Op::CRNOR: orr(w1, w1, w2); mvn(w1, w1); break;
+        case Op::CREQV: eon(w1, w1, w2); break;
+        case Op::CRANDC: bic(w1, w1, w2); break;
+        default: orn(w1, w1, w2); break;
+      }
+      bfi(w0, w1, 31 - D, 1); ss(w0, FIELD(cr));
+      break;
+    case Op::MFSPR: case Op::MTSPR: {
+      uint32_t n = i_.spr(), field = n == 8 ? FIELD(lr) : n == 9 ? FIELD(ctr) : 0;
+      if (!field) { helper(); break; }
+      if (op_ == Op::MFSPR) { ls(w0, field); sg(w0, D); } else { lg(w0, D); ss(w0, field); }
+      break;
+    }
+
+    case Op::LWZ: case Op::LWZU: load(false, op_ == Op::LWZU, [&] { ldr(w1, at()); rev(w1, w1); }); break;
+    case Op::LWZX: case Op::LWZUX: load(true, op_ == Op::LWZUX, [&] { ldr(w1, at()); rev(w1, w1); }); break;
+    case Op::LBZ: case Op::LBZU: load(false, op_ == Op::LBZU, [&] { ldrb(w1, at()); }); break;
+    case Op::LBZX: case Op::LBZUX: load(true, op_ == Op::LBZUX, [&] { ldrb(w1, at()); }); break;
+    case Op::LHZ: case Op::LHZU: load(false, op_ == Op::LHZU, [&] { ldrh(w1, at()); rev16(w1, w1); }); break;
+    case Op::LHZX: case Op::LHZUX: load(true, op_ == Op::LHZUX, [&] { ldrh(w1, at()); rev16(w1, w1); }); break;
+    case Op::LHA: case Op::LHAU: load(false, op_ == Op::LHAU, [&] { ldrh(w1, at()); rev16(w1, w1); sxth(w1, w1); }); break;
+    case Op::LHAX: case Op::LHAUX: load(true, op_ == Op::LHAUX, [&] { ldrh(w1, at()); rev16(w1, w1); sxth(w1, w1); }); break;
+    case Op::LWBRX: load(true, false, [&] { ldr(w1, at()); }); break;
+    case Op::LHBRX: load(true, false, [&] { ldrh(w1, at()); }); break;
+    case Op::STW: case Op::STWU: store(false, op_ == Op::STWU, [&] { rev(w1, w1); str(w1, at()); }); break;
+    case Op::STWX: case Op::STWUX: store(true, op_ == Op::STWUX, [&] { rev(w1, w1); str(w1, at()); }); break;
+    case Op::STB: case Op::STBU: store(false, op_ == Op::STBU, [&] { strb(w1, at()); }); break;
+    case Op::STBX: case Op::STBUX: store(true, op_ == Op::STBUX, [&] { strb(w1, at()); }); break;
+    case Op::STH: case Op::STHU: store(false, op_ == Op::STHU, [&] { rev16(w1, w1); strh(w1, at()); }); break;
+    case Op::STHX: case Op::STHUX: store(true, op_ == Op::STHUX, [&] { rev16(w1, w1); strh(w1, at()); }); break;
+    case Op::STWBRX: store(true, false, [&] { str(w1, at()); }); break;
+    case Op::STHBRX: store(true, false, [&] { strh(w1, at()); }); break;
+    case Op::LMW: case Op::STMW:
+      eaD(i_.simm());
+      for (uint32_t r = D; r < 32; r++) {
+        if (r != D) add(w0, w0, 4);
+        if (op_ == Op::LMW) { ldr(w1, at()); rev(w1, w1); sg(w1, r); } else { lg(w1, r); rev(w1, w1); str(w1, at()); }
+      }
+      break;
+    case Op::DCBZ: case Op::DCBZ_L: eaX(); and_(w0, w0, ~31u); add(x0, x20, x0); stp(xzr, xzr, ptr(x0)); stp(xzr, xzr, ptr(x0, 16)); break;
+    case Op::DCBST: case Op::DCBF: case Op::DCBTST: case Op::DCBT: case Op::DCBI: case Op::ICBI: break;
+    case Op::SYNC: case Op::EIEIO: dmb(ISH); break;
+    case Op::ISYNC: dmb(ISH); isb(SY); break;
+
+    case Op::B: case Op::BC: case Op::BCLR: case Op::BCCTR: branch(); break;
+
+    case Op::LFS: case Op::LFSU: loadSingle(false, op_ == Op::LFSU); break;
+    case Op::LFSX: case Op::LFSUX: loadSingle(true, op_ == Op::LFSUX); break;
+    case Op::LFD: case Op::LFDU: loadDouble(false, op_ == Op::LFDU); break;
+    case Op::LFDX: case Op::LFDUX: loadDouble(true, op_ == Op::LFDUX); break;
+    case Op::STFS: case Op::STFSU: storeSingle(false, op_ == Op::STFSU); break;
+    case Op::STFSX: case Op::STFSUX: storeSingle(true, op_ == Op::STFSUX); break;
+    case Op::STFD: case Op::STFDU: storeDouble(false, op_ == Op::STFDU); break;
+    case Op::STFDX: case Op::STFDUX: storeDouble(true, op_ == Op::STFDUX); break;
+    case Op::STFIWX: eaX(); ldr(x1, ptr(x19, fprAt(D, 0))); rev(w1, w1); str(w1, at()); break;
+
+    case Op::FADD: arithDouble(Fp::Add); break;
+    case Op::FSUB: arithDouble(Fp::Sub); break;
+    case Op::FMUL: arithDouble(Fp::Mul); break;
+    case Op::FDIV: arithDouble(Fp::Div); break;
+    case Op::FMADD: arithDouble(Fp::Madd); break;
+    case Op::FMSUB: arithDouble(Fp::Msub); break;
+    case Op::FNMADD: arithDouble(Fp::Nmadd); break;
+    case Op::FNMSUB: arithDouble(Fp::Nmsub); break;
+    case Op::FADDS: arithSingle(Fp::Add); break;
+    case Op::FSUBS: arithSingle(Fp::Sub); break;
+    case Op::FMULS: arithSingle(Fp::Mul); break;
+    case Op::FDIVS: arithSingle(Fp::Div); break;
+    case Op::FMADDS: arithSingle(Fp::Madd); break;
+    case Op::FMSUBS: arithSingle(Fp::Msub); break;
+    case Op::FNMADDS: arithSingle(Fp::Nmadd); break;
+    case Op::FNMSUBS: arithSingle(Fp::Nmsub); break;
+    case Op::FMR: move(B, 1, 0); break;
+    case Op::FNEG: move(B, 1, 1); break;
+    case Op::FABS: move(B, 1, 2); break;
+    case Op::FNABS: move(B, 1, 3); break;
+    case Op::FSEL: select(1); break;
+    case Op::FRSP: lf(d0, B, 0); fcvt(s0, d0); widen(d0, s0); sf(d0, D, 0); sf(d0, D, 1); break;
+    case Op::FCTIWZ:
+      lf(d0, B, 0); fcmp(d0, d0); b(VS, rare());
+      fcvtzs(w0, d0); cbz(w0, rare());  // zero keeps the sign of -0 in another bit
+      movz(x1, 0xFFF8, 48); orr(x0, x0, x1); str(x0, ptr(x19, fprAt(D, 0)));
+      break;
+    case Op::FCMPU: case Op::FCMPO: case Op::PS_CMPU0: case Op::PS_CMPO0: compareFloat(0); break;
+    case Op::PS_CMPU1: case Op::PS_CMPO1: compareFloat(1); break;
+
+    case Op::PS_ADD: arithPair(Fp::Add); break;
+    case Op::PS_SUB: arithPair(Fp::Sub); break;
+    case Op::PS_MUL: arithPair(Fp::Mul); break;
+    case Op::PS_DIV: arithPair(Fp::Div); break;
+    case Op::PS_MADD: arithPair(Fp::Madd); break;
+    case Op::PS_MSUB: arithPair(Fp::Msub); break;
+    case Op::PS_NMADD: arithPair(Fp::Nmadd); break;
+    case Op::PS_NMSUB: arithPair(Fp::Nmsub); break;
+    case Op::PS_MULS0: arithPair(Fp::Mul, 0, 0); break;
+    case Op::PS_MULS1: arithPair(Fp::Mul, 1, 1); break;
+    case Op::PS_MADDS0: arithPair(Fp::Madd, 0, 0); break;
+    case Op::PS_MADDS1: arithPair(Fp::Madd, 1, 1); break;
+    case Op::PS_SUM0: sumPair(true); break;
+    case Op::PS_SUM1: sumPair(false); break;
+    case Op::PS_SEL: select(2); break;
+    case Op::PS_MR: move(B, 2, 0); break;
+    case Op::PS_NEG: move(B, 2, 1); break;
+    case Op::PS_ABS: move(B, 2, 2); break;
+    case Op::PS_NABS: move(B, 2, 3); break;
+    case Op::PS_MERGE00: merge(0, 0); break;
+    case Op::PS_MERGE01: merge(0, 1); break;
+    case Op::PS_MERGE10: merge(1, 0); break;
+    case Op::PS_MERGE11: merge(1, 1); break;
+    case Op::PSQ_L: case Op::PSQ_LU: quant(false, true, op_ == Op::PSQ_LU); break;
+    case Op::PSQ_LX: case Op::PSQ_LUX: quant(true, true, op_ == Op::PSQ_LUX); break;
+    case Op::PSQ_ST: case Op::PSQ_STU: quant(false, false, op_ == Op::PSQ_STU); break;
+    case Op::PSQ_STX: case Op::PSQ_STUX: quant(true, false, op_ == Op::PSQ_STUX); break;
+
+    // Rare instructions: the interpreter does them. They are counted and shown in the build report.
+    case Op::MCRXR: case Op::MFTB: case Op::LSWI: case Op::LSWX: case Op::STSWI: case Op::STSWX: case Op::LWARX: case Op::STWCX_RC:
+    case Op::TW: case Op::TWI: case Op::SC: case Op::FRES: case Op::FRSQRTE: case Op::PS_RES: case Op::PS_RSQRTE: case Op::FCTIW:
+    case Op::MFFS: case Op::MTFSF: case Op::MTFSFI: case Op::MTFSB0: case Op::MTFSB1: case Op::MCRFS:
+      helper();
+      break;
+  }
+  if (!helped_) t_.native++;
+  endRare();
+}
+
+}  // namespace
+
+Translation translate(const uint8_t* mem, uint32_t textBase, uint32_t textSize) {
+  Translation t;
+  t.textBase = textBase;
+  t.textSize = textSize & ~3u;
+  Emitter(mem, t.textBase, t.textSize, t).all();
+  return t;
+}
+
+}  // namespace rocsu

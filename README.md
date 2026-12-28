@@ -2,12 +2,12 @@
 
 **Your own Wii U games, rebuilt to run natively on Android handhelds.**
 
-![Status: planning](https://img.shields.io/badge/status-planning-orange)
+![Status: early test](https://img.shields.io/badge/status-early%20test-orange)
 ![Platform: Android ARM64](https://img.shields.io/badge/platform-Android%20ARM64-3ddc84)
 ![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)
 
 > [!IMPORTANT]
-> RocsU Native is at a very early stage. There is no public release yet and no commercial game runs yet. This page describes what the project is being built to do.
+> RocsU Native is at a very early stage. Only early test versions are out, and no commercial game runs yet. This page describes what the project is being built to do.
 
 ## What is RocsU Native?
 
@@ -55,12 +55,11 @@ Development focuses on one game at a time. More games will be considered once th
 - **First test device:** AYN Thor
 - **Processor:** ARM64
 - **Graphics:** Vulkan, starting with Snapdragon devices
-
-Exact requirements will be published with the first release.
+- **Android:** 13 or newer
 
 ## Roadmap
 
-- [ ] **0.0.1** Translate and run a small homebrew test program
+- [x] **0.0.1** Translate and run a small homebrew test program (on Linux; not yet on a handheld)
 - [ ] **0.0.2** First Android app, with game picker, build screen and log export
 - [ ] **0.0.3** "Check game" report for Captain Toad: Treasure Tracker
 - [ ] **Next** Boot the game and draw its first frame
@@ -72,7 +71,7 @@ The roadmap may change as development continues.
 
 ## Download
 
-There is nothing to download yet. When alpha versions are ready, they will appear on this repository's **Releases** page. Please don't trust builds from other websites.
+Early test versions are on the [Releases](https://github.com/lollipopps-Dev/RocsU-Native/releases) page. They cannot play games yet. See [what's new](CHANGELOG.md). Please don't trust builds from other websites.
 
 ## Frequently asked questions
 
@@ -111,8 +110,11 @@ RocsU Native is an independent fan project. It is not affiliated with, endorsed 
 - **Peanuts Native**: inspiration for the project
 - **Cemu** and **decaf-emu**: open-source Wii U projects used for research
 - **XenonRecomp**: research reference for PowerPC recompilation
+- **xbyak_aarch64** by Fujitsu (Apache-2.0): writes the ARM64 code
+- **puff** by Mark Adler, from zlib (zlib license): unpacks program files
+- **Cemu** (MPL-2.0): number tables for two PowerPC instructions, in `core/ppc/estimate.cpp`
 
-Any code reused from another project will be credited here, along with its license.
+Details and licenses: [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## License
 
