@@ -14,7 +14,7 @@ so say "not tested" for the Pro's 12 GB. Do not spend time on the Lite or Base.
 **Read first:** [README.md](README.md) (the promise to users), [ARCHITECTURE.md](ARCHITECTURE.md)
 (how it works, and why), [ROADMAP.md](ROADMAP.md) (what to do next). If they disagree, stop and ask.
 
-**Status:** planning. No code exists. Do not write app or translator code until the user approves the plan.
+**Status:** the user approved the plan on 2026-12-28. 0.0.1 is done on Linux. Current step: see ROADMAP.md.
 
 ## Never
 
@@ -62,4 +62,12 @@ Never put an AI model name in the repository's code or documents.
 
 ## Commands
 
-None yet. Add the real build and test commands here in step 0.0.1-a.
+- Everything (builds for PC and ARM64, runs all tests on both, about a minute the first time): `scripts/test.sh`
+- One test: `ctest --test-dir build/arm64 -R translator_fast_path --output-on-failure` (or `build/pc`)
+- Look inside a program: `build/pc/rocsu-cli info file.rpx`
+- Paired singles against Cemu: `scripts/compare_with_cemu.sh`
+- Before every commit: `scripts/check_forbidden.sh`
+
+Tests that must stay strict: a new instruction goes in `core/ppc/opcodes.def`, the interpreter and the translator;
+the random tests then pick it up by themselves. If the generated code changes, raise `TRANSLATOR_VERSION`.
+After changing the translator, plant a bug once and see a test fail.

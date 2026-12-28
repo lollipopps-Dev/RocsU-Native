@@ -1,0 +1,23 @@
+# Code from other projects
+
+Thank you to everyone below. RocsU Native itself is GPL-3.0 (see `LICENSE`).
+
+## Part of RocsU Native
+
+| Project | Files here | Version | License | Changed? |
+| --- | --- | --- | --- | --- |
+| [Cemu](https://github.com/cemu-project/Cemu) | `core/ppc/estimate.cpp` (the tables and maths for `fres` and `frsqrte`) | commit f1e764e | MPL-2.0 (`third_party/MPL-2.0.txt`). The file stays under MPL-2.0 | Yes, listed at the top of the file |
+| [xbyak_aarch64](https://github.com/fujitsu/xbyak_aarch64) by Fujitsu | `third_party/xbyak_aarch64/` | commit 77ea846 | Apache-2.0 (`LICENSE` in that folder) | No; only the needed files are kept |
+| [puff](https://github.com/madler/zlib/tree/v1.3.1/contrib/puff) by Mark Adler, from zlib | `third_party/puff/` | zlib 1.3.1 | zlib license (in `puff.h`) | No |
+
+## Used only by the tests
+
+Downloaded or installed when the tests run. Not stored here and not part of the app.
+
+| Project | Used for | License |
+| --- | --- | --- |
+| [wut-tools](https://github.com/devkitPro/wut-tools) (with [fmt](https://github.com/fmtlib/fmt), [excmd](https://github.com/exjam/excmd)) | `elf2rpl` makes our test RPX; `readrpl` checks our reader | GPL-2.0 (fmt: MIT; excmd: see its repository) |
+| [Cemu](https://github.com/cemu-project/Cemu) | Its paired-single interpreter, compared with ours | MPL-2.0 |
+| [QEMU](https://www.qemu.org) | Checks our interpreter; runs ARM64 code on a PC | GPL-2.0 |
+
+The import section layout in `tests/homebrew/` follows the format wut-tools uses.
