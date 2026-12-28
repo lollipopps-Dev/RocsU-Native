@@ -28,6 +28,7 @@ add_custom_target(homebrew ALL DEPENDS ${HB}/hello.rpx ${HB}/ppc_runner)
 
 add_test(NAME ppc_rules COMMAND test_ppc)
 add_test(NAME ppc_against_qemu COMMAND ${ROOT}/tests/run_qemu_compare.sh ${HB}/ppc_runner 1000 ${EMU} $<TARGET_FILE:test_qemu>)
+add_test(NAME ppc_fingerprints COMMAND ${ROOT}/tests/run_qemu_digest.sh ${HB}/ppc_runner 1000 ${EMU} $<TARGET_FILE:test_qemu>)
 add_test(NAME rpx_damaged COMMAND test_loader ${HB}/hello.rpx)
 add_test(NAME rpx_against_readrpl COMMAND ${ROOT}/tests/run_homebrew.sh readrpl ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
 add_test(NAME savefile COMMAND test_savefile)

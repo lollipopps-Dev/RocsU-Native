@@ -24,7 +24,19 @@ target_compile_options(rocsu PRIVATE -Wall -Wextra)
 set_source_files_properties(core/ppc/interpreter.cpp PROPERTIES COMPILE_OPTIONS "-frounding-math;-ffp-contract=off")
 
 if(ANDROID)
-  return()  # the app only needs the library
+  # The same test programs as on Linux. Android only installs files called lib*.so, so they get such names.
+  foreach(t test_ppc test_qemu test_loader test_savefile test_translator)
+    add_executable(${t} tests/${t}.cpp)
+  endforeach()
+  add_executable(rocsu-cli tools/rocsu.cpp)
+  foreach(t test_ppc test_qemu test_loader test_savefile test_translator rocsu-cli)
+    target_link_libraries(${t} rocsu)
+    set_target_properties(${t} PROPERTIES PREFIX lib SUFFIX .so)
+    if(CMAKE_LIBRARY_OUTPUT_DIRECTORY)
+      set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_LIBRARY_OUTPUT_DIRECTORY})
+    endif()
+  endforeach()
+  return()
 endif()
 
 add_executable(rocsu-cli tools/rocsu.cpp)

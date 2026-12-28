@@ -5,10 +5,11 @@ def newest = file('../../CHANGELOG.md').text =~ /(?m)^## (\S+) \(build (\d+)\)$/
 if (!newest.find()) throw new GradleException('CHANGELOG.md has no version like: ## 0.0.2-a (build 1)')
 def keyFile = System.getenv('ROCSU_KEYSTORE_FILE')
 
-// The licenses travel inside the app.
-def licenses = tasks.register('licenses', Sync) {
-    from('../..') { include 'LICENSE', 'THIRD_PARTY.md', 'third_party/MPL-2.0.txt', 'third_party/puff/puff.h', 'third_party/xbyak_aarch64/LICENSE' }
-    into layout.buildDirectory.dir('licenses/licenses')
+// Inside the app: the licenses, and what the device tests need (made by scripts/build_app.sh).
+def extras = tasks.register('extras', Sync) {
+    from('../../build/device-tests') { into 'tests' }
+    from('../..') { into 'licenses'; include 'LICENSE', 'THIRD_PARTY.md', 'third_party/MPL-2.0.txt', 'third_party/puff/puff.h', 'third_party/xbyak_aarch64/LICENSE' }
+    into layout.buildDirectory.dir('extras')
 }
 
 android {
@@ -38,8 +39,10 @@ android {
     }
     // Without our own key, the app gets a temporary test signature.
     buildTypes { release { signingConfig keyFile ? signingConfigs.release : signingConfigs.debug } }
-    sourceSets { main { assets.srcDir layout.buildDirectory.dir('licenses') } }
+    sourceSets { main { assets.srcDir layout.buildDirectory.dir('extras') } }
+    // Unpack the test programs at install, so that they can be started.
+    packagingOptions { jniLibs { useLegacyPackaging true } }
     externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
 }
 
-preBuild.dependsOn licenses
+preBuild.dependsOn extras
