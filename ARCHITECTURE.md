@@ -87,10 +87,25 @@ it only when measured.
 Input is a decrypted dump folder with `code/`, `content/` and `meta/`. Encrypted files and disc images are refused
 with a clear message. Keys are never needed or read.
 
-### 9. Two chips in the Thor family
-Most Thor models have a Snapdragon 8 Gen 2 (Adreno 740). The Thor Lite is reported to have a Snapdragon 865
-(Adreno 650) (from press listings, not checked). We build for ARMv8.2, ask Vulkan what it supports, and
-avoid assuming a memory page size of 4 KB, since newer Android versions can use 16 KB.
+### 9. Target: AYN Thor Pro and up
+Both have a Snapdragon 8 Gen 2 (Adreno 740). The Pro has 12 GB of RAM and the Max 16 GB (from press listings;
+0.0.2-a checks the Max). Tests run on a Max, so memory use must be measured and kept low enough for a Pro.
+The Lite and Base are not targets. We still ask Vulkan what it supports, and do not assume a memory page size
+of 4 KB, since newer Android versions can use 16 KB.
+
+### 10. Where a gain over Cemu can come from
+The goal is that games which run badly on Cemu run better and use less battery here. A game can be slow for
+different reasons, and translating ahead of time helps with only some of them:
+
+| Why the game is slow on Cemu | Can we do better? |
+| --- | --- |
+| Pauses while CPU code is translated during play | Yes, this is our clearest advantage |
+| The CPU work itself is too heavy | Maybe. We have minutes, not milliseconds, to optimize. We must prove it |
+| Pauses while shaders are made | A little, by saving them. Cemu saves them too |
+| The graphics chip is the limit | Not from translation. We adapt Cemu's graphics code, so expect about the same |
+| Cemu has a bug in that game | Only if we fix that bug ourselves |
+
+So we measure Cemu first (step 0.0.0) and choose the second game from the first two rows.
 
 ## What we learned from other projects
 
