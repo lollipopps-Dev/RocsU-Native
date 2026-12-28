@@ -1,7 +1,7 @@
 # Roadmap
 
 Same goals and order as the [README](README.md#roadmap). README's 0.0.1 to 0.0.3 keep their meaning but are split
-into small steps, and its "Next" items get numbers. **Every step is currently: not started.**
+into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). Next: 0.0.2-a.** Steps without a mark are not started.
 
 Rules: do one step at a time. **Pass** means every part of the test passes. If a step fails, fix it or change the plan
 together; do not skip it. 🐧 = tested on Linux. 📱 = you test it on the Thor.
@@ -22,13 +22,27 @@ All on Linux. "Homebrew" means a small program we write ourselves, with no Ninte
 
 | Step | Build | Pass if | Fail if |
 | --- | --- | --- | --- |
-| **0.0.1-a** 🐧 | Project skeleton, `LICENSE` file, automatic tests, check for forbidden files | One command builds for x86-64 and ARM64 and runs a sample test on both; adding a fake `test.rpx` is caught | Either build or the check fails |
-| **0.0.1-b** 🐧 | RPX reader | Reads our homebrew RPX; sections, imports and start address match a second tool (`readrpl`). 10,000 damaged files give a clean error | Any mismatch, crash or hang |
-| **0.0.1-c** 🐧 | Interpreter: whole numbers, memory, jumps | Results equal QEMU's PowerPC for every supported instruction, 1,000 random inputs each | One wrong register or byte |
-| **0.0.1-d** 🐧 | Interpreter: floats and paired singles | Normal floats equal QEMU. Paired singles equal hand-worked answers and Cemu's or decaf's interpreter; differences are explained using the manual | An unexplained difference |
-| **0.0.1-e** 🐧 | Translator: whole numbers, memory, jumps | ARM64 result equals the interpreter's for the 0.0.1-c tests, plus 10,000 random short programs | One difference |
-| **0.0.1-f** 🐧 | Translator: floats and paired singles | Same check with the 0.0.1-d tests | One difference |
-| **0.0.1-g** 🐧 | Find functions, save the code file, load it in a new process | The homebrew RPX is translated, saved, reloaded and **prints the expected text and checksum**. The same input gives an identical file twice | Wrong output, or a silent switch to the interpreter |
+| ✅ **0.0.1-a** 🐧 | Project skeleton, `LICENSE` file, automatic tests, check for forbidden files | One command builds for x86-64 and ARM64 and runs a sample test on both; adding a fake `test.rpx` is caught | Either build or the check fails |
+| ✅ **0.0.1-b** 🐧 | RPX reader | Reads our homebrew RPX; sections, imports and start address match a second tool (`readrpl`). 10,000 damaged files give a clean error | Any mismatch, crash or hang |
+| ✅ **0.0.1-c** 🐧 | Interpreter: whole numbers, memory, jumps | Results equal QEMU's PowerPC for every supported instruction, 1,000 random inputs each | One wrong register or byte |
+| ✅ **0.0.1-d** 🐧 | Interpreter: floats and paired singles | Normal floats equal QEMU. Paired singles equal hand-worked answers and Cemu's or decaf's interpreter; differences are explained using the manual | An unexplained difference |
+| ✅ **0.0.1-e** 🐧 | Translator: whole numbers, memory, jumps | ARM64 result equals the interpreter's for the 0.0.1-c tests, plus 10,000 random short programs | One difference |
+| ✅ **0.0.1-f** 🐧 | Translator: floats and paired singles | Same check with the 0.0.1-d tests | One difference |
+| ✅ **0.0.1-g** 🐧 | Find functions, save the code file, load it in a new process | The homebrew RPX is translated, saved, reloaded and **prints the expected text and checksum**. The same input gives an identical file twice | Wrong output, or a silent switch to the interpreter |
+
+**Results.** Tested on Linux, with ARM64 code under QEMU. **Not tested on a handheld.**
+
+- 166 instructions, 1,000 random cases each: the interpreter gives the same answers as QEMU's PowerPC.
+- 26 paired-single instructions, 20,000 cases each: the same answers as Cemu, except where Cemu rounds `ps_madd` twice
+  and turns tiny `ps_mul` results into zero.
+- 208 instructions, 1,000 cases each, and 10,000 random programs: translated code equals the interpreter.
+- Our homebrew RPX prints the expected text and checksum, with no use of the interpreter.
+
+Known gaps, on purpose for now:
+- QEMU's `fnmadd` family breaks the manual's rounding rule in two of four rounding modes. We follow the manual.
+- Not modelled: most float status flags, "flush tiny numbers to zero" mode (FPSCR NI), float instructions that also set CR1.
+- What the chip does with NaN in `psq_st` is a guess. `fres` and `frsqrte` use Cemu's tables, not a real console.
+- The code is **slow and large** (about 5 times the PowerPC size): every register goes through memory. Speed comes later.
 
 ## 0.0.2: First Android app
 

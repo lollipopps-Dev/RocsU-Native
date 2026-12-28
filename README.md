@@ -60,7 +60,7 @@ Exact requirements will be published with the first release.
 
 ## Roadmap
 
-- [ ] **0.0.1** Translate and run a small homebrew test program
+- [x] **0.0.1** Translate and run a small homebrew test program (on Linux; not yet on a handheld)
 - [ ] **0.0.2** First Android app, with game picker, build screen and log export
 - [ ] **0.0.3** "Check game" report for Captain Toad: Treasure Tracker
 - [ ] **Next** Boot the game and draw its first frame
@@ -112,7 +112,11 @@ RocsU Native is an independent fan project. It is not affiliated with, endorsed 
 - **Cemu** and **decaf-emu**: open-source Wii U projects used for research
 - **XenonRecomp**: research reference for PowerPC recompilation
 
-Any code reused from another project will be credited here, along with its license.
+- **xbyak_aarch64** by Fujitsu (Apache-2.0): writes the ARM64 code
+- **puff** by Mark Adler, from zlib (zlib license): unpacks program files
+- **Cemu** (MPL-2.0): number tables for two PowerPC instructions, in `core/ppc/estimate.cpp`
+
+Details and licenses: [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## License
 

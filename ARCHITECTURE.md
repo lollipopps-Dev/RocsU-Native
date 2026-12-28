@@ -1,13 +1,13 @@
 # Architecture
 
-How RocsU Native is planned to work. **Nothing here is built yet.** Facts about other projects were
+How RocsU Native is planned to work. **Built so far:** `core/` and `tools/`, tested on Linux only. The rest is a plan. Facts about other projects were
 checked in their source code on 2026-12-28 unless marked otherwise.
 
 ## The big picture
 
 ```
  BUILD (once per game, on the device)
- dump folder ─▶ RPX reader ─▶ find functions ─▶ translate ─▶ ARM64 code file (private to the app)
+ dump folder ─▶ RPX reader ─▶ translate every instruction ─▶ ARM64 code file (private to the app)
  code/ content/ meta/
 
  PLAY
@@ -29,7 +29,7 @@ checked in their source code on 2026-12-28 unless marked otherwise.
 | --- | --- | --- |
 | `core/loader` | Read RPX/RPL, unpack sections, link imports | Yes |
 | `core/ppc` | Decode PowerPC; the interpreter | Yes |
-| `core/translator` | Find functions, make ARM64 code, save it | Yes (its output runs under QEMU) |
+| `core/translator` | Make ARM64 code, save it, load it | Yes (its output runs under QEMU) |
 | `runtime/os` | Our versions of the Cafe OS functions | Yes |
 | `runtime/gfx` | GX2, textures, shaders, Vulkan | Yes, with a software Vulkan driver |
 | `tools/` | Command-line versions, for tests | Yes |
@@ -47,6 +47,10 @@ library. *Cost:* we must do our own optimizing, so early code will be slow.
 It has two jobs: a **reference** to compare translated code against, and a **safety net** for code the build
 could not find ahead of time (for example, a jump whose target is only known while playing). Every use is
 logged, so we can measure how much the "once" in "translate once" really covers.
+
+Today the translator covers *every* instruction in the program's code, and a jump may land on any of them. So we do
+not need to find functions or jump tables first (compilers store some tables as distances, which are hard to spot).
+The price is speed: nothing can stay in a register between instructions. Faster code will need to know more.
 
 ### 3. Memory
 Wii U addresses are 32-bit. We reserve a 4 GB range of address space (reserved, not used RAM) and add each
