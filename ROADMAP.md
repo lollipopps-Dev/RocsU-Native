@@ -6,6 +6,16 @@ into small steps, and its "Next" items get numbers. **Every step is currently: n
 Rules: do one step at a time. **Pass** means every part of the test passes. If a step fails, fix it or change the plan
 together; do not skip it. 🐧 = tested on Linux. 📱 = you test it on the Thor.
 
+**Goal:** games that run badly on Cemu run better and use less battery on RocsU Native, on a Thor Pro or up.
+
+## 0.0.0: Measure Cemu first
+
+No code. This tells us whether the goal is reachable, before months of work. It can run beside 0.0.1.
+
+| Step | Do | Pass if | Fail if |
+| --- | --- | --- | --- |
+| **0.0.0** 📱 | On your Thor Max, play your own games in a Cemu build for Android. Same scene for 10 minutes, twice, same settings. Write down frame rate, stutters, CPU and graphics load, battery used | We have numbers for Captain Toad and at least one slow game, and one slow game is held back by the **CPU**, not graphics | Every slow game is held back by graphics. **Then the speed goal needs a rethink** |
+
 ## 0.0.1: Translate and run a small homebrew test program
 
 All on Linux. "Homebrew" means a small program we write ourselves, with no Nintendo code.
@@ -68,19 +78,27 @@ All on Linux. "Homebrew" means a small program we write ourselves, with no Ninte
 | --- | --- | --- | --- |
 | **0.0.14** 📱 | Measure, then fix the slowest parts | 30 minutes in the first levels: no crash, 60 fps average on a second play, power use and slow frames compared with Cemu on the same Thor and published **even if we lose** | Crash, or below 60 fps |
 
-After 0.0.14 we decide whether a public alpha is ready, and only then look at the rest of the game.
+## Next: Prove the goal
+
+| Step | Build | Pass if | Fail if |
+| --- | --- | --- | --- |
+| **0.0.15** 📱 | The slow game chosen in 0.0.0, taken to the same scene | Compared with Cemu in that scene: higher average frame rate, fewer slow frames **and** less battery used, in 3 runs out of 3 | Any of the three is not better. We publish the numbers either way |
+
+0.0.15 is really a repeat of 0.0.3 to 0.0.14 for a harder game, and gets split into steps when we reach it.
+After 0.0.14 we also decide whether a public alpha is ready.
 
 ## Biggest risks
 
 | # | Risk | Why it matters | What we do |
 | --- | --- | --- | --- |
-| 1 | **The game already runs in other ways** | Cemu's Android fork WatermelonU reports Captain Toad at full speed on another handheld. Peanuts Native reports the *Switch* version at 60 fps on a Thor | Decide now what success means: learning, less stutter, less battery use. "It runs" is not new |
-| 2 | **Size of the work** | Cemu's Cafe OS and graphics parts alone are about 150,000 lines. Translating the CPU is the smaller part | One game only; adapt Cemu code; decision point after 0.0.3 |
-| 3 | **Graphics** | Shaders, texture layouts and Adreno driver bugs cause faults that are hard to trace | Homebrew image tests before the game |
-| 4 | **Slow testing loop** | Only you can run the game. Claude cannot see it or have its files | Very good logs, and small steps |
-| 5 | **Code we cannot find in advance** | Jumps decided while playing can point to code the build missed | Interpreter safety net, counted in the log |
-| 6 | **Small math errors** | Slightly wrong paired-single math can break physics much later, and QEMU cannot check it | Manual-based tests, two other interpreters |
-| 7 | **Threads and timing** | Three cores and big-endian code cause rare freezes | Strict scheduling first; repeat tests |
-| 8 | **Android limits** | Rules on running generated code, memory and heat can change | Tested early, in 0.0.2-a |
-| 9 | **Legal** | Licenses can be mixed up, and Nintendo has acted against emulator projects | License table, no game files, no keys. Not legal advice |
-| 10 | **Little speed gain** | An emulator also reuses translated code after first use. The WatermelonU release notes say a CPU translator improvement did not change Captain Toad | Promise nothing; measure in 0.0.14 |
+| 1 | **The game already runs in other ways** | Cemu's Android fork WatermelonU reports Captain Toad at full speed on another handheld. Peanuts Native reports the *Switch* version at 60 fps on a Thor | Decided: success is slow games running better with less battery use. Captain Toad is only the first step |
+| 2 | **The goal may be out of reach for some games** | We only have an advantage where the CPU or stutter is the problem. If graphics is the limit, translation does not help | Measure first (0.0.0); choose the second game from those numbers |
+| 3 | **Size of the work** | Cemu's Cafe OS and graphics parts alone are about 150,000 lines. Translating the CPU is the smaller part | One game only; adapt Cemu code; decision point after 0.0.3 |
+| 4 | **Graphics** | Shaders, texture layouts and Adreno driver bugs cause faults that are hard to trace | Homebrew image tests before the game |
+| 5 | **Slow testing loop** | Only you can run the game. Claude cannot see it or have its files | Very good logs, and small steps |
+| 6 | **Code we cannot find in advance** | Jumps decided while playing can point to code the build missed | Interpreter safety net, counted in the log |
+| 7 | **Small math errors** | Slightly wrong paired-single math can break physics much later, and QEMU cannot check it | Manual-based tests, two other interpreters |
+| 8 | **Threads and timing** | Three cores and big-endian code cause rare freezes | Strict scheduling first; repeat tests |
+| 9 | **Android limits** | Rules on running generated code, memory and heat can change | Tested early, in 0.0.2-a |
+| 10 | **Legal** | Licenses can be mixed up, and Nintendo has acted against emulator projects | License table, no game files, no keys. Not legal advice |
+| 11 | **Little speed gain** | An emulator also reuses translated code after first use. The WatermelonU release notes say a CPU translator improvement did not change Captain Toad | Promise nothing; measure in 0.0.14 |
