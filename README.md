@@ -1,2 +1,124 @@
-# RocsU-Native
-Your own Wii U games, rebuilt to run natively on Android handhelds. Free, open source, and in early development.
+# RocsU Native
+
+**Your own Wii U games, rebuilt to run natively on Android handhelds.**
+
+![Status: planning](https://img.shields.io/badge/status-planning-orange)
+![Platform: Android ARM64](https://img.shields.io/badge/platform-Android%20ARM64-3ddc84)
+![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)
+
+> [!IMPORTANT]
+> RocsU Native is at a very early stage. There is no public release yet and no commercial game runs yet. This page describes what the project is being built to do.
+
+## What is RocsU Native?
+
+RocsU Native is a free, open-source Android app in development for ARM64 gaming handhelds. Its goal is to take a Wii U game you dumped from your own console, translate its code once on your device, and then run the result directly on your handheld's processor.
+
+A traditional emulator translates a game while you play. RocsU Native aims to do most of that work before you press Start, to leave more power for the game itself.
+
+The project is inspired by Peanuts Native, which takes a similar approach to Nintendo Switch games.
+
+## How it is designed to work
+
+1. **Pick** a game you dumped from your own Wii U.
+2. **Build** it once. RocsU Native translates the game's PowerPC code into ARM64 code.
+3. **Play.** Graphics run through Vulkan, and RocsU Native stands in for the Wii U system functions the game expects.
+
+### Why the Wii U is a challenge
+
+| Part | Wii U | Android handheld | What RocsU Native must do |
+| --- | --- | --- | --- |
+| Processor | PowerPC, 32-bit | ARM64 | Translate every instruction |
+| Memory order | Big-endian | Little-endian | Swap bytes when reading and writing |
+| Graphics | GX2 | Vulkan | Replay graphics commands |
+| Shaders | Latte GPU code | SPIR-V | Translate each shader |
+| System | Cafe OS | Android | Recreate the functions games call |
+
+## Planned features
+
+- One-time game builds, made on the device
+- An interface that works fully with a gamepad
+- Vulkan graphics
+- Per-game profiles for fixes and settings
+- Support for dual-screen handhelds, with the GamePad view on the second screen
+- Exportable logs for clear bug reports
+
+## Game compatibility
+
+| Game | Status |
+| --- | --- |
+| Captain Toad: Treasure Tracker | First target, not running yet |
+
+Development focuses on one game at a time. More games will be considered once the first target is playable.
+
+## Target devices
+
+- **First test device:** AYN Thor
+- **Processor:** ARM64
+- **Graphics:** Vulkan, starting with Snapdragon devices
+
+Exact requirements will be published with the first release.
+
+## Roadmap
+
+- [ ] **0.0.1** Translate and run a small homebrew test program
+- [ ] **0.0.2** First Android app, with game picker, build screen and log export
+- [ ] **0.0.3** "Check game" report for Captain Toad: Treasure Tracker
+- [ ] **Next** Boot the game and draw its first frame
+- [ ] **Next** Reach the title screen and menu
+- [ ] **Next** Play the first level with sound
+- [ ] **Next** Improve speed and stability
+
+The roadmap may change as development continues.
+
+## Download
+
+There is nothing to download yet. When alpha versions are ready, they will appear on this repository's **Releases** page. Please don't trust builds from other websites.
+
+## Frequently asked questions
+
+**Is RocsU Native an emulator?**
+Its main approach is different: game code is translated ahead of time instead of during play. It still has to recreate parts of the Wii U's system and graphics.
+
+**Will it be faster than Cemu?**
+That is a goal, not a promise. Results will be shared once there is something real to measure.
+
+**Does it include games?**
+No. You must use games dumped from a console you own.
+
+**Can I request a game?**
+Not yet. The focus is on getting the first game working.
+
+## Contributing
+
+Feedback, testing and code are welcome. When opening an issue, please include:
+
+- Your device and Android version
+- The RocsU Native version
+- What you did, what you expected and what happened
+- The exported log, when available
+
+**Never upload or link to games, keys, firmware or other copyrighted files.** Issues and pull requests that contain them will be removed.
+
+## Legal
+
+RocsU Native does not include, download or provide games, encryption keys, firmware or Nintendo code. You are responsible for following the laws in your country.
+
+RocsU Native is an independent fan project. It is not affiliated with, endorsed by or sponsored by Nintendo. Wii U and Captain Toad: Treasure Tracker are trademarks of Nintendo.
+
+## Credits
+
+- **Lollipopps-Dev**: creator and lead developer
+- **Peanuts Native**: inspiration for the project
+- **Cemu** and **decaf-emu**: open-source Wii U projects used for research
+- **XenonRecomp**: research reference for PowerPC recompilation
+
+Any code reused from another project will be credited here, along with its license.
+
+## License
+
+RocsU Native is released under the GNU General Public License v3.0. See the `LICENSE` file for details.
+
+---
+
+**Made With Love By Lollipopps-Dev!**
+
