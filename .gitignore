@@ -1,0 +1,76 @@
+# --- Games, keys and Nintendo files: NEVER commit these ---
+# Keep dumps outside this folder. These rules are a safety net, not a guarantee.
+
+# Wii U programs, disc images and packages
+*.rpx
+*.rpl
+*.wud
+*.wux
+*.wua
+*.wuhb
+*.app
+*.h3
+*.tmd
+*.tik
+title.cert
+fw.img
+
+# Keys and console memory dumps
+keys.txt
+*.keys
+*.key
+otp.bin
+seeprom.bin
+slc.bin
+slccmpt.bin
+mlc.bin
+
+# Game assets (archives, models, textures, shaders, sound)
+*.szs
+*.sarc
+*.bfres
+*.bflim
+*.gtx
+*.gsh
+*.gfd
+*.bfsha
+*.sharcfb
+*.bfstm
+*.bfwav
+*.bfsar
+
+# Local folders for dumps
+/dumps/
+/games/
+/private/
+
+# Anything RocsU Native makes FROM a game is also private:
+# translated code, shader caches, saves and memory dumps
+*.rocsu
+/game-builds/
+/shader-cache/
+/saves/
+*.dmp
+
+# --- Build output ---
+/build/
+/build-*/
+/out/
+.gradle/
+.cxx/
+/android/build/
+/android/app/build/
+local.properties
+*.o
+*.so
+*.a
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# --- Editors, systems and logs ---
+.idea/
+.vscode/
+.DS_Store
+*.log

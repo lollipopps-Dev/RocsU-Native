@@ -1,0 +1,65 @@
+# RocsU Native: rules for Claude
+
+A free, open-source (GPL-3.0) Android app for ARM64 handhelds. It translates a Wii U game the
+user dumped themselves into ARM64 code once, on the device, then runs it. First device: AYN Thor.
+First game: Captain Toad: Treasure Tracker.
+
+**Goal (set by the user):** games that run badly on Cemu run better, and use less battery, on RocsU Native.
+Compare with a Cemu build for Android on the same device, game, scene and settings. Captain Toad is the
+first game to get *working*; it cannot prove the speed goal, because it reportedly already runs well.
+
+**Devices:** Thor Pro and up (Snapdragon 8 Gen 2, 12 GB RAM or more). The user tests on a Thor Max (16 GB),
+so say "not tested" for the Pro's 12 GB. Do not spend time on the Lite or Base.
+
+**Read first:** [README.md](README.md) (the promise to users), [ARCHITECTURE.md](ARCHITECTURE.md)
+(how it works, and why), [ROADMAP.md](ROADMAP.md) (what to do next). If they disagree, stop and ask.
+
+**Status:** planning. No code exists. Do not write app or translator code until the user approves the plan.
+
+## Never
+
+- Never add, download, link to or ask for games, keys, firmware or Nintendo code. This includes
+  leaked SDK files.
+- Never commit anything made *from* a game: translated code, shaders, assets, saves, memory dumps,
+  or listings of game code. Logs may hold function names, addresses, counts and hashes, not game data.
+- Never handle decryption. RocsU Native accepts only a dump that is already decrypted.
+- Never ask the user to send game files. The user runs game tests on their device and shares the log.
+- Never use `git add -f` to get past `.gitignore`.
+
+## Reusing code
+
+The user has approved adapting Cemu's graphics and system code, with credit.
+
+1. Read the license of the exact file, not only the repository's.
+2. Check it against the table in ARCHITECTURE.md. Not in the table: ask first.
+3. Keep the original notices. Cemu files stay under MPL-2.0, even inside this GPL project.
+4. In the same commit, add it to `THIRD_PARTY.md` (project, link, commit, files, license, changes)
+   and to the README credits.
+5. Copying is not the only form of reuse: a close port of someone's code needs the same credit.
+
+## Working
+
+- One milestone step at a time, in ROADMAP.md order. A step is done only when its test passes.
+- The translator is a C++20 library with no Android code in it. It must build and pass its tests on Linux.
+- Every PowerPC instruction gets a test in the same commit as its code.
+- An unknown instruction or system function is logged by name and stops the run. Never fake success
+  silently. A deliberate stub is listed in the log as a stub.
+- Fix causes. A workaround for one game goes in that game's profile with a comment saying why.
+- Do not work on speed before something is correct and measured.
+
+## Talking to the user
+
+- The user is a beginner. Use short sentences and explain a technical word the first time.
+- Give exact steps for anything the user must do on the device.
+- Label every result as one of: **Tested** (say where: Linux, or which device), **Not tested**, **Failed**
+  (show the error). "It compiles" is not "it works". Code run under QEMU is not tested on a handheld.
+- Ask before changing scope, adding a big dependency or changing a milestone's test.
+
+## Git
+
+Commit and push only to the branch given for the session. Open a pull request only when asked.
+Never put an AI model name in the repository's code or documents.
+
+## Commands
+
+None yet. Add the real build and test commands here in step 0.0.1-a.

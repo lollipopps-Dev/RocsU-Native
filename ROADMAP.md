@@ -1,0 +1,104 @@
+# Roadmap
+
+Same goals and order as the [README](README.md#roadmap). README's 0.0.1 to 0.0.3 keep their meaning but are split
+into small steps, and its "Next" items get numbers. **Every step is currently: not started.**
+
+Rules: do one step at a time. **Pass** means every part of the test passes. If a step fails, fix it or change the plan
+together; do not skip it. 🐧 = tested on Linux. 📱 = you test it on the Thor.
+
+**Goal:** games that run badly on Cemu run better and use less battery on RocsU Native, on a Thor Pro or up.
+
+## 0.0.0: Measure Cemu first
+
+No code. This tells us whether the goal is reachable, before months of work. It can run beside 0.0.1.
+
+| Step | Do | Pass if | Fail if |
+| --- | --- | --- | --- |
+| **0.0.0** 📱 | On your Thor Max, play your own games in a Cemu build for Android. Same scene for 10 minutes, twice, same settings. Write down frame rate, stutters, CPU and graphics load, battery used | We have numbers for Captain Toad and at least one slow game, and one slow game is held back by the **CPU**, not graphics | Every slow game is held back by graphics. **Then the speed goal needs a rethink** |
+
+## 0.0.1: Translate and run a small homebrew test program
+
+All on Linux. "Homebrew" means a small program we write ourselves, with no Nintendo code.
+
+| Step | Build | Pass if | Fail if |
+| --- | --- | --- | --- |
+| **0.0.1-a** 🐧 | Project skeleton, `LICENSE` file, automatic tests, check for forbidden files | One command builds for x86-64 and ARM64 and runs a sample test on both; adding a fake `test.rpx` is caught | Either build or the check fails |
+| **0.0.1-b** 🐧 | RPX reader | Reads our homebrew RPX; sections, imports and start address match a second tool (`readrpl`). 10,000 damaged files give a clean error | Any mismatch, crash or hang |
+| **0.0.1-c** 🐧 | Interpreter: whole numbers, memory, jumps | Results equal QEMU's PowerPC for every supported instruction, 1,000 random inputs each | One wrong register or byte |
+| **0.0.1-d** 🐧 | Interpreter: floats and paired singles | Normal floats equal QEMU. Paired singles equal hand-worked answers and Cemu's or decaf's interpreter; differences are explained using the manual | An unexplained difference |
+| **0.0.1-e** 🐧 | Translator: whole numbers, memory, jumps | ARM64 result equals the interpreter's for the 0.0.1-c tests, plus 10,000 random short programs | One difference |
+| **0.0.1-f** 🐧 | Translator: floats and paired singles | Same check with the 0.0.1-d tests | One difference |
+| **0.0.1-g** 🐧 | Find functions, save the code file, load it in a new process | The homebrew RPX is translated, saved, reloaded and **prints the expected text and checksum**. The same input gives an identical file twice | Wrong output, or a silent switch to the interpreter |
+
+## 0.0.2: First Android app
+
+| Step | Build | Pass if | Fail if |
+| --- | --- | --- | --- |
+| **0.0.2-a** 📱 | Tiny app: device facts, plus "can it run code we generate?" | On your Thor it shows model, Android, memory and Vulkan version, and generated code returns the right number | Android refuses to run it. **Then we stop and rethink** |
+| **0.0.2-b** 📱 | The translator inside the app | The Thor passes the same tests as Linux, and the homebrew prints the same checksum | Any difference |
+| **0.0.2-c** 📱 | Game picker, build screen, log export, all usable by gamepad | Without touching the screen: pick the homebrew folder, build, run, export the log. Cancel and retry both work | Any step needs touch, or the app crashes |
+
+## 0.0.3: "Check game" report for Captain Toad
+
+| Step | Build | Pass if | Fail if |
+| --- | --- | --- | --- |
+| **0.0.3-a** 🐧 | Report tool: file hashes, functions found, unknown instructions, Cafe OS functions needed and missing | Correct on homebrew with one unknown instruction and one missing function planted | A planted problem is missed |
+| **0.0.3-b** 📱 | The same report in the app, on your own dump | Finishes on Captain Toad and exports a log with no game data in it. An encrypted dump gives a clear message | Crash, or game data in the log |
+
+**Decision point:** the report shows the real size of the remaining work. We review everything below before going on.
+
+## Next: Boot the game and draw its first frame
+
+| Step | Build | Pass if | Fail if |
+| --- | --- | --- | --- |
+| **0.0.4** 📱 | Translate all of Captain Toad (not run yet) | Build finishes on the Thor; every unknown instruction is listed; two builds are identical. Time, size and memory are recorded | Crash, out of memory, or an unlisted gap |
+| **0.0.5** 🐧 | Cafe OS basics: memory, threads, locks, timers, files | Homebrew tests for each pass 100 times in a row | One failure or freeze |
+| **0.0.6** 📱 | Start the game without graphics | The log shows the game reaching its first graphics setup call (`GX2Init`), 10 starts out of 10 | Crash or freeze before that |
+| **0.0.7** 🐧📱 | GX2 on Vulkan: clear the screen, draw a triangle | Homebrew image matches the reference on Linux and Thor; no Vulkan validation errors | Wrong image or any error |
+| **0.0.8** 🐧📱 | Textures and shader translation | Test textures match exactly; each homebrew shader gives valid SPIR-V and the expected image | Any mismatch or invalid shader |
+| **0.0.9** 📱 | **Captain Toad's first frame** | A recognizable picture that matches your console, 5 starts out of 5 | Black or garbage screen |
+
+## Next: Reach the title screen and menu
+
+| Step | Build | Pass if | Fail if |
+| --- | --- | --- | --- |
+| **0.0.10** 📱 | Buttons, sticks, and what the title screen needs | You reach the menu and move in it by gamepad, 5 out of 5; no freeze in 5 minutes | Freeze, crash or no input |
+
+## Next: Play the first level with sound
+
+| Step | Build | Pass if | Fail if |
+| --- | --- | --- | --- |
+| **0.0.11** 📱 | Sound | Menu music and effects play for 5 minutes at the right speed without constant crackling | Silent, wrong speed or constant crackling |
+| **0.0.12** 📱 | First level, touch input, saving | You finish the first level from start to star; the save is still there after a restart | Level cannot be finished, or save lost |
+| **0.0.13** 📱 | GamePad view on the second screen | The right picture on both screens, touch lands in the right place, still works after sleep and wake | Wrong screen, wrong touch or a crash |
+
+## Next: Improve speed and stability
+
+| Step | Build | Pass if | Fail if |
+| --- | --- | --- | --- |
+| **0.0.14** 📱 | Measure, then fix the slowest parts | 30 minutes in the first levels: no crash, 60 fps average on a second play, power use and slow frames compared with Cemu on the same Thor and published **even if we lose** | Crash, or below 60 fps |
+
+## Next: Prove the goal
+
+| Step | Build | Pass if | Fail if |
+| --- | --- | --- | --- |
+| **0.0.15** 📱 | The slow game chosen in 0.0.0, taken to the same scene | Compared with Cemu in that scene: higher average frame rate, fewer slow frames **and** less battery used, in 3 runs out of 3 | Any of the three is not better. We publish the numbers either way |
+
+0.0.15 is really a repeat of 0.0.3 to 0.0.14 for a harder game, and gets split into steps when we reach it.
+After 0.0.14 we also decide whether a public alpha is ready.
+
+## Biggest risks
+
+| # | Risk | Why it matters | What we do |
+| --- | --- | --- | --- |
+| 1 | **The game already runs in other ways** | Cemu's Android fork WatermelonU reports Captain Toad at full speed on another handheld. Peanuts Native reports the *Switch* version at 60 fps on a Thor | Decided: success is slow games running better with less battery use. Captain Toad is only the first step |
+| 2 | **The goal may be out of reach for some games** | We only have an advantage where the CPU or stutter is the problem. If graphics is the limit, translation does not help | Measure first (0.0.0); choose the second game from those numbers |
+| 3 | **Size of the work** | Cemu's Cafe OS and graphics parts alone are about 150,000 lines. Translating the CPU is the smaller part | One game only; adapt Cemu code; decision point after 0.0.3 |
+| 4 | **Graphics** | Shaders, texture layouts and Adreno driver bugs cause faults that are hard to trace | Homebrew image tests before the game |
+| 5 | **Slow testing loop** | Only you can run the game. Claude cannot see it or have its files | Very good logs, and small steps |
+| 6 | **Code we cannot find in advance** | Jumps decided while playing can point to code the build missed | Interpreter safety net, counted in the log |
+| 7 | **Small math errors** | Slightly wrong paired-single math can break physics much later, and QEMU cannot check it | Manual-based tests, two other interpreters |
+| 8 | **Threads and timing** | Three cores and big-endian code cause rare freezes | Strict scheduling first; repeat tests |
+| 9 | **Android limits** | Rules on running generated code, memory and heat can change | Tested early, in 0.0.2-a |
+| 10 | **Legal** | Licenses can be mixed up, and Nintendo has acted against emulator projects | License table, no game files, no keys. Not legal advice |
+| 11 | **Little speed gain** | An emulator also reuses translated code after first use. The WatermelonU release notes say a CPU translator improvement did not change Captain Toad | Promise nothing; measure in 0.0.14 |
