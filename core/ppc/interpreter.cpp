@@ -380,8 +380,7 @@ Stop step(State& s, uint32_t word) {
       bool ok = false;
       if (s.reserveValid && s.reserveAddr == eaX && !(eaX & 3)) {
         uint32_t expect = __builtin_bswap32(s.reserveValue);
-        ok = std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(m + eaX))
-                 .compare_exchange_strong(expect, __builtin_bswap32(rD));
+        ok = __atomic_compare_exchange_n(reinterpret_cast<uint32_t*>(m + eaX), &expect, __builtin_bswap32(rD), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
       }
       s.reserveValid = 0;
       setCrf(0, (ok ? 2 : 0) | s.xer >> 31);

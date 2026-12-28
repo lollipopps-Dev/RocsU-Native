@@ -1,6 +1,6 @@
 # Architecture
 
-How RocsU Native is planned to work. **Built so far:** `core/` and `tools/`, tested on Linux only. The rest is a plan. Facts about other projects were
+How RocsU Native is planned to work. **Built so far:** `core/` and `tools/`, tested on Linux only, and a first small `android/` app, not tested yet. The rest is a plan. Facts about other projects were
 checked in their source code on 2026-12-28 unless marked otherwise.
 
 ## The big picture
