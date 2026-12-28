@@ -42,12 +42,20 @@ public class MainActivity extends Activity {
     private String report() {
         ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
         getSystemService(ActivityManager.class).getMemoryInfo(memory);
-        return "RocsU Native 0.0.2-a\n\nCan it run code we generate?\n" + codeTest()
+        return "RocsU Native " + version() + "\nMade by Lollipopps-Dev\n\nCan it run code we generate?\n" + codeTest()
                 + "\n\nDevice: " + Build.MANUFACTURER + " " + Build.MODEL
                 + "\nChip: " + Build.SOC_MODEL
                 + "\nAndroid: " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")"
                 + "\nMemory: " + memory.totalMem / (1024 * 1024) + " MB\n"
                 + nativeFacts();
+    }
+
+    private String version() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return "(unknown version)";
+        }
     }
 
     // If generated code crashes, the whole app closes. A note written first tells us at the next start.

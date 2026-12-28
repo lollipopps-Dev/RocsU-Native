@@ -8,7 +8,7 @@ trap 'rm -f "$list"' EXIT
 git ls-files -z --cached --others --exclude-standard > "$list" || exit 2
 xargs -0 -r python3 -I -c '
 import sys, re, os
-names = re.compile(r"(\.(rpx|rpl|wud|wux|wua|wuhb|tmd|tik|h3|app|keys|szs|sarc|bfres|bflim|gtx|gsh|gfd|bfsha|sharcfb|bfstm|bfwav|bfsar|rocsu|dmp)|(^|/)(keys\.txt|title\.cert|fw\.img|otp\.bin|seeprom\.bin|slc\.bin|mlc\.bin))$", re.I)
+names = re.compile(r"(\.(rpx|rpl|wud|wux|wua|wuhb|tmd|tik|h3|app|keys|szs|sarc|bfres|bflim|gtx|gsh|gfd|bfsha|sharcfb|bfstm|bfwav|bfsar|rocsu|dmp|jks|keystore|p12)|(^|/)(keys\.txt|title\.cert|fw\.img|otp\.bin|seeprom\.bin|slc\.bin|mlc\.bin))$", re.I)
 magics = [b"WUX0", b"WUP-", b"Yaz0", b"SARC", b"FRES", b"Gfx2", b"FSHA", b"FSTM", b"FWAV", b"FSAR", b"ROCSUBIN"]
 bad = []
 for f in sys.argv[1:]:
