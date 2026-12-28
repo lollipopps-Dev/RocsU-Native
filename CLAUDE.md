@@ -60,6 +60,13 @@ The user has approved adapting Cemu's graphics and system code, with credit.
 Commit and push only to the branch given for the session. Open a pull request only when asked.
 Never put an AI model name in the repository's code or documents.
 
+## Releases
+
+The user wants every update released to the public by itself (2026-12-28). `.github/workflows/release.yml` does it: a push
+whose newest version in `CHANGELOG.md` is not released yet is tested, built, tagged and published.
+So **adding a version there publishes it**. Give it a higher build number and an honest "what's new" in simple words, with
+what is Tested and Not tested. Never commit the signing key. Always credit Lollipopps-Dev as the creator.
+
 ## Commands
 
 - Everything (builds for PC and ARM64, runs all tests on both, about a minute the first time): `scripts/test.sh`

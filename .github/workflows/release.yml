@@ -1,0 +1,86 @@
+# Publishes a release when CHANGELOG.md has a version that is not released yet, and all tests pass.
+name: release
+on:
+  push:
+    branches: [main, claude/jolly-keller-lgxwes]
+permissions:
+  contents: read
+concurrency:
+  group: release
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      new: ${{ steps.v.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 scripts/release.py version)
+          released=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -qxF "v$version" <<< "$released"; then new=false; else new=true; fi
+          echo "version $version, new: $new"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+  test:
+    needs: check
+    if: needs.check.outputs.new == 'true'
+    uses: ./.github/workflows/tests.yml
+  build:
+    needs: [check, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: 8.14.9 }
+      - run: |
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;28.2.13676358" > /dev/null
+      - name: Build
+        env:
+          KEYSTORE: ${{ secrets.ROCSU_KEYSTORE }}
+          ROCSU_KEYSTORE_PASSWORD: ${{ secrets.ROCSU_KEYSTORE_PASSWORD }}
+        run: |
+          signing=test
+          if [ -n "$KEYSTORE" ]; then
+            base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/release.p12"
+            export ROCSU_KEYSTORE_FILE="$RUNNER_TEMP/release.p12"
+            signing=signed
+          fi
+          scripts/build_app.sh
+          mkdir out
+          cp build/rocsu.apk "out/rocsu-native-$VERSION.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "out/rocsu-native-$VERSION.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "out/rocsu-native-$VERSION.apk" | grep -F "versionName='$VERSION'"
+          (cd out && sha256sum *.apk > "rocsu-native-$VERSION.apk.sha256")
+          python3 scripts/release.py notes "$signing" > notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: |
+            out/
+            notes.md
+          if-no-files-found: error
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write  # only this job may make tags and releases
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: release }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          # Everything before 1.0 is marked as an early version.
+          early=(); case $VERSION in 0.*|*-*) early=(--prerelease) ;; esac
+          gh release create "v$VERSION" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "RocsU Native $VERSION" --notes-file notes.md "${early[@]}"
