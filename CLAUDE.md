@@ -65,7 +65,8 @@ Never put an AI model name in the repository's code or documents.
 The user wants every update released to the public by itself (2026-12-28). `.github/workflows/release.yml` does it: a push
 whose newest version in `CHANGELOG.md` is not released yet is tested, built, tagged and published.
 So **adding a version there publishes it**. Give it a higher build number and an honest "what's new" in simple words, with
-what is Tested and Not tested. Never commit the signing key. Always credit Lollipopps-Dev as the creator.
+what is Tested and Not tested. Never commit the signing key: it is in the GitHub secrets, and a release stops if it
+is missing or wrong. The version after 0.0.2-a must say: uninstall 0.0.2-a first, because its signature was temporary. Always credit Lollipopps-Dev as the creator.
 
 ## Commands
 

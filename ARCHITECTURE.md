@@ -1,6 +1,6 @@
 # Architecture
 
-How RocsU Native is planned to work. **Built so far:** `core/` and `tools/`, tested on Linux only, and a first small `android/` app, not tested yet. The rest is a plan. Facts about other projects were
+How RocsU Native is planned to work. **Built so far:** `core/` and `tools/`, tested on Linux only, and a small `android/` app that tests the core on the device. The rest is a plan. Facts about other projects were
 checked in their source code on 2026-12-28 unless marked otherwise.
 
 ## The big picture
@@ -64,10 +64,18 @@ packed formats) follow the public IBM 750CL manual. QEMU cannot check these: a `
 We check them with hand-worked answers from the manual and by comparing with Cemu's and decaf's interpreters.
 
 ### 5. Running the code on Android
+The app (`android/`) is plain Java with no extra libraries. It starts `rocsu-cli` in its own process to build and run a game,
+so a crash or a cancel never takes the app down. It asks for access to all files, for two reasons: Android's folder picker
+cannot be finished with a gamepad, and the process that runs the game needs normal file paths.
+
+**Look:** lapis lazuli, a deep blue stone with flecks of gold. A game is a stone. Its shape and colour come from the hash of
+its program, so no game art is needed. Gold marks the likely next step. Peanuts Native inspired the idea of one strong theme;
+no code or art was taken from it.
+
 Generated code is stored in the app's private folder, never on the SD card, where other apps could change it.
 Its hash is checked, it is loaded into memory, and memory is never writable and executable in the same mapping.
 Cemu's Android fork WatermelonU makes and runs code in its process with a current Android target (35), so
-this is possible. We still test it on the Thor early, in 0.0.2-a.
+this is possible. **Tested on a Thor Max** in 0.0.2-a: it works.
 
 A build is reused only if the game hash, the translator version and the settings all match.
 
@@ -138,4 +146,4 @@ This is a careful reading, not legal advice. Compatible licenses still need cred
 
 Checked in this project's Linux container: PowerPC code with paired singles can be assembled, normal PowerPC and
 ARM64 programs run under QEMU, generated ARM64 code can be made and run, and 4 GB can be reserved.
-**Not checked:** anything on a Thor, building an Android app, building a Wii U homebrew file.
+**Not checked when this was planned:** anything on a Thor, building an Android app, building a Wii U homebrew file.
