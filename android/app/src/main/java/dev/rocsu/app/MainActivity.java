@@ -21,6 +21,7 @@ import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import android.provider.Settings;
 import android.text.TextUtils;
+import android.text.format.Formatter;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -36,6 +37,7 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -50,9 +52,11 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -66,7 +70,7 @@ public class MainActivity extends Activity {
     static native String selfTest();  // "" means it passed
 
     private interface Job { void run() throws Exception; }
-    private enum Page { HOME, GAME, PROBLEM, CHECK, FOLDERS, ALLOW, BROWSE, OUTPUT, LOG, MORE, UPDATE }
+    private enum Page { HOME, GAME, PROBLEM, CHECK, FOLDERS, ALLOW, BROWSE, OUTPUT, LOG, MORE, UPDATE, FILES, ABOUT }
 
     // The screen
     private Page page = Page.HOME;
@@ -75,7 +79,19 @@ public class MainActivity extends Activity {
     private StoneView stone;
     private HomeView home;  // the start page, once there are games. It stays, so the covers do too
     private BackdropView backdrop;
-    private FrameLayout pages;
+    private FrameLayout pages, root;
+    private View spacer;
+    private View rockPlace;      // where the stone goes on this page, or null for its usual place
+    private boolean rockSmall;   // it sits on the corner of a cover
+    private Card chosenCard;     // the gamepad is on it
+    private final Map<Page, String> lastCard = new HashMap<>();  // to come back to the same one
+    private TextView cardWords;  // explains the card when there is no second screen
+    private FrameLayout popup;   // the news about an update, in front of everything; or null
+    private StoneView popupStone;
+    private TextView popupProgress;
+    private View popupFirst;
+    private long popupAt;
+    private boolean offered;     // it opens by itself only once
     private LowerScreen lower;  // the card on the second screen, or null
     private boolean started;
     private String doing = "";
@@ -89,7 +105,7 @@ public class MainActivity extends Activity {
     private String notice = "";  // one line under the title of the home page
     private boolean noticeIsBad;
     private String outputTitle = "";
-    private Button first;
+    private View first;
 
     // The state
     private final StringBuilder log = new StringBuilder(), shownOutput = new StringBuilder();  // only touched on the main thread
@@ -118,7 +134,7 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(0);
         getWindow().setNavigationBarColor(0);
         getWindow().setNavigationBarContrastEnforced(false);
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
         backdrop = new BackdropView(this, 17);
         root.addView(backdrop);
         wide = getResources().getConfiguration().screenWidthDp >= 600;
@@ -127,23 +143,23 @@ public class MainActivity extends Activity {
         motion = new Motion(backdrop, stone);
         frame.setClipChildren(false);
         frame.addView(stone);
+        spacer = new View(this);
         stage = new FrameLayout(this);
         stage.setClipChildren(false);
-        frame.addView(stage);
-        arrange();
         pages = new FrameLayout(this);
         pages.setClipChildren(false);
         home = homeView();
         registerReceiver(installing, new IntentFilter(INSTALLING), Context.RECEIVER_NOT_EXPORTED);
         home.setVisibility(View.INVISIBLE);
         pages.addView(home);
-        stone.addOnLayoutChangeListener((v, l, t, w, b, ol, ot, ow, ob) -> { if (w - l != ow - ol || b - t != ob - ot) moveStone(false); });
+        stone.addOnLayoutChangeListener((v, l, t, w, b, ol, ot, ow, ob) -> { if (w - l != ow - ol || b - t != ob - ot) { place(column); moveStone(false); } });
         pages.setOnApplyWindowInsetsListener((v, insets) -> {  // keep clear of system bars and camera holes
             android.graphics.Insets i = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             v.setPadding(i.left, i.top, i.right, i.bottom);
             return WindowInsets.CONSUMED;
         });
         pages.addView(frame, 0);
+        arrange();
         root.addView(pages);
         setContentView(root);
         fastestRefresh();
@@ -156,11 +172,27 @@ public class MainActivity extends Activity {
         show(Page.HOME);
     }
 
-    /** Side by side on a wide screen, stone on top on a tall one. */
+    /** On a wide screen the stone is on the left, in front of the page, so it can sit on a cover. On a tall one it is on top. */
     private void arrange() {
         frame.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         stone.setLayoutParams(wide ? new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 0.42f) : new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.32f));
-        stage.setLayoutParams(wide ? new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 0.58f) : new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.68f));
+        frame.removeView(spacer);
+        if (stage.getParent() != null) ((ViewGroup) stage.getParent()).removeView(stage);
+        if (wide) {
+            frame.addView(spacer, new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 0.58f));
+            pages.addView(stage, 0, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        } else frame.addView(stage, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.68f));
+    }
+    private boolean hasCards() { return page == Page.GAME || page == Page.MORE; }
+    /** Pages with cards use the whole width, the others leave the left part to the stone. */
+    private void place(LinearLayout page) {
+        if (page == null) return;
+        int left = !wide || Boolean.TRUE.equals(page.getTag()) ? 0 : stone.getWidth() > 0 ? stone.getWidth() : dp(getResources().getConfiguration().screenWidthDp * 0.42f);
+        FrameLayout.LayoutParams at = page.getLayoutParams() instanceof FrameLayout.LayoutParams ? (FrameLayout.LayoutParams) page.getLayoutParams() : new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
+        if (at.leftMargin == left && page.getLayoutParams() == at) return;
+        at.leftMargin = left;
+        page.post(() -> page.setLayoutParams(at));
+        if (page.getParent() == null) page.setLayoutParams(at);
     }
     /** The screen was turned. The app keeps running, so a build goes on. */
     @Override public void onConfigurationChanged(android.content.res.Configuration c) {
@@ -175,7 +207,9 @@ public class MainActivity extends Activity {
         pages.addView(home);
         home.set(games);
         if (newer != null) home.offer(newer.version);
-        if (!busy && (page == Page.HOME || page == Page.GAME)) show(page);
+        if (!busy && (page == Page.HOME || hasCards())) show(page);
+        else { place(column); moveStone(false); }
+        if (popup != null) showPopup(false);
     }
 
     // --- the shelf -----------------------------------------------------------------------------------
@@ -190,7 +224,7 @@ public class MainActivity extends Activity {
             @Override public void chosen(Library.Entry e) {
                 tellLower();
                 if (!onShelf || e == null) return;
-                stone.set(e.hash, e.built ? 1 : 0);
+                stone.set(e.hash, e.built ? 1 : 0, e.gem);
                 backdrop.tint(e.color);
                 motion.wake();
             }
@@ -243,7 +277,10 @@ public class MainActivity extends Activity {
         open(e);
         return page == Page.GAME;
     }
-    private void tellLower() { if (lower != null) lower.show(current(), busy ? progressText != null && building ? "Building: " + progressText.getText() : doing : ""); }
+    private void tellLower() {
+        if (lower != null && !busy && chosenCard != null && hasCards()) lower.explain(chosenCard, page == Page.GAME ? game.title : "RocsU Native");
+        else if (lower != null) lower.show(current(), busy ? progressText != null && building ? "Building: " + progressText.getText() : doing : "");
+    }
     @Override protected void onStart() {
         super.onStart();
         started = true;
@@ -273,7 +310,16 @@ public class MainActivity extends Activity {
     private void moveStone(boolean glide) {
         int w = stone.getWidth(), h = stone.getHeight();
         if (w == 0 || h == 0) return;
-        float size = onShelf ? dp(66) / (float) Math.min(w, h) : 1, x = onShelf ? dp(54) - stone.getLeft() - w / 2f : 0, y = onShelf ? dp(42) - stone.getTop() - h / 2f : 0;
+        float size = 1, x = 0, y = 0;
+        if (onShelf) { size = dp(66) / (float) Math.min(w, h); x = dp(54) - stone.getLeft() - w / 2f; y = dp(42) - stone.getTop() - h / 2f; }
+        else if (rockPlace != null) {
+            if (!rockPlace.isLaidOut() || !rockPlace.isAttachedToWindow()) return;  // it calls us again
+            android.graphics.Rect r = new android.graphics.Rect(0, 0, rockPlace.getWidth(), rockPlace.getHeight());
+            pages.offsetDescendantRectToMyCoords(rockPlace, r);
+            size = (rockSmall ? dp(92) : Math.min(r.width(), r.height())) / (float) Math.min(w, h);
+            x = (rockSmall ? r.right - dp(16) : r.exactCenterX()) - frame.getLeft() - stone.getLeft() - w / 2f;
+            y = (rockSmall ? r.bottom - dp(24) : r.exactCenterY()) - frame.getTop() - stone.getTop() - h / 2f;
+        }
         stone.animate().cancel();
         if (glide && Motion.allowed()) { stone.animate().scaleX(size).scaleY(size).translationX(x).translationY(y).setDuration(420).setInterpolator(new DecelerateInterpolator(2)).start(); return; }
         stone.setScaleX(size); stone.setScaleY(size); stone.setTranslationX(x); stone.setTranslationY(y);
@@ -336,7 +382,12 @@ public class MainActivity extends Activity {
     private int dp(float v) { return Look.dp(this, v); }
 
     private void show(Page p) {
+        if (p == Page.UPDATE) { showPopup(false); return; }  // it lies in front of the page that is open
         page = p;
+        rockPlace = null;
+        chosenCard = null;
+        cardWords = null;
+        if (p == Page.HOME && !busy && newer != null && !offered) stage.post(this::offer);
         LinearLayout old = column;
         boolean covers = p == Page.HOME && !games.isEmpty();
         if (covers) {
@@ -365,7 +416,8 @@ public class MainActivity extends Activity {
         column.setGravity(Gravity.CENTER_VERTICAL);
         column.setClipChildren(false);
         column.setClipToPadding(false);
-        column.setPadding(dp(16), dp(20), dp(28), dp(16));
+        column.setTag(wide && hasCards());
+        if (wide && hasCards()) column.setPadding(dp(24), dp(14), dp(24), dp(10)); else column.setPadding(dp(16), dp(20), dp(28), dp(16));
         output = null;
         outputScroll = null;
         progressText = null;
@@ -381,7 +433,8 @@ public class MainActivity extends Activity {
             case OUTPUT: outputPage(); break;
             case LOG: logPage(); break;
             case MORE: more(); break;
-            case UPDATE: updatePage(); break;
+            case FILES: filesPage(); break;
+            case ABOUT: aboutPage(); break;
         }
         hints();
         if (!wide) {  // the stone sits on top: buttons come first, and the stone gets the room that is left
@@ -389,8 +442,10 @@ public class MainActivity extends Activity {
             for (int i = 0; i < column.getChildCount(); i++) panel |= ((LinearLayout.LayoutParams) column.getChildAt(i).getLayoutParams()).weight > 0;
             stage.setLayoutParams(panel ? new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1.3f) : new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         }
+        place(column);
         stage.addView(column);
         showShelf(false);
+        moveStone(true);
         if (first != null) {
             first.setFocusedByDefault(true);
             if (byButtons) first.requestFocusFromTouch(); else first.requestFocus();  // the first button after a touch must not be lost
@@ -403,7 +458,7 @@ public class MainActivity extends Activity {
     /** Going deeper, pages come from the right; going back, from the left. The same page again just changes. */
     private void change(LinearLayout old) {
         String place = page + (page == Page.BROWSE ? String.valueOf(browsing) : page == Page.GAME ? fingerprint : "");
-        int depth = page == Page.HOME ? 0 : page == Page.BROWSE ? 2 + (browsing == null ? 0 : browsing.getPath().length()) : page == Page.OUTPUT || page == Page.LOG || page == Page.CHECK || page == Page.FOLDERS ? 2 : 1;
+        int depth = page == Page.HOME ? 0 : page == Page.BROWSE ? 2 + (browsing == null ? 0 : browsing.getPath().length()) : page == Page.OUTPUT || page == Page.LOG || page == Page.CHECK || page == Page.FOLDERS || page == Page.FILES || page == Page.ABOUT ? 2 : 1;
         int side = depth < shownDepth ? -1 : 1;
         boolean same = place.equals(shownPlace);
         shownPlace = place;
@@ -415,7 +470,12 @@ public class MainActivity extends Activity {
             deaf(old);
             old.animate().alpha(0).translationX(-side * dp(46)).setDuration(130).setInterpolator(new AccelerateInterpolator()).withEndAction(() -> stage.removeView(old)).start();
         }
-        for (int k = 0; k < column.getChildCount(); k++) enter(column.getChildAt(k), side * dp(64), 40 + 32 * k);
+        List<View> parts = new ArrayList<>();
+        parts(column, parts);
+        for (int k = 0; k < parts.size(); k++) enter(parts.get(k), side * dp(64), 40 + 32 * Math.min(k, 9));
+    }
+    private static void parts(ViewGroup of, List<View> out) {
+        for (int k = 0; k < of.getChildCount(); k++) if ("parts".equals(of.getChildAt(k).getTag())) parts((ViewGroup) of.getChildAt(k), out); else out.add(of.getChildAt(k));
     }
     private static void enter(View v, float from, long wait) {
         v.setAlpha(0);
@@ -479,6 +539,7 @@ public class MainActivity extends Activity {
     }
     /** What the gamepad does here. */
     private void hints() {
+        if (wide && hasCards()) return;  // they need the room, and have a back button
         String back = busy ? "Cancel" : page == Page.HOME ? "Leave" : page == Page.BROWSE && browsing != null ? "Up" : "Back";
         TextView t = Look.text(this, "A  Select      B  " + back, 14, 500, Look.HAZE);
         LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
@@ -509,7 +570,7 @@ public class MainActivity extends Activity {
     // --- pages ---------------------------------------------------------------------------------------
 
     private void welcome() {
-        stone.set("", 0);
+        stone.set("", 0, null);
         title("Add your Wii U games");
         line(notice.isEmpty() ? "Choose a game you dumped yourself: a .wua file, or a decrypted folder with code, content and meta inside. All games next to it are added too." : notice, noticeIsBad ? Look.GARNET : Look.HAZE);
         gold("Add games", this::pickFolder);
@@ -522,24 +583,163 @@ public class MainActivity extends Activity {
         ((LinearLayout.LayoutParams) early.getLayoutParams()).topMargin = dp(16);
     }
 
-    private void gamePage() {
-        stone.set(fingerprint, built ? 1 : 0);
-        boolean ready = entry.supported();
-        title(game.title);
-        line(!notice.isEmpty() ? notice : ready && !built ? "Not built yet. You only need to build it once." : entry.state() + ".",
-                noticeIsBad ? Look.GARNET : built && ready ? Look.TURQUOISE : Look.HAZE);
-        gold(entry.action(), this::next);
-        if (built && !ready) row("Check game", (Runnable) this::check, "Build again", (Runnable) this::build, "Log", (Runnable) () -> show(Page.LOG));
-        else if (built) row("Build again", (Runnable) this::build, "Log", (Runnable) () -> show(Page.LOG));
-        else row("Check game", (Runnable) this::check, "Log", (Runnable) () -> show(Page.LOG));
-        row("All games", (Runnable) () -> show(Page.HOME));
-        if (!ready) early();
+    /** The left side of a page with cards. The words and the gold button go into `column` for a moment, so the same helpers can be used. */
+    private void cardPage(View picture, int height, String name, String[] chips, String words, int color, String button, Runnable action, List<Card> cards) {
+        LinearLayout all = column, left = wide ? new LinearLayout(this) : column;
+        LinearLayout sides = new LinearLayout(this);
+        if (wide) {
+            sides.setTag("parts");
+            sides.setClipChildren(false);
+            left.setTag("parts");
+            left.setOrientation(LinearLayout.VERTICAL);
+            left.setClipChildren(false);
+            BarButton back = new BarButton(this, BarButton.Icon.BACK, "Back", this::onBackPressed);
+            LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(dp(48), dp(40));
+            at.leftMargin = -dp(8);
+            left.addView(back, at);
+            at = new LinearLayout.LayoutParams(picture.getTag() == null ? LayoutParams.MATCH_PARENT : height, height > 0 ? height : 0, height > 0 ? 0 : 1);
+            at.topMargin = dp(8);
+            left.addView(picture, at);
+            rockPlace = picture;
+            rockSmall = picture instanceof ImageView;
+            picture.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> { if (r - l != or - ol || b - t != ob - ot) v.post(() -> { if (rockPlace == v) moveStone(true); }); });
+        }
+        TextView title = Look.text(this, name, wide ? 22 : 28, 800, Look.QUARTZ);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        title.setAccessibilityHeading(true);
+        title.setPadding(0, dp(12), 0, dp(6));
+        left.addView(title);
+        LinearLayout row = new LinearLayout(this);
+        for (String c : chips) {
+            if (c == null) continue;
+            TextView chip = Look.text(this, c, 13, 500, Look.QUARTZ);
+            chip.setSingleLine(true);
+            chip.setPadding(dp(10), dp(4), dp(10), dp(4));
+            chip.setBackground(new Look.Cut(dp(6), 0, 0x2EF5BC4B, 0x2EF5BC4B, 0));
+            LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            at.rightMargin = dp(6);
+            row.addView(chip, at);
+        }
+        left.addView(row);
+        TextView state = Look.text(this, words, 14, 400, color);
+        state.setMaxLines(3);
+        state.setEllipsize(TextUtils.TruncateAt.END);
+        state.setPadding(0, dp(8), 0, 0);
+        left.addView(state);
+        if (wide && height > 0) left.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
+        column = left;
+        Button gold = gold(button, action);
+        ((LinearLayout.LayoutParams) gold.getLayoutParams()).topMargin = dp(10);
+        column = all;
+
+        LinearLayout grid = new LinearLayout(this);
+        grid.setTag("parts");
+        grid.setOrientation(LinearLayout.VERTICAL);
+        ScrollView scroll = new GlideScroll(this);
+        scroll.setTag("parts");
+        scroll.setVerticalScrollBarEnabled(false);
+        keepInside(scroll);
+        scroll.addView(grid);
+        LinearLayout line = null;
+        for (int k = 0; k < cards.size(); k++) {
+            Card card = cards.get(k);
+            if (k % 2 == 0) {
+                line = new LinearLayout(this);
+                LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+                if (k > 0) at.topMargin = dp(8);
+                grid.addView(line, at);
+            }
+            LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1);
+            if (k % 2 == 1) at.leftMargin = dp(8);
+            line.addView(card, at);
+            Page here = page;
+            card.setOnFocusChangeListener((v, on) -> {
+                if (on) { chosenCard = card; lastCard.put(here, card.title); if (cardWords != null) cardWords.setText(card.about); }
+                else if (chosenCard == card) chosenCard = null;
+                stage.post(this::tellLower);
+            });
+            if (card.title.equals(lastCard.get(page))) first = card;
+        }
+        LinearLayout right = wide ? new LinearLayout(this) : column;
+        if (wide) { right.setTag("parts"); right.setOrientation(LinearLayout.VERTICAL); }
+        LinearLayout.LayoutParams rest = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1);
+        if (!wide) rest.topMargin = dp(14);
+        right.addView(scroll, rest);
+        if (lower == null) {
+            cardWords = Look.text(this, "", 14, 400, Look.HAZE);
+            cardWords.setLines(2);
+            cardWords.setEllipsize(TextUtils.TruncateAt.END);
+            cardWords.setPadding(dp(4), dp(8), dp(4), 0);
+            right.addView(cardWords, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        }
+        if (!wide) return;
+        sides.addView(left, new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 0.29f));
+        LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 0.71f);
+        at.leftMargin = dp(22);
+        sides.addView(right, at);
+        column.addView(sides, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
     }
+    private String size(long bytes) { return Formatter.formatShortFileSize(this, bytes); }
+    private static String day(long when) { return java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(new Date(when)); }
+
+    private void gamePage() {
+        stone.set(fingerprint, built ? 1 : 0, entry.gem);
+        boolean ready = entry.supported();
+        View picture = new View(this);
+        int height = dp(Math.max(72, Math.min(150, getResources().getConfiguration().screenHeightDp - 290)));  // room for a long name and state
+        if (entry.cover != null) {
+            ImageView v = new ImageView(this);
+            v.setImageBitmap(entry.cover);
+            v.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            if (!entry.wide) v.setTag("square");
+            v.setClipToOutline(true);
+            v.setOutlineProvider(new ViewOutlineProvider() {  // two corners cut off, as on the shelf
+                @Override public void getOutline(View on, android.graphics.Outline o) { o.setPath(Look.cut(0, 0, on.getWidth(), on.getHeight(), dp(12), new android.graphics.Path())); }
+            });
+            picture = v;
+        }
+        String have = entry.needs - entry.missing + " of " + entry.needs, archive = entry.source.isFile() ? ".wua file, " + size(entry.size) : "Dump folder";
+        List<Card> cards = new ArrayList<>();
+        cards.add(new Card(this, Sign.Kind.BUILD, built ? "Build again" : "Build", built ? "Built, " + size(saved.length()) : "Not built yet",
+                "Translates the game's program into code for this device. Once is enough, until a new version of RocsU says otherwise.", this::build,
+                built ? new String[] {"Size on this device", size(saved.length()), "Built on", day(saved.lastModified())} : new String[0]));
+        cards.add(new Card(this, Sign.Kind.CHECK, "Check game", have + " functions ready", "Shows what this game asks from the Wii U's system, and what RocsU does not have yet.", this::check,
+                "System functions ready", have, "Unknown instructions", "" + entry.unknown));
+        cards.add(new Card(this, Sign.Kind.ROCK, "Rock color", built && entry.gem != null ? entry.gem.title : "Comes with the build", "Every game gets its own color when its build is finished. Select this to try the next one.", () -> {
+            if (!built || entry.gem == null) { say("Build the game first. Then its rock gets a color.", false); show(Page.GAME); say("", false); return; }
+            entry.gem = library.nextGem(entry.hash, entry.gem);
+            home.refresh();
+            show(Page.GAME);
+            motion.celebrate();
+        }, "Colors to choose from", "" + Gem.values().length));
+        cards.add(new Card(this, Sign.Kind.FILES, "Files", archive, "Where the game and its build are, and how to delete the build. Your game file is never changed.", () -> show(Page.FILES), "Game", entry.source.getName(), "Kind", archive));
+        cards.add(new Card(this, Sign.Kind.LOG, "Log", "Save or share it", "Everything RocsU did since you opened it. If something goes wrong, share this. It holds no game data.", () -> show(Page.LOG)));
+        cardPage(picture, height, game.title, new String[] {built ? "Built" : "Not built", built && entry.gem != null ? entry.gem.title : null},
+                !notice.isEmpty() ? notice : ready && !built ? "You only need to build it once." : ready ? "Ready to run." : "It cannot be played yet: " + entry.gaps() + ".",
+                noticeIsBad ? Look.GARNET : built && ready ? Look.TURQUOISE : Look.HAZE, entry.action(), this::next, cards);
+    }
+
+    private void filesPage() {
+        title("Files");
+        line("Your game file is never changed.", Look.HAZE);
+        textPanel("Game\n" + entry.source.getPath() + (entry.source.isFile() ? "\n" + size(entry.size) : "") + "\n\nProgram\n" + game.program.getName() + ", " + size(game.program.length()) + "\nSHA-256 " + entry.hash
+                + "\n\nBuild\n" + (built ? size(saved.length()) + ", made on " + day(saved.lastModified()) : "None yet"));
+        if (built) row("Back", (Runnable) this::back, "Delete the build", (Runnable) () -> {
+            boolean gone = saved.delete();
+            if (gone) { built = entry.built = false; note("Deleted the build of " + game.title); home.refresh(); }
+            say(gone ? "The build is deleted. You can build it again at any time." : "The build cannot be deleted.", !gone);
+            show(Page.GAME);
+            say("", false);
+        });
+        else row("Back", (Runnable) this::back);
+    }
+
     /** The gold button of a game. */
     private void next() { if (!built) build(); else if (entry.supported()) play(); else tryStart(); }
 
     private void problemPage() {
-        stone.set("", 0);
+        stone.set("", 0, null);
         title(title);
         line(notice, Look.GARNET);
         row("Back", (Runnable) () -> show(Page.HOME));
@@ -619,22 +819,40 @@ public class MainActivity extends Activity {
     }
 
     private void more() {
-        title("RocsU Native " + version());
-        line("Made by Lollipopps-Dev. Free and open source.", Look.HAZE);
-        row("Game folders", (Runnable) () -> show(Page.FOLDERS), "Get our test programs", (Runnable) this::copySamples);
-        row("Test this device", (Runnable) this::testDevice, "Test the graphics", (Runnable) this::testGraphics, "Log", (Runnable) () -> { game = null; show(Page.LOG); });
-        if (!notice.isEmpty()) line(notice, noticeIsBad ? Look.GARNET : Look.HAZE);
-        row(asking ? "Looking for an update" : newer != null ? "Update to " + newer.version : "Look for an update", (Runnable) this::updatePageOrAsk,
-                looksForUpdates() ? "Turn off automatic checks" : "Turn on automatic checks", (Runnable) () -> {
-            getPreferences(MODE_PRIVATE).edit().putBoolean("updates", !looksForUpdates()).apply();
+        SharedPreferences notes = getPreferences(MODE_PRIVATE);
+        int folders = folders().size();
+        List<Card> cards = new ArrayList<>();
+        cards.add(new Card(this, Sign.Kind.FOLDERS, "Game folders", folders == 0 ? "None yet" : folders == 1 ? "1 folder" : folders + " folders", "The folders RocsU looks in for games. Add more, or take one off the shelf. Your files stay where they are.", () -> show(Page.FOLDERS), "Games found", "" + games.size()));
+        cards.add(new Card(this, Sign.Kind.UPDATE, "Updates", !notice.isEmpty() ? notice : asking ? "Looking for an update" : newer != null ? newer.version + " is out" : "Look for an update",
+                "Asks GitHub for a newer version, and updates from inside the app. It sends nothing about you, your device or your games.", this::updatePageOrAsk, "You have", version()));
+        cards.add(new Card(this, Sign.Kind.CLOCK, "Automatic checks", looksForUpdates() ? "On" : "Off", "Looks for an update when you open the app, and shows it to you.", () -> {
+            notes.edit().putBoolean("updates", !looksForUpdates()).apply();
             show(Page.MORE);
-        });
-        if (otherScreen() != null) row(wantsLower() ? "Turn off the second screen" : "Use the second screen", (Runnable) () -> {
-            getPreferences(MODE_PRIVATE).edit().putBoolean("lower", !wantsLower()).apply();
+        }));
+        if (otherScreen() != null) cards.add(new Card(this, Sign.Kind.SCREENS, "Second screen", wantsLower() ? "On" : "Off", "Shows the chosen game and explains settings on the lower screen.", () -> {
+            notes.edit().putBoolean("lower", !wantsLower()).apply();
             lowerScreen();
             show(Page.MORE);
-        }, "Back", (Runnable) () -> show(Page.HOME));
-        else row("Back", (Runnable) () -> show(Page.HOME));
+        }));
+        cards.add(new Card(this, Sign.Kind.DEVICE, "Test this device", notes.getString("deviceTest", "Not done yet"), "Runs all of RocsU's own tests here. It takes a few minutes.", this::testDevice, "Last result", notes.getString("deviceTest", "Not done yet")));
+        cards.add(new Card(this, Sign.Kind.PICTURE, "Test the graphics", notes.getString("graphicsTest", "Not done yet"), "Draws a turning triangle, then compares a still picture point by point with the right one.", this::testGraphics, "Last result", notes.getString("graphicsTest", "Not done yet")));
+        cards.add(new Card(this, Sign.Kind.PROGRAMS, "Test programs", "Copy them to Documents", "Three small programs of our own, to try building and running without a game.", this::copySamples));
+        cards.add(new Card(this, Sign.Kind.LOG, "Log", "Save or share it", "Everything RocsU did since you opened it. If something goes wrong, share this. It holds no game data.", () -> { game = null; show(Page.LOG); }));
+        cards.add(new Card(this, Sign.Kind.ABOUT, "About", "Credits and licenses", "RocsU Native is free and open source, under the GPL-3.0 license.", () -> show(Page.ABOUT), "Made by", "Lollipopps-Dev"));
+        cardPage(new View(this), 0, "RocsU Native", new String[] {version(), "GPL-3.0"}, "Made by Lollipopps-Dev. Free and open source.", Look.HAZE,
+                newer != null ? "Update to " + newer.version : "Add games", newer != null ? this::updatePageOrAsk : this::pickFolder, cards);
+    }
+
+    private void aboutPage() {
+        title("About RocsU Native");
+        line("Made by Lollipopps-Dev. github.com/lollipopps-Dev/RocsU-Native", Look.HAZE);
+        String credits;
+        try (InputStream in = getAssets().open("licenses/THIRD_PARTY.md")) {
+            credits = new String(in.readAllBytes(), "UTF-8").replaceAll("\\[([^\\]]*)\\]\\(([^)]*)\\)", "$1 ($2)").replaceAll("(?m)^\\|[- |]*\\|$\\n?", "").replaceAll("(?m)^\\| ?| ?\\|$", "").replace(" | ", "\n  ").replaceAll("[`*]|(?m)^#+ ", "");
+        } catch (IOException e) { credits = "The credits cannot be read: " + e; }
+        textPanel(facts() + "\n" + credits);
+        output.setTypeface(Look.font(this, 400));
+        row("Back", (Runnable) this::back);
     }
 
     private boolean byButtons;  // the last input: a button, or a finger
@@ -706,7 +924,8 @@ public class MainActivity extends Activity {
             motion.press(k == KeyEvent.KEYCODE_BUTTON_A ? KeyEvent.KEYCODE_DPAD_CENTER : k == KeyEvent.KEYCODE_BUTTON_B ? KeyEvent.KEYCODE_BACK : k, e.getRepeatCount() > 0);
         }
         int key = e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_A ? KeyEvent.KEYCODE_DPAD_CENTER : e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_B ? KeyEvent.KEYCODE_BACK : 0;
-        if (page == Page.HOME && onShelf && !busy && e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0)
+        if (popup != null && SystemClock.uptimeMillis() - popupAt < 700 && key == KeyEvent.KEYCODE_DPAD_CENTER) return true;  // it came up just now: that press was meant for something else
+        if (page == Page.HOME && onShelf && !busy && popup == null && e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0)
             switch (e.getKeyCode()) {
                 case KeyEvent.KEYCODE_BUTTON_X: show(Page.MORE); break;
                 case KeyEvent.KEYCODE_BUTTON_Y: home.page(); break;
@@ -730,11 +949,12 @@ public class MainActivity extends Activity {
     }
     @Override public void onBackPressed() {
         if (busy) cancel();
+        else if (popup != null) closePopup();
         else if (page == Page.BROWSE && browsing != null) up();
         else if (page != Page.HOME) back();
         else super.onBackPressed();
     }
-    private void back() { say("", false); show((page == Page.OUTPUT || page == Page.LOG || page == Page.CHECK) && game != null ? Page.GAME : page == Page.FOLDERS || page == Page.LOG || page == Page.OUTPUT ? Page.MORE : Page.HOME); }
+    private void back() { say("", false); show((page == Page.OUTPUT || page == Page.LOG || page == Page.CHECK || page == Page.FILES) && game != null ? Page.GAME : page == Page.FOLDERS || page == Page.ABOUT || page == Page.LOG || page == Page.OUTPUT ? Page.MORE : Page.HOME); }
     @Override protected void onDestroy() { cancel(); unregisterReceiver(installing); super.onDestroy(); }
 
     // --- updates of this app -----------------------------------------------------------------------
@@ -759,8 +979,9 @@ public class MainActivity extends Activity {
                     if (newer == null || newer.build != r.build) note("A newer version is out: " + r.version);
                     newer = r;
                     home.offer(r.version);
+                    if (page == Page.HOME && !busy && !wanted) offer();
                 } else if (!p.isEmpty()) note("Looking for an update: " + p);
-                if (busy || page != Page.MORE) return;
+                if (busy || page != Page.MORE || popup != null) return;
                 if (wanted && r != null) { show(Page.UPDATE); return; }
                 if (wanted) say(p.isEmpty() ? "You have the newest version." : p, !p.isEmpty());
                 show(Page.MORE);
@@ -774,24 +995,119 @@ public class MainActivity extends Activity {
         show(Page.MORE);
     }
 
-    private void updatePage() {
-        stone.set("update", 1);
+    /** Opens the news about an update by itself, once. */
+    private void offer() {
+        if (offered || newer == null || busy || popup != null || page != Page.HOME || isDestroyed()) return;
+        offered = true;
+        popupAt = SystemClock.uptimeMillis();
+        say("", false);
+        showPopup(true);
+    }
+    /** A card in front of everything, almost as large as the screen: what is new, and the button to get it. Called again, it shows the state of now. */
+    private void showPopup(boolean byItself) {
+        offered = true;
+        boolean fresh = popup == null;
+        if (!fresh) root.removeView(popup);
+        popup = new FrameLayout(this);
+        popup.setBackgroundColor(0xB3060A24);
+        popup.setClickable(true);  // nothing behind it can be touched
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        card.setPadding(dp(18), dp(18), dp(24), dp(18));
+        card.setClipChildren(false);
+        card.setBackground(new Look.Cut(dp(26), dp(2), 0xFF1B2768, 0xFF1B2768, 0));
+        if (popupStone == null) { popupStone = new StoneView(this); popupStone.set("update", 1, Gem.AMBER); }
+        else if (popupStone.getParent() != null) ((ViewGroup) popupStone.getParent()).removeView(popupStone);
+        popupStone.cutTo(busy ? 0 : 1);
+        card.addView(popupStone, wide ? new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 0.32f) : new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.3f));
+
+        // The page's own helpers fill this column. What belongs to the page behind it is put back afterwards.
+        LinearLayout behind = column;
+        View behindFirst = first;
+        TextView behindOutput = output;
+        ScrollView behindScroll = outputScroll;
+        column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setGravity(Gravity.CENTER_VERTICAL);
+        column.setClipChildren(false);
+        first = null;
+        popupProgress = null;
         title(newer.version + " is out");
         if (busy) {
-            progressText = line("Downloading", Look.HAZE);
-            progressText.setTextSize(20);
+            popupProgress = line("Downloading", Look.HAZE);
+            popupProgress.setTextSize(20);
             row("Cancel", (Runnable) this::cancel);
-            return;
+        } else {
+            line(!notice.isEmpty() ? notice : "You have " + version() + ". Your games and saves stay where they are.", noticeIsBad ? Look.GARNET : Look.HAZE);
+            textPanel(newer.news);
+            output.setTypeface(Look.font(this, 400));
+            output.setTextSize(15);
+            LinearLayout words = column, buttons = new LinearLayout(this);
+            buttons.setClipChildren(false);
+            if (wide) column = buttons;
+            if (getPackageManager().canRequestPackageInstalls()) gold("Update now", this::update);
+            else gold("Allow updates first", () -> {
+                say("Turn on the switch for RocsU Native, then come back with B.", false);
+                startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+            });
+            row("Not now", (Runnable) this::closePopup);
+            column = words;
+            if (wide) {  // next to each other, so there is more room for the news
+                LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, dp(62), 1.5f), other = new LinearLayout.LayoutParams(0, dp(62), 1);
+                other.leftMargin = dp(12);
+                View no = ((ViewGroup) buttons.getChildAt(1)).getChildAt(0);
+                no.setLayoutParams(new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1));
+                buttons.getChildAt(0).setLayoutParams(half);
+                buttons.getChildAt(1).setLayoutParams(other);
+                LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+                under.topMargin = dp(16);
+                column.addView(buttons, under);
+            }
         }
-        line(!notice.isEmpty() ? notice : "You have " + version() + ". Your games and saves stay where they are.", noticeIsBad ? Look.GARNET : Look.HAZE);
-        textPanel(newer.news);
-        output.setTypeface(Look.font(this, 400));
-        if (getPackageManager().canRequestPackageInstalls()) gold("Update now", this::update);
-        else gold("Allow updates first", () -> {
-            say("Turn on the switch for RocsU Native, then come back with B.", false);
-            startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+        popupFirst = first;
+        LinearLayout.LayoutParams at = wide ? new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 0.68f) : new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.7f);
+        at.leftMargin = wide ? dp(14) : 0;
+        card.addView(column, at);
+        column = behind;
+        first = behindFirst;
+        output = behindOutput;
+        outputScroll = behindScroll;
+
+        FrameLayout.LayoutParams most = new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
+        most.setMargins(dp(26), dp(20), dp(26), dp(20));
+        popup.addView(card, most);
+        popup.setOnApplyWindowInsetsListener((v, insets) -> {
+            android.graphics.Insets i = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            v.setPadding(i.left, i.top, i.right, i.bottom);
+            return WindowInsets.CONSUMED;
         });
-        row("Not now", (Runnable) this::back);
+        root.addView(popup);
+        popup.requestApplyInsets();
+        pages.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        if (byButtons || byItself) popupFirst.requestFocusFromTouch(); else popupFirst.requestFocus();
+        motion.front(popupStone);
+        if (!fresh || !Motion.allowed()) return;
+        popup.setAlpha(0);
+        popup.animate().alpha(1).setDuration(200).start();
+        card.setScaleX(0.9f);
+        card.setScaleY(0.9f);
+        card.setTranslationY(dp(40));
+        card.animate().scaleX(1).scaleY(1).translationY(0).setDuration(420).setInterpolator(new DecelerateInterpolator(2.4f)).start();
+    }
+    private void closePopup() {
+        FrameLayout old = popup;
+        if (old == null) return;
+        popup = null;
+        popupStone = null;
+        popupProgress = null;
+        motion.front(null);
+        say("", false);
+        deaf(old);
+        old.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        if (Motion.allowed()) old.animate().alpha(0).setDuration(150).withEndAction(() -> root.removeView(old)).start(); else root.removeView(old);
+        pages.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
+        if (onShelf) home.focus();
+        else if (first != null || column != null) show(page);
     }
 
     /** Downloads, checks, and hands the file to Android, which asks the user. Android refuses an app with another signature. */
@@ -805,9 +1121,9 @@ public class MainActivity extends Activity {
             try {
                 updater.download(r, file, percent -> runOnUiThread(() -> {
                     if (!busy) return;
-                    stone.cutTo(percent / 100f);
+                    if (popupStone != null) popupStone.cutTo(percent / 100f);
                     motion.wake();
-                    if (progressText != null) progressText.setText(percent < 100 ? percent + "% of " + (r.size + 999_999) / 1_000_000 + " MB" : "Checking");
+                    if (popupProgress != null) popupProgress.setText(percent < 100 ? percent + "% of " + (r.size + 999_999) / 1_000_000 + " MB" : "Checking");
                 }));
                 PackageInfo in = getPackageManager().getPackageArchiveInfo(file.getPath(), 0);
                 if (in == null || !getPackageName().equals(in.packageName) || in.getLongVersionCode() <= versionCode()) throw new IOException("this is not a newer RocsU Native");
@@ -848,7 +1164,7 @@ public class MainActivity extends Activity {
                     : state == PackageInstaller.STATUS_FAILURE_STORAGE ? "There is not enough free storage for the update." : "Android refused the update: " + i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
             note(why);
             say(why, state != PackageInstaller.STATUS_FAILURE_ABORTED);
-            if (!busy && page == Page.UPDATE) show(Page.UPDATE);
+            if (!busy && popup != null) show(Page.UPDATE);
         }
     };
 
@@ -873,7 +1189,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         motion.start();
-        if (page == Page.UPDATE && !busy) show(Page.UPDATE);
+        if (popup != null && !busy) show(Page.UPDATE);
         if (page == Page.ALLOW && Environment.isExternalStorageManager()) { if (folders().isEmpty()) pickFolder(); else { rescan(() -> show(Page.HOME)); return; } }
         if (!busy) rescan(null);
         if (looksForUpdates() && (asked == 0 || SystemClock.elapsedRealtime() - asked > 3_600_000)) lookForUpdate(false);
@@ -934,7 +1250,8 @@ public class MainActivity extends Activity {
         begin("Building " + game.title);
         built = entry.built = false;
         building = true;
-        stone.set(fingerprint, 0);
+        entry.gem = library.gem(entry.hash);  // the cut parts already show it
+        stone.set(fingerprint, 0, entry.gem);
         int[] code = {0};
         work(true, Page.OUTPUT, () -> {
             Files.deleteIfExists(saved.toPath());
@@ -1102,6 +1419,7 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void remember(String test, boolean passed) { getPreferences(MODE_PRIVATE).edit().putString(test, (passed ? "Passed with " : "Failed with ") + version()).apply(); }
     private void testDevice() {
         begin("Testing this device");
         game = null;
@@ -1112,7 +1430,7 @@ public class MainActivity extends Activity {
             work.mkdirs();
             for (String name : getAssets().list("tests")) unpack(name, files);
             ok[0] = new DeviceTests(new File(getApplicationInfo().nativeLibraryDir), files, work, line -> addLater(line + "\n")).runAll();
-        }, () -> { outputTitle = ok[0] ? "This device passed all tests" : "Some tests failed"; say("", false); show(Page.OUTPUT); });
+        }, () -> { outputTitle = ok[0] ? "This device passed all tests" : "Some tests failed"; remember("deviceTest", ok[0]); say("", false); show(Page.OUTPUT); });
     }
 
     private void unpack(String name, File to) throws IOException {
@@ -1153,6 +1471,7 @@ public class MainActivity extends Activity {
         boolean test = game == null;
         outputTitle = result == GameActivity.LEFT ? "Stopped, because you left the screen" : result == RESULT_CANCELED ? (test ? "The graphics test crashed" : "The program crashed")
                 : code != 0 ? (test ? "The graphics test failed" : ended("Run", code)) : test ? "The graphics test passed" : "The program finished";
+        if (test && result != GameActivity.LEFT) remember("graphicsTest", result == GameActivity.ENDED);
         if (test && result != GameActivity.LEFT) add((result == GameActivity.ENDED ? "PASSED" : "FAILED") + ": the picture on this screen\n");
         say("", false);
         note(outputTitle);

@@ -25,6 +25,7 @@ class Library {
         int color;         // the cover's own, for the background
         GameFolder game;
         File saved;        // its build
+        Gem gem;           // the colour of its finished stone, once it was built
         Bitmap cover;      // from the game's own files, or null
         android.graphics.BitmapShader shader;  // the same, ready to draw
         boolean wide;      // the cover is the wide start picture, not the small square icon
@@ -103,15 +104,45 @@ class Library {
             if (picture == null) picture = Tga.read(new File(dir, "meta/iconTex.tga"), 1);
             if (picture != null) e.color = average(picture.pixels);
             if (picture != null) e.cover = Bitmap.createBitmap(picture.pixels, picture.width, picture.height, Bitmap.Config.ARGB_8888);
-            e.saved = new File(home, "builds/" + e.hash + ".rocsu");
+            e.saved = build(e.hash);
             e.saved.getParentFile().mkdirs();
             e.built = e.saved.exists() && tool.run(x -> {}, "ready", e.saved.getPath()) == 0;
+            if (e.built) e.gem = gem(e.hash);
         } catch (GameFolder.Refused r) {
             e.problem = r.getMessage();
         } catch (Exception x) {
             e.problem = "Cannot read this game: " + x;
         }
     }
+
+    /** The game's color. The first time, or if another game took it before this one was built, it gets one that the other built games do not have. */
+    synchronized Gem gem(String hash) {
+        Gem mine = Gem.named(notes.getString("gem:" + hash, ""));
+        List<Gem> taken = taken(hash);
+        if (mine != null && (build(hash).exists() || !taken.contains(mine))) return mine;
+        setGem(hash, mine = Gem.choose(hash, taken));
+        return mine;
+    }
+    /** For "Rock color": the next one that is free. When all are taken, just the next one. */
+    synchronized Gem nextGem(String hash, Gem now) {
+        List<Gem> taken = taken(hash);
+        Gem g = now.next();
+        while (g != now && taken.contains(g)) g = g.next();
+        if (g == now) g = now.next();
+        setGem(hash, g);
+        return g;
+    }
+    /** The colors of the other built games. */
+    private List<Gem> taken(String hash) {
+        List<Gem> out = new ArrayList<>();
+        for (java.util.Map.Entry<String, ?> n : notes.getAll().entrySet()) {
+            String of = n.getKey().startsWith("gem:") ? n.getKey().substring(4) : hash;
+            if (!of.equals(hash) && build(of).exists()) out.add(Gem.named(String.valueOf(n.getValue())));
+        }
+        return out;
+    }
+    private File build(String hash) { return new File(home, "builds/" + hash + ".rocsu"); }
+    private void setGem(String hash, Gem g) { notes.edit().putString("gem:" + hash, g.name()).apply(); }
 
     /** "Check game". A new version of the app knows more, so it checks again. */
     private void check(Entry e, Tool tool) throws Exception {

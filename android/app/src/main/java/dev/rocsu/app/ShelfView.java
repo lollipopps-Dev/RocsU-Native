@@ -216,7 +216,7 @@ class ShelfView extends View {
     /** In the grid: a gem that tells the state, and the name. */
     private void under(Canvas c, Library.Entry g, float x, float y, boolean lit, float seen) {
         float u = Look.dp(getContext(), 1), my = y + 19 * u, r = 5.5f * u, mx = x + r;
-        int color = !g.loaded ? 0x66C2CBF0 : !g.supported() ? 0xFF8791BD : g.built ? Look.TURQUOISE : Look.GOLD;
+        int color = !g.loaded ? 0x66C2CBF0 : !g.supported() ? 0xFF8791BD : g.built ? g.gem == null ? Look.TURQUOISE : g.gem.color() : Look.GOLD;
         paint.setStyle(g.loaded && g.supported() && g.built ? Paint.Style.FILL : Paint.Style.STROKE);  // not by colour alone: only a finished stone is filled
         paint.setStrokeWidth(1.6f * u);
         paint.setColor(color);

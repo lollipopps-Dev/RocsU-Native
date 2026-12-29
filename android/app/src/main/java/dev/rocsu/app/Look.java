@@ -101,6 +101,18 @@ final class Look {
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 
+    static Path cut(float l, float t, float r, float b, float cut, Path shape) {
+        shape.reset();
+        shape.moveTo(l + cut, t);
+        shape.lineTo(r, t);
+        shape.lineTo(r, b - cut);
+        shape.lineTo(r - cut, b);
+        shape.lineTo(l, b);
+        shape.lineTo(l, t + cut);
+        shape.close();
+        return shape;
+    }
+
     /** A panel with two corners cut off, like a cut stone. It gets a bright edge when the gamepad is on it. */
     static final class Cut extends Drawable {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -115,14 +127,7 @@ final class Look {
 
         @Override public void draw(Canvas c) {
             float e = edge / 2, l = getBounds().left + e, t = getBounds().top + e, r = getBounds().right - e, b = getBounds().bottom - e;
-            shape.reset();
-            shape.moveTo(l + cut, t);
-            shape.lineTo(r, t);
-            shape.lineTo(r, b - cut);
-            shape.lineTo(r - cut, b);
-            shape.lineTo(l, b);
-            shape.lineTo(l, t + cut);
-            shape.close();
+            cut(l, t, r, b, cut, shape);
             float want = on || pressed ? 1 : 0;
             long now = SystemClock.uptimeMillis();
             float step = Motion.allowed() ? Math.min(40, now - last) / (want > lit ? 110f : 190f) : 1;

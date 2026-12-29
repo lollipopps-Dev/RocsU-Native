@@ -5,6 +5,26 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.7-c (build 13)
+
+A new look for settings, game pages and updates, as asked for after the first tests.
+**Games cannot be played yet.** Next is 0.0.8: textures, and translating a game's own shaders.
+
+- **New:** when a newer version is out, a card over almost the whole screen tells you, with everything that is new. "Update now" downloads it right there; B or "Not now" closes it
+- **New:** every game gets its own rock color when it is built. There are 16, from ruby to onyx, and none is used twice until all are taken. Small gems under the covers have the same color
+- **New:** "Rock color" on the game page gives a game the next free color
+- **New:** the game page and the settings are now cards with a picture, a name and how it is right now
+- **New:** the second screen explains the selected card. Without a second screen, the explanation is at the bottom
+- **New:** "Files" shows where a game and its build are, how large they are, and can delete the build
+- **New:** "About" with the credits. The two tests remember their last result
+- **Changed:** a rebuilt or updated game keeps its color
+
+Graphics settings, controls and mods will get cards too, once they really do something.
+
+**Tested:** in an Android emulator on a PC: the update card by itself, with a damaged download and with a real install; 9 built games with 9 different colors, also after the update;
+all cards by gamepad and by touch; wide and tall screens; a second screen. The color choice was also tried with 20,000 made-up shelves. From 0.0.7-b, on a Thor Max: "Test the graphics" passed, and the update from inside the app worked.
+**Not tested:** this version on a handheld. You will see the update card for the first time when the version after this one comes out.
+
 ## 0.0.7-b (build 12)
 
 The first picture: RocsU Native can draw.

@@ -8,7 +8,7 @@ import android.view.View;
 
 /** A small button with a drawn picture, for the bar at the top right. */
 class BarButton extends View {
-    enum Icon { GRID, SHELF, ADD, MORE, UPDATE }
+    enum Icon { GRID, SHELF, ADD, MORE, UPDATE, BACK }
     private Icon icon;
     private final Path arrow = new Path();
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -37,6 +37,11 @@ class BarButton extends View {
                 arrow.rewind(); arrow.moveTo(x - 6 * u, y - 2 * u); arrow.lineTo(x + 6 * u, y - 2 * u); arrow.lineTo(x, y + 4.5f * u); arrow.close();
                 c.drawPath(arrow, paint);
                 box(c, x, y + 8 * u, 8.5f * u, 1.2f * u);
+                break;
+            case BACK:
+                arrow.rewind(); arrow.moveTo(x - 9 * u, y); arrow.lineTo(x, y - 7 * u); arrow.lineTo(x, y + 7 * u); arrow.close();
+                c.drawPath(arrow, paint);
+                box(c, x + 4 * u, y, 5 * u, 1.4f * u);
                 break;
             case MORE: for (int k = -1; k < 2; k++) box(c, x, y + k * 6 * u, 8.5f * u, 1.2f * u); break;
         }
