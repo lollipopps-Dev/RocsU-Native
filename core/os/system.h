@@ -18,6 +18,9 @@
 
 namespace rocsu {
 
+namespace gfx { class Renderer; }
+struct Graphics;  // gx2.h
+
 struct Thread {
   State s{};
   uint32_t addr = 0;            // the program's own OSThread structure
@@ -48,6 +51,7 @@ class System {
   System(const Rpx& program, uint8_t* mem, Runner run);
   void setRunner(Runner run) { run_ = std::move(run); }
   Files* files = nullptr;       // what /vol/content and /vol/save are
+  gfx::Renderer* renderer = nullptr;  // makes the pictures. Without one, a program that draws stops at GX2Init
   std::string play();           // runs the program to its end. Returns an error text, or ""
   void showMessages(bool on) { messages_ = on; }  // the program's own messages can hold game text: not in a log by default
   void shuffle(uint32_t seed) { shuffle_ = seed; }  // for tests: another order of threads for every number. 0: always the same
@@ -120,6 +124,7 @@ class System {
   bool procUi = false, saveReady = false, remotes = false;
   uint32_t savePath = 0;
   uint64_t nextPad = 0;
+  std::shared_ptr<Graphics> gx2;                         // after GX2Init
 
   uint32_t baseHeap[3] = {};                             // MEM1, MEM2, foreground
   uint32_t streamLocks = 0, streamMutexes = 0, systemInfo = 0;
@@ -171,7 +176,7 @@ inline uint64_t ticksFromNs(uint64_t ns) { return ns / 1000000000 * TICKS_PER_SE
 bool systemHas(const Import& i);
 
 // The lists, by subject. Each ends with an empty name.
-extern const System::Function THREAD_FUNCTIONS[], LOCK_FUNCTIONS[], MEMORY_FUNCTIONS[], FILE_FUNCTIONS[], RUNTIME_FUNCTIONS[];
+extern const System::Function THREAD_FUNCTIONS[], LOCK_FUNCTIONS[], MEMORY_FUNCTIONS[], FILE_FUNCTIONS[], RUNTIME_FUNCTIONS[], GX2_FUNCTIONS[];
 extern const System::Library LIBRARIES[];
 
 // What a handler reads and answers.

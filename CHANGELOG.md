@@ -5,6 +5,24 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.7-b (build 12)
+
+The first picture: RocsU Native can draw.
+**Games cannot be played yet.** The two test shaders in this version are made by hand. A real game brings its own, and translating those comes with 0.0.8.
+
+- **New:** the first part of the Wii U's graphics library (GX2) runs on Vulkan, the graphics system of your handheld: clearing the screen, triangles, depth, mixing colors, and lists of drawing commands
+- **New:** "Test the graphics" under "More". You see a turning triangle for 3 seconds, then a still picture that the app compares point by point with the one we calculated
+- **New:** programs that draw get their own full screen. B goes back
+- **New:** a third test program, "RocsU Triangle", and two more tests in "Test this device"
+- **Changed:** "Check game" now counts these graphics functions as ready
+
+Vulkan 1.3 is needed. If your device does not have it, the test says so.
+
+**Tested:** on Linux with two software graphics drivers: the still picture is right on every point (largest difference 1 of 255), with no complaint from
+Vulkan's own checker, and planted mistakes are noticed. Translated ARM64 code asks for exactly the same drawing. In an Android emulator on a PC: the button,
+the screen, the comparison, and leaving halfway. The emulator misses one Vulkan function, so there one step of the drawing was done in an older way.
+**Not tested:** this version on a handheld, so please run "Test the graphics" there. The picture for the second screen is made, but not shown yet.
+
 ## 0.0.7-a (build 11)
 
 RocsU Native now finds its own updates, and the rock moves with the D-pad.

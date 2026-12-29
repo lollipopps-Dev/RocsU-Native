@@ -1,0 +1,290 @@
+#include "gpu.h"
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include "../../core/ppc/state.h"
+#include "../../core/translator/sha256.h"
+#include "registers.h"
+#include "known_shaders.inc"
+
+namespace rocsu::gfx {
+
+static float asFloat(uint32_t v) { float f; memcpy(&f, &v, 4); return f; }
+static std::string hex(uint32_t v) { char b[16]; snprintf(b, sizeof b, "%X", v); return b; }
+static std::string notYet(const std::string& what) { return "this program cannot draw yet: " + what; }
+static std::string sha(const void* p, size_t n) {
+  uint8_t h[32]; char s[65];
+  sha256(static_cast<const uint8_t*>(p), n, h);
+  for (int k = 0; k < 32; k++) snprintf(s + 2 * k, 3, "%02x", h[k]);
+  return s;
+}
+
+const KnownShader* findShader(const uint8_t* code, size_t size) {
+  const std::string h = sha(code, size);
+  for (const KnownShader& k : KNOWN_SHADERS) if (h == k.sha256) return &k;
+  return nullptr;
+}
+
+Pixels colorPixels(uint32_t f) { return f == 0x1A ? Pixels::Rgba8 : f == 0x41A ? Pixels::Rgba8Srgb : Pixels::None; }
+Pixels depthPixels(uint32_t f) { return f == 0x5 ? Pixels::Depth16 : f == 0x11 ? Pixels::Depth24Stencil8 : f == 0x80E ? Pixels::Depth32 : f == 0x81C ? Pixels::Depth32Stencil8 : Pixels::None; }
+const char* name(Pixels p) {
+  switch (p) {
+    case Pixels::None: return "none"; case Pixels::Rgba8: return "rgba8"; case Pixels::Rgba8Srgb: return "rgba8-srgb"; case Pixels::Depth16: return "d16";
+    case Pixels::Depth24Stencil8: return "d24s8"; case Pixels::Depth32: return "d32"; case Pixels::Depth32Stencil8: return "d32s8";
+  }
+  return "?";
+}
+
+Target Gpu::color(int n) const {
+  const uint32_t info = regs_[CB_COLOR0_INFO + n], size = regs_[OUR_COLOR0_EXTENT + n], number = info >> 12 & 7;
+  Target t{regs_[CB_COLOR0_BASE + n], (size & 0xFFFF) + 1, (size >> 16) + 1, Pixels::None};
+  if ((info >> 2 & 0x3F) == 0x1A) t.pixels = number == 0 ? Pixels::Rgba8 : number == 6 ? Pixels::Rgba8Srgb : Pixels::None;
+  return t;
+}
+Target Gpu::depth() const {
+  const uint32_t size = regs_[OUR_DEPTH_EXTENT];
+  Target t{regs_[DB_DEPTH_BASE], (size & 0xFFFF) + 1, (size >> 16) + 1, Pixels::None};
+  switch (regs_[DB_DEPTH_INFO] & 7) {
+    case 1: t.pixels = Pixels::Depth16; break;
+    case 3: t.pixels = Pixels::Depth24Stencil8; break;
+    case 6: t.pixels = Pixels::Depth32; break;
+    case 7: t.pixels = Pixels::Depth32Stencil8; break;
+  }
+  return t;
+}
+
+std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
+  if (depth > 8) return "display lists call each other without an end";
+  while (left) {
+    if (*p == FILLER) { p++; left--; continue; }
+    if (*p >> 30 != 3) return "damaged graphics command " + hex(*p);
+    const uint32_t command = *p >> 8 & 0xFF, n = (*p >> 16 & 0x3FFF) + 1;
+    if (n >= left) return "a graphics command is cut off";
+    const uint32_t* a = p + 1;
+    p += n + 1; left -= n + 1;
+    uint32_t base = 0;
+    size_t need = 1;
+    switch (command) {
+      case DRAW_INDEX_2: need = 4; break;
+      case DRAW_INDEX_AUTO: break;
+      case INDIRECT_BUFFER: need = 3; break;
+      case OUR_SHOW: need = 5; break;
+      case OUR_CLEAR: need = 15; break;
+    }
+    if (n < need) return "a graphics command is too short";
+    std::string e;
+    switch (command) {
+      case SET_CONFIG_REG: base = CONFIG_BASE; break;
+      case SET_CONTEXT_REG: base = CONTEXT_BASE; break;
+      case SET_RESOURCE: base = RESOURCE_BASE; break;
+      case SET_CTL_CONST: base = CTL_BASE; break;
+      case INDEX_TYPE: indexType_ = a[0]; break;
+      case NUM_INSTANCES: instances_ = a[0]; break;
+      case DRAW_INDEX_2: e = draw(a[3], true, a[1]); break;
+      case DRAW_INDEX_AUTO: e = draw(a[0], false, 0); break;
+      case INDIRECT_BUFFER: {
+        if (a[2] > 1 << 22 || a[0] + uint64_t(a[2]) * 4 > 1ull << 32) return "a display list is too large";
+        std::vector<uint32_t> list(a[2]);
+        for (uint32_t k = 0; k < a[2]; k++) list[k] = rd32(mem_, a[0] + 4 * k);
+        e = run(list.data(), list.size(), depth + 1);
+        break;
+      }
+      case OUR_SWAP: e = renderer_.swap(); break;
+      case OUR_SHOW: {
+        const Target t{a[0], a[1], a[2], Pixels(a[3])};
+        if (a[4] & ~5u) return notYet("a scan target of number " + hex(a[4]));
+        if (a[4] & 1) e = renderer_.show(t, false, tvWidth, tvHeight);
+        if (e.empty() && a[4] & 4) e = renderer_.show(t, true, 854, 480);
+        break;
+      }
+      case OUR_CLEAR: {
+        const Target color{a[1], a[2], a[3], Pixels(a[4])}, depthTarget{a[5], a[6], a[7], Pixels(a[8])};
+        const float rgba[4] = {asFloat(a[9]), asFloat(a[10]), asFloat(a[11]), asFloat(a[12])}, z = asFloat(a[13]);
+        e = renderer_.clear(color, a[0] & 1 ? rgba : nullptr, depthTarget, a[0] & 2 ? &z : nullptr, a[0] & 4 ? &a[14] : nullptr);
+        break;
+      }
+      default: return notYet("graphics command " + hex(command));
+    }
+    if (!e.empty()) return e;
+    if (!base) continue;
+    if (base + uint64_t(a[0]) + n - 1 > regs_.size()) return "a graphics register that does not exist";
+    std::copy(a + 1, a + n, regs_.begin() + base + a[0]);
+  }
+  return "";
+}
+
+// The program for reading vertices ("fetch shader") says where each input comes from. We read it and do the work ourselves.
+std::string Gpu::vertices(Draw& d, uint32_t lowest, uint32_t number) {
+  const uint32_t code = regs_[SQ_PGM_START_FS] << 8, size = regs_[SQ_PGM_START_FS + 1] << 3;
+  if (!code || size < 8 || size > 4096 || uint64_t(code) + size > 1ull << 32) return "a draw without a description of its vertices";
+  auto word = [&](uint32_t at) { uint32_t v = 0; if (at + 4 <= size) memcpy(&v, mem_ + code + at, 4); return v; };  // these programs are little-endian
+  struct Input { Attribute to; uint32_t buffer, offset, stride, size, bytes, swap; };
+  std::vector<Input> inputs;
+  for (uint32_t cf = 0;; cf += 8) {
+    if (cf + 8 > size) return "the description of the vertices has no end";
+    const uint32_t kind = word(cf + 4) >> 23 & 0x7F, at = word(cf) * 8;
+    if (kind == 0x14) break;  // return
+    if (kind != 2 && kind != 3) return notYet("a fetch shader with step " + hex(kind));
+    for (uint32_t k = 0; k <= ((word(cf + 4) >> 10 & 7) | (word(cf + 4) >> 16 & 8)); k++) {
+      const uint32_t w0 = word(at + 16 * k), w1 = word(at + 16 * k + 4), w2 = word(at + 16 * k + 8);
+      if ((w0 & 31) != 1) return notYet("a fetch shader with instruction " + hex(w0 & 31));
+      if ((w0 >> 5 & 3) || (w0 >> 24 & 3)) return notYet("vertices that belong to an instance");
+      Input in{};
+      const uint32_t location = w1 & 0xFF, format = w1 >> 22 & 0x3F, numbers = w1 >> 28 & 3, isSigned = w1 >> 30 & 1;
+      uint32_t slot = 0;
+      while (slot < 32 && regs_[SQ_VTX_SEMANTIC_0 + slot] != location) slot++;
+      if (slot == 32) continue;  // the shader does not use it
+      uint32_t parts = 0;
+      auto is = [&](uint32_t f, bool whole, VertexData v, uint32_t bytes, uint32_t n) { if (format == f && (numbers == 2 || !whole)) in.to.data = v, in.bytes = bytes, parts = n; };
+      is(0x0E, false, VertexData::Float1, 4, 1); is(0x1E, false, VertexData::Float2, 8, 2); is(0x30, false, VertexData::Float3, 12, 3); is(0x23, false, VertexData::Float4, 16, 4);
+      is(0x10, false, VertexData::Half2, 4, 2); is(0x20, false, VertexData::Half4, 8, 4);
+      if (format == 0x1A && numbers == 0) in.to.data = isSigned ? VertexData::Snorm8x4 : VertexData::Unorm8x4, in.bytes = 4, parts = 4;
+      if (!parts) return notYet("vertex format " + hex(format) + "/" + hex(numbers));
+      for (uint32_t c = 0; c < 4; c++) {  // Vulkan fills up missing parts with 0, 0, 0, 1 and cannot swap them
+        const uint32_t from = w1 >> (9 + 3 * c) & 7;
+        if (from != (c < parts ? c : c == 3 ? 5u : 4u) && !(c >= parts && from == c)) return notYet("vertices with parts in another order");
+      }
+      in.to.slot = slot;
+      in.offset = w2 & 0xFFFF;
+      in.swap = w2 >> 16 & 3;
+      const uint32_t buffer = (w0 >> 8 & 0xFF) - 0xA0;
+      if (buffer > 15) return "a vertex buffer that does not exist";
+      const uint32_t* r = &regs_[VERTEX_BUFFERS + 7 * buffer];
+      in.buffer = r[0]; in.size = r[1] + 1; in.stride = r[2] >> 11 & 0xFFFF;
+      in.to.offset = d.stride;
+      d.stride += in.bytes;
+      inputs.push_back(in);
+    }
+  }
+  if (inputs.empty()) return notYet("a draw without vertex buffers");
+  d.vertices.assign(size_t(d.stride) * number, 0);
+  for (const Input& in : inputs) {
+    d.attributes.push_back(in.to);
+    for (uint32_t v = 0; v < number; v++) {
+      const uint64_t from = uint64_t(lowest + v) * in.stride + in.offset;
+      if (from + in.bytes > in.size || in.buffer + from + in.bytes > 1ull << 32) continue;  // outside of the buffer: zero
+      uint8_t* to = &d.vertices[size_t(v) * d.stride + in.to.offset];
+      memcpy(to, mem_ + in.buffer + from, in.bytes);
+      const uint32_t unit = in.swap == 1 ? 2 : in.swap == 2 ? 4 : 1;
+      for (uint32_t k = 0; k + unit <= in.bytes; k += unit) std::reverse(to + k, to + k + unit);
+    }
+  }
+  return "";
+}
+
+std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
+  if (!count || !instances_) return "";
+  if (count > 1 << 24) return "a draw with too many vertices";
+  Draw d{};
+  const uint32_t clip = regs_[PA_CL_CLIP_CNTL], mode = regs_[PA_SU_SC_MODE_CNTL], z = regs_[DB_DEPTH_CONTROL], control = regs_[CB_COLOR_CONTROL], mask = regs_[CB_TARGET_MASK];
+  // Say no to everything that would change the picture and that we do not do yet.
+  if (regs_[SX_ALPHA_TEST_CONTROL] & 8) return notYet("alpha test");
+  if (z & 1) return notYet("stencil test");
+  if ((control >> 16 & 0xFF) != 0xCC) return notYet("logic operation " + hex(control >> 16 & 0xFF));
+  if (mode & 0x3800) return notYet("polygon offset");
+  if (mode >> 3 & 3) return notYet("polygons drawn as lines or points");
+  if (clip & 1 << 22) return notYet("drawing with the rasterizer switched off");
+  if (clip & 3 << 26) return notYet("drawing without a depth limit");
+  if (regs_[VGT_GS_MODE] & 3) return notYet("geometry shaders");
+  for (int n = 1; n < 8; n++) if ((mask >> 4 * n & 15) && regs_[CB_COLOR0_BASE + n] && regs_[CB_COLOR0_INFO + n]) return notYet("more than one color buffer at a time");
+  d.primitive = regs_[VGT_PRIMITIVE_TYPE];
+  if (d.primitive != 4 && d.primitive != 6) return notYet("primitive type " + std::to_string(d.primitive));
+
+  auto shader = [&](uint32_t start, const char* kind, const uint32_t*& code, size_t& words) -> std::string {
+    const uint32_t at = regs_[start] << 8, size = regs_[start + 1] << 3;
+    if (!at || !size || size > 1 << 20 || uint64_t(at) + size > 1ull << 32) return std::string("a draw without a ") + kind + " shader";
+    const KnownShader* k = findShader(mem_ + at, size);
+    if (!k) return notYet(std::string("shaders are not translated yet (0.0.8). It is the ") + kind + " shader with SHA-256 " + sha(mem_ + at, size));
+    code = k->spirv; words = k->words; d.shaderName = k->name;
+    return "";
+  };
+  if (std::string e = shader(SQ_PGM_START_VS, "vertex", d.vertexShader, d.vertexShaderWords); !e.empty()) return e;
+  if (std::string e = shader(SQ_PGM_START_PS, "pixel", d.pixelShader, d.pixelShaderWords); !e.empty()) return e;
+
+  d.color = color(0);
+  if (!d.color.address) return notYet("a draw without a color buffer");
+  if (d.color.pixels == Pixels::None) return notYet("a color buffer of format " + hex(regs_[CB_COLOR0_INFO] >> 2 & 0x3F));
+  d.depth = depth();
+  if (!d.depth.address) d.depth = {};
+  if (d.depth.address && d.depth.pixels == Pixels::None) return notYet("a depth buffer of format " + hex(regs_[DB_DEPTH_INFO] & 7));
+  d.count = count;
+  d.instances = instances_;
+
+  const uint32_t first = regs_[BASE_VERTEX];
+  uint32_t lowest = 0, number = count;
+  if (indexed) {
+    const bool wide = indexType_ == 9;
+    if (!wide && indexType_ != 4) return notYet("index type " + hex(indexType_));
+    if (uint64_t(indices) + uint64_t(count) * (wide ? 4 : 2) > 1ull << 32) return "indices outside of the memory";
+    d.indices.resize(count);
+    uint32_t highest = 0;
+    lowest = ~0u;
+    for (uint32_t k = 0; k < count; k++) {
+      const uint32_t i = d.indices[k] = wide ? rd32(mem_, indices + 4 * k) : rd16(mem_, indices + 2 * k);
+      if (d.primitive == 6 && i == (wide ? ~0u : 0xFFFFu)) return notYet("strips that are cut by an index");
+      lowest = std::min(lowest, i); highest = std::max(highest, i);
+    }
+    number = highest - lowest + 1;
+    if (number > 1 << 24 || !number) return "indices that are too far apart";
+    for (uint32_t& i : d.indices) i -= lowest;
+  }
+  if (std::string e = vertices(d, first + lowest, number); !e.empty()) return e;
+
+  const float xs = asFloat(regs_[PA_CL_VPORT_XSCALE]), xo = asFloat(regs_[PA_CL_VPORT_XSCALE + 1]), ys = asFloat(regs_[PA_CL_VPORT_XSCALE + 2]), yo = asFloat(regs_[PA_CL_VPORT_XSCALE + 3]),
+              zs = asFloat(regs_[PA_CL_VPORT_XSCALE + 4]), zo = asFloat(regs_[PA_CL_VPORT_XSCALE + 5]);
+  d.halfZ = clip & 1 << 19;
+  d.viewport = {xo - xs, yo - ys, 2 * xs, 2 * ys, d.halfZ ? zo : zo - zs, zo + zs};
+  if (!(xs > 0) || ys == 0) return "";  // nothing can be seen
+  const uint32_t tl = regs_[PA_SC_GENERIC_SCISSOR_TL], br = regs_[PA_SC_GENERIC_SCISSOR_BR];
+  const int32_t left = tl & 0x7FFF, top = tl >> 16 & 0x7FFF, right = std::min<int32_t>(br & 0x7FFF, d.color.width), bottom = std::min<int32_t>(br >> 16 & 0x7FFF, d.color.height);
+  if (right <= left || bottom <= top) return "";
+  d.scissor = {left, top, right - left, bottom - top};
+
+  d.channels = (control >> 4 & 7) == 1 ? 0 : mask & 15;
+  d.blend = control >> 8 & 1;
+  d.blendControl = regs_[CB_BLEND0_CONTROL];
+  for (int k = 0; k < 4; k++) d.blendColor[k] = asFloat(regs_[CB_BLEND_RED + k]);
+  if (d.depth.address) { d.depthTest = z & 2; d.depthWrite = d.depthTest && z & 4; d.depthCompare = z >> 4 & 7; }
+  d.cullFront = mode & 1; d.cullBack = mode & 2; d.clockwise = mode & 4;
+  return renderer_.draw(d);
+}
+
+namespace {
+class Recorder : public Renderer {
+ public:
+  explicit Recorder(std::function<void(const std::string&)> line) : line_(std::move(line)) {}
+  std::string clear(const Target& c, const float* rgba, const Target& z, const float* depth, const uint32_t* stencil) override {
+    std::string s = "clear";
+    if (rgba) s += " " + text(c) + " to" + numbers(rgba, 4);
+    if (depth || stencil) s += " " + text(z);
+    if (depth) s += " depth" + numbers(depth, 1);
+    if (stencil) s += " stencil " + std::to_string(*stencil);
+    line_(s);
+    return "";
+  }
+  std::string draw(const Draw& d) override {
+    std::string s = std::string("draw ") + d.shaderName + " primitive " + std::to_string(d.primitive) + " count " + std::to_string(d.count) + " x" + std::to_string(d.instances) + " on " + text(d.color);
+    if (d.depth.address) s += " with " + text(d.depth);
+    s += "\n  vertices " + sha(d.vertices.data(), d.vertices.size()).substr(0, 16) + " size " + std::to_string(d.stride) + ":";
+    for (const Attribute& a : d.attributes) s += " " + std::to_string(a.slot) + "/" + std::to_string(a.offset) + "/" + std::to_string(uint32_t(a.data));
+    if (!d.indices.empty()) { s += ", indices"; for (size_t k = 0; k < std::min<size_t>(12, d.indices.size()); k++) s += " " + std::to_string(d.indices[k]); }
+    s += "\n  viewport" + numbers(d.viewport.data(), 6) + (d.halfZ ? " halfZ" : "") + ", scissor";
+    for (int32_t v : d.scissor) s += " " + std::to_string(v);
+    s += "\n  channels " + std::to_string(d.channels) + ", blend " + (d.blend ? hex(d.blendControl) + numbers(d.blendColor.data(), 4) : "off") + ", depth " + (d.depthTest ? "test " + std::to_string(d.depthCompare) : "off")
+       + (d.depthWrite ? " write" : "") + ", cull" + (d.cullFront ? " front" : "") + (d.cullBack ? " back" : "") + (d.clockwise ? ", clockwise is front" : "");
+    line_(s);
+    return "";
+  }
+  std::string show(const Target& c, bool gamepad, uint32_t w, uint32_t h) override { line_("show " + text(c) + (gamepad ? " on the GamePad " : " on the TV ") + std::to_string(w) + "x" + std::to_string(h)); return ""; }
+  std::string swap() override { line_("swap"); return ""; }
+  std::string finish() override { return ""; }
+
+ private:
+  static std::string numbers(const float* v, int n) { std::string s; for (int k = 0; k < n; k++) { char b[32]; snprintf(b, sizeof b, " %.6g", double(v[k])); s += b; } return s; }
+  static std::string text(const Target& t) { return hex(t.address) + " " + std::to_string(t.width) + "x" + std::to_string(t.height) + " " + name(t.pixels); }
+  std::function<void(const std::string&)> line_;
+};
+}  // namespace
+std::unique_ptr<Renderer> makeRecorder(std::function<void(const std::string&)> line) { return std::make_unique<Recorder>(std::move(line)); }
+
+}  // namespace rocsu::gfx
