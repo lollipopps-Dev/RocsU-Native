@@ -17,7 +17,7 @@ class BarButton extends View {
         setFocusable(true);
         setClickable(true);
         setDefaultFocusHighlightEnabled(false);
-        setBackground(new Look.Cut(Look.dp(c, 9), Look.dp(c, 3), 0x24FFFFFF, 0x4DFFFFFF, Look.GOLD));
+        setBackground(new Look.Cut(Look.dp(c, 9), Look.dp(c, 3), 0, 0x4DFFFFFF, Look.GOLD));
         setOnClickListener(v -> action.run());
     }
     void set(Icon i, String name) { icon = i; setContentDescription(name); setTooltipText(name); invalidate(); }

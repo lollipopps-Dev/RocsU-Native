@@ -5,6 +5,7 @@ import android.app.ActivityManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
+import android.hardware.display.DisplayManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -13,6 +14,7 @@ import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import android.provider.Settings;
 import android.text.TextUtils;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -66,6 +68,9 @@ public class MainActivity extends Activity {
     private HomeView home;  // the start page, once there are games. It stays, so the covers do too
     private BackdropView backdrop;
     private FrameLayout pages;
+    private LowerScreen lower;  // the card on the second screen, or null
+    private boolean started;
+    private String doing = "";
     private LinearLayout frame;
     private boolean onShelf;
     private Motion motion;
@@ -102,7 +107,7 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(0);
         getWindow().setNavigationBarContrastEnforced(false);
         FrameLayout root = new FrameLayout(this);
-        backdrop = new BackdropView(this);
+        backdrop = new BackdropView(this, 17);
         root.addView(backdrop);
         wide = getResources().getConfiguration().screenWidthDp >= 600;
         frame = new LinearLayout(this);
@@ -169,6 +174,7 @@ public class MainActivity extends Activity {
                 if (page == Page.GAME) next();
             }
             @Override public void chosen(Library.Entry e) {
+                tellLower();
                 if (!onShelf || e == null) return;
                 stone.set(e.hash, e.built ? 1 : 0);
                 backdrop.tint(e.color);
@@ -176,7 +182,64 @@ public class MainActivity extends Activity {
             }
             @Override public void addGames() { pickFolder(); }
             @Override public void more() { show(Page.MORE); }
+            @Override public String version() { return "Version " + MainActivity.this.version(); }
         });
+    }
+
+    // --- the second screen, if there is one ---------------------------------------------------------
+
+    private final DisplayManager.DisplayListener screens = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) { lowerScreen(); }
+        @Override public void onDisplayRemoved(int id) { lowerScreen(); }
+        @Override public void onDisplayChanged(int id) {}
+    };
+    private Display otherScreen() {
+        DisplayManager all = getSystemService(DisplayManager.class);
+        for (Display d : all.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)) if (getDisplay() != null && d.getDisplayId() != getDisplay().getDisplayId() && (d.getFlags() & Display.FLAG_PRIVATE) == 0) return d;
+        for (Display d : all.getDisplays()) if (getDisplay() != null && d.getDisplayId() != getDisplay().getDisplayId() && (d.getFlags() & Display.FLAG_PRIVATE) == 0) return d;
+        return null;
+    }
+    private boolean wantsLower() { return getPreferences(MODE_PRIVATE).getBoolean("lower", true); }
+    /** Opens, moves or closes the card on the second screen, whatever is right now. */
+    private void lowerScreen() {
+        Display d = started && wantsLower() ? otherScreen() : null;
+        if (lower != null && (d == null || !lower.isShowing() || lower.getDisplay().getDisplayId() != d.getDisplayId())) {
+            motion.second(null);
+            try { lower.dismiss(); } catch (RuntimeException e) { /* its screen is gone already */ }
+            lower = null;
+        }
+        if (lower != null || d == null) return;
+        LowerScreen s = new LowerScreen(this, d, new LowerScreen.Host() {
+            @Override public void act() { if (openCurrent()) next(); }
+            @Override public void gamePage() { openCurrent(); }
+            @Override public void check() { if (openCurrent()) MainActivity.this.check(); }
+            @Override public void cancel() { MainActivity.this.cancel(); }
+        });
+        try { s.show(); } catch (RuntimeException e) { note("The second screen cannot be used: " + e.getMessage()); return; }
+        lower = s;
+        motion.second(s.backdrop);
+        motion.wake();
+        tellLower();
+    }
+    private Library.Entry current() { return entry != null && page != Page.HOME ? entry : home.chosen(); }
+    private boolean openCurrent() {
+        Library.Entry e = current();
+        if (busy || e == null) return false;
+        open(e);
+        return page == Page.GAME;
+    }
+    private void tellLower() { if (lower != null) lower.show(current(), busy ? progressText != null && building ? "Building: " + progressText.getText() : doing : ""); }
+    @Override protected void onStart() {
+        super.onStart();
+        started = true;
+        getSystemService(DisplayManager.class).registerDisplayListener(screens, null);
+        lowerScreen();
+    }
+    @Override protected void onStop() {
+        started = false;
+        getSystemService(DisplayManager.class).unregisterDisplayListener(screens);
+        lowerScreen();
+        super.onStop();
     }
 
     /** The shelf comes and goes; the stone travels between the app's name and its place on the other pages. */
@@ -279,6 +342,7 @@ public class MainActivity extends Activity {
             home.refresh();
             home.focus();
             motion.wake();
+            tellLower();
             return;
         }
         column = new LinearLayout(this);
@@ -317,6 +381,7 @@ public class MainActivity extends Activity {
         }
         change(old);
         motion.wake();
+        tellLower();
     }
 
     /** Going deeper, pages come from the right; going back, from the left. The same page again just changes. */
@@ -383,6 +448,7 @@ public class MainActivity extends Activity {
     /** Quiet buttons next to each other: name, action, name, action... */
     private void row(Object... all) {
         LinearLayout r = new LinearLayout(this);
+        r.setBaselineAligned(false);
         r.setClipChildren(false);
         for (int k = 0; k < all.length; k += 2) {
             Button b = Look.button(this, (String) all[k], false, (Runnable) all[k + 1]);
@@ -540,7 +606,12 @@ public class MainActivity extends Activity {
         line("Made by Lollipopps-Dev. Free and open source.", Look.HAZE);
         row("Game folders", (Runnable) () -> show(Page.FOLDERS), "Get our test programs", (Runnable) this::copySamples);
         row("Test this device", (Runnable) this::testDevice, "Log", (Runnable) () -> { game = null; show(Page.LOG); });
-        row("Back", (Runnable) () -> show(Page.HOME));
+        if (otherScreen() != null) row(wantsLower() ? "Turn off the second screen" : "Use the second screen", (Runnable) () -> {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("lower", !wantsLower()).apply();
+            lowerScreen();
+            show(Page.MORE);
+        }, "Back", (Runnable) () -> show(Page.HOME));
+        else row("Back", (Runnable) () -> show(Page.HOME));
     }
 
     private String title = "";  // of a game that could not be opened
@@ -557,7 +628,7 @@ public class MainActivity extends Activity {
     private void begin(String title) {
         say("", false);
         shownOutput.setLength(0);
-        outputTitle = title;
+        outputTitle = doing = title;
         log.append("\n[").append(time("HH:mm:ss")).append("] ").append(title).append('\n');
     }
     private void note(String s) { log.append("[").append(time("HH:mm:ss")).append("] ").append(s).append('\n'); }
@@ -605,7 +676,8 @@ public class MainActivity extends Activity {
         if (page == Page.HOME && onShelf && !busy && e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0)
             switch (e.getKeyCode()) {
                 case KeyEvent.KEYCODE_BUTTON_X: show(Page.MORE); break;
-                case KeyEvent.KEYCODE_BUTTON_Y: home.toggle(); break;
+                case KeyEvent.KEYCODE_BUTTON_Y: home.page(); break;
+                case KeyEvent.KEYCODE_BUTTON_SELECT: home.toggle(); break;
                 case KeyEvent.KEYCODE_BUTTON_L1: home.step(-1); break;
                 case KeyEvent.KEYCODE_BUTTON_R1: home.step(1); break;
             }
@@ -742,6 +814,7 @@ public class MainActivity extends Activity {
                     stone.cutTo(percent / 100f);
                     motion.wake();
                     if (progressText != null) progressText.setText(percent < 100 ? percent + "% translated" : "Saving the build");
+                    tellLower();
                 });
             }
         }

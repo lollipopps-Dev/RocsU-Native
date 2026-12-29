@@ -5,6 +5,22 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.3-b (build 8)
+
+A new home page, floating rocks, and the lower screen of the AYN Thor.
+**Games cannot run yet.** Our own small test programs can.
+
+- **New:** the background is now rocks that float in different directions and slowly tumble. Every button nudges them
+- **New:** handhelds with two screens show a card for the chosen game on the second screen, with buttons to touch. You can turn it off under "More"
+- **Changed:** the home page: a large cover on the left with its name and state beside it, smaller covers after it, tabs under the app's name, and one bar of buttons
+- **Changed:** buttons on the home page: A does the next step (Build, Run or Check game), Y opens the game's page, X opens More. Grid or shelf is now in the bar at the top, or the Select button
+- **Fixed:** the chosen game was read twice when the app started
+
+**Tested:** the new pages in an Android emulator on a PC, with a pretend second screen, buttons, touch, and made-up games and pictures.
+**Not tested:** this version on a handheld, the real lower screen of the Thor, and how smooth it feels there.
+
+How the home page is arranged, and the card on the second screen, follow ideas from Peanuts Native. The code is our own.
+
 ## 0.0.3 (build 7)
 
 "Check game", a new home page, and our own font.
