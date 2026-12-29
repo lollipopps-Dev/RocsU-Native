@@ -72,6 +72,9 @@ cannot be finished with a gamepad, and the process that runs the game needs norm
 its program, so no game art is needed. Gold marks the likely next step. Peanuts Native inspired the idea of one strong theme;
 no code or art was taken from it.
 
+**Movement:** one clock (`Motion.java`) moves everything, once per screen refresh. It stops when nobody presses anything for a
+minute, while a program runs, and when the app is not on screen, because battery use is part of our goal.
+
 Generated code is stored in the app's private folder, never on the SD card, where other apps could change it.
 Its hash is checked, it is loaded into memory, and memory is never writable and executable in the same mapping.
 Cemu's Android fork WatermelonU makes and runs code in its process with a current Android target (35), so
@@ -96,8 +99,10 @@ it only when measured.
 - **Texture layout ("tiling"):** Wii U textures are shuffled in memory. Adapt Cemu's or decaf's unshuffling code.
 
 ### 8. Game files
-Input is a decrypted dump folder with `code/`, `content/` and `meta/`. Encrypted files and disc images are refused
-with a clear message. Keys are never needed or read.
+Input is a decrypted dump folder with `code/`, `content/` and `meta/`, or a `.wua` file, Cemu's archive of such a folder.
+A `.wua` file is packed, not encrypted: `core/loader/wua.cpp` reads it and `zstd.cpp` unpacks it. Both are our own code.
+For now only the program and its name are taken out. Encrypted files and disc images are refused with a clear message.
+Keys are never needed or read.
 
 ### 9. Target: AYN Thor Pro and up
 Both have a Snapdragon 8 Gen 2 (Adreno 740). The Pro has 12 GB of RAM and the Max 16 GB (from press listings;

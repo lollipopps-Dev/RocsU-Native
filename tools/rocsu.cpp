@@ -4,12 +4,15 @@
 //   rocsu-cli build game.rpx out.rocsu    translate and save. With "progress" at the end: also says how far it is
 //   rocsu-cli check game.rpx in.rocsu     does this saved build fit? (says nothing if so)
 //   rocsu-cli play  game.rpx in.rocsu     run a saved build (ARM64 only)
+//   rocsu-cli open  game.wua folder        take the program and its name out of an archive
 //   rocsu-cli slow  game.rpx              run with the interpreter only
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include "../core/loader/rpx.h"
+#include "../core/loader/wua.h"
 #include "../core/ppc/interpreter.h"
 #include "../core/translator/run.h"
 #include "../core/translator/sha256.h"
@@ -24,6 +27,12 @@ static bool readFile(const char* path, std::vector<uint8_t>& out) {
   bool ok = !ferror(f);
   fclose(f);
   return ok;
+}
+static bool writeFile(const std::string& path, const std::vector<uint8_t>& in) {
+  FILE* f = fopen(path.c_str(), "wb");
+  if (!f) return false;
+  bool ok = fwrite(in.data(), 1, in.size(), f) == in.size();
+  return !fclose(f) && ok;
 }
 static int fail(const std::string& why) { fprintf(stderr, "ERROR: %s\n", why.c_str()); return 1; }
 
@@ -40,8 +49,18 @@ static std::string callSystem(const Import& im, State& s) {
 }
 
 int main(int argc, char** argv) {
-  if (argc < 3) return fail("usage: rocsu-cli info|build|check|play|slow game.rpx [file]");
+  if (argc < 3) return fail("usage: rocsu-cli open|info|build|check|play|slow game.rpx [file]");
   const std::string what = argv[1];
+  if (what == "open") {
+    if (argc < 4) return fail("where should the program go?");
+    WuaGame g;
+    if (std::string e = readWuaGame(argv[2], g); !e.empty()) return fail(e);
+    const std::string to = argv[3];
+    mkdir(to.c_str(), 0700), mkdir((to + "/code").c_str(), 0700), mkdir((to + "/meta").c_str(), 0700);
+    if (!writeFile(to + "/code/program.rpx", g.program) || !writeFile(to + "/meta/meta.xml", g.meta)) return fail("cannot write the program. Is the storage full?");
+    printf("archive: %s, %s%s\n", g.folder.c_str(), g.programName.c_str(), g.isUpdate ? " (from the update)" : "");
+    return 0;
+  }
   std::vector<uint8_t> file;
   if (!readFile(argv[2], file)) return fail("cannot read the program file");
   Rpx rpx;

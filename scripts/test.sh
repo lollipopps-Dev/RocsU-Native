@@ -1,9 +1,10 @@
 #!/bin/bash
 # Builds everything for this PC and for ARM64, then runs every test on both.
-# Needs: g++ cmake ninja-build zlib1g-dev g++-aarch64-linux-gnu gcc-powerpc-linux-gnu qemu-user python3
+# Needs: g++ cmake ninja-build zlib1g-dev libzstd-dev g++-aarch64-linux-gnu gcc-powerpc-linux-gnu qemu-user python3
 set -e
 cd "$(dirname "$0")/.."
 scripts/get_wut_tools.sh
+scripts/get_zarchive.sh
 half=$(( ($(nproc) + 1) / 2 ))
 # PC tests also hunt for memory mistakes. The ARM64 build is the one that runs translated code.
 one() { # name, extra cmake options
