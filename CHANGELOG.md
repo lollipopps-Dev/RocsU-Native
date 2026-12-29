@@ -5,6 +5,28 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.2-c (build 3)
+
+RocsU Native has its real look, and the four steps every game will go through: pick, build, run and save a log.
+**Games cannot run yet.** Our own small test programs can.
+
+- A new design. Every game is a stone with its own shape and colour. It starts as a rough rock, is cut while the game is
+  built, and ends as a finished gem
+- Pick a game folder with a browser made for gamepads. Folders with a Wii U game in them are gold
+- Build a program once, with real progress, and run it as often as you like
+- Cancel a build or a running program at any time, and try again
+- Save the log in Documents/RocsU Logs, or share it
+- Clear messages for dumps that are still encrypted, disc images, and wrong folders
+- "Get our test programs" puts two small Wii U programs of our own on your device, so you can try it all
+- Everything works with only a gamepad: A selects, B goes back or cancels
+
+**New permission:** Android's own folder picker cannot be finished with a gamepad, so RocsU Native asks once for file access.
+It reads the games you pick, and only writes its own test programs and logs.
+
+**Tested:** 0.0.2-b passed all its tests on an AYN Thor Max. The screens of this version were tried with gamepad buttons in
+an Android emulator on a PC. There, programs ran without the translated code, because that needs an ARM64 device.
+**Not tested:** this version has not been run on a handheld yet.
+
 ## 0.0.2-b (build 2)
 
 The app can now test the whole translator on your device. It still **cannot open or play games**.

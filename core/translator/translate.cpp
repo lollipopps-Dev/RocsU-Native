@@ -26,7 +26,7 @@ class Emitter : public CodeGenerator {
   Emitter(const uint8_t* mem, uint32_t base, uint32_t size, Translation& t)
       : CodeGenerator(4096, AutoGrow), mem_(mem), base_(base), size_(size), t_(t) {}
 
-  void all() {
+  void all(const std::function<void(int)>& progress) {
     wayIn();
     const uint32_t n = size_ / 4;
     // Direct jump targets get a label.
@@ -35,7 +35,9 @@ class Emitter : public CodeGenerator {
       if (directTarget(k, to) && inText(to)) labels_.try_emplace(to, std::make_unique<Label>());
     }
     t_.jumpTable.resize(n);
+    int percent = -1;
     for (uint32_t k = 0; k < n; k++) {
+      if (int now = int(uint64_t(k) * 100 / n); progress && now != percent) progress(percent = now);
       pc_ = base_ + k * 4;
       if (auto it = labels_.find(pc_); it != labels_.end()) L(*it->second);
       t_.jumpTable[k] = uint32_t(getSize());
@@ -52,6 +54,7 @@ class Emitter : public CodeGenerator {
     flushRare(false);
     ready();
     t_.code.assign(getCode(), getCode() + getSize());
+    if (progress) progress(100);
   }
 
  private:
@@ -610,11 +613,11 @@ void Emitter::one() {
 
 }  // namespace
 
-Translation translate(const uint8_t* mem, uint32_t textBase, uint32_t textSize) {
+Translation translate(const uint8_t* mem, uint32_t textBase, uint32_t textSize, const std::function<void(int)>& progress) {
   Translation t;
   t.textBase = textBase;
   t.textSize = textSize & ~3u;
-  Emitter(mem, t.textBase, t.textSize, t).all();
+  Emitter(mem, t.textBase, t.textSize, t).all(progress);
   return t;
 }
 

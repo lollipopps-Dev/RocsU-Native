@@ -64,6 +64,14 @@ packed formats) follow the public IBM 750CL manual. QEMU cannot check these: a `
 We check them with hand-worked answers from the manual and by comparing with Cemu's and decaf's interpreters.
 
 ### 5. Running the code on Android
+The app (`android/`) is plain Java with no extra libraries. It starts `rocsu-cli` in its own process to build and run a game,
+so a crash or a cancel never takes the app down. It asks for access to all files, for two reasons: Android's folder picker
+cannot be finished with a gamepad, and the process that runs the game needs normal file paths.
+
+**Look:** lapis lazuli, a deep blue stone with flecks of gold. A game is a stone. Its shape and colour come from the hash of
+its program, so no game art is needed. Gold marks the likely next step. Peanuts Native inspired the idea of one strong theme;
+no code or art was taken from it.
+
 Generated code is stored in the app's private folder, never on the SD card, where other apps could change it.
 Its hash is checked, it is loaded into memory, and memory is never writable and executable in the same mapping.
 Cemu's Android fork WatermelonU makes and runs code in its process with a current Android target (35), so

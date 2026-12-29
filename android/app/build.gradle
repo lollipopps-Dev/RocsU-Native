@@ -23,7 +23,7 @@ android {
         targetSdk 35
         versionCode newest.group(2).toInteger()
         versionName newest.group(1)
-        ndk { abiFilters 'arm64-v8a' }
+        ndk { abiFilters project.findProperty('abi') ?: 'arm64-v8a' }  // -Pabi=x86_64: only to try the screens in an emulator
         externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static', '-DCMAKE_BUILD_TYPE=RelWithDebInfo' } }
     }
     signingConfigs {
