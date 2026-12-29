@@ -56,17 +56,17 @@ public class MainActivity extends Activity {
     static native String selfTest();  // "" means it passed
 
     private interface Job { void run() throws Exception; }
-    private enum Page { HOME, GAME, FOLDERS, ALLOW, BROWSE, OUTPUT, LOG, MORE }
+    private enum Page { HOME, GAME, PROBLEM, CHECK, FOLDERS, ALLOW, BROWSE, OUTPUT, LOG, MORE }
 
     // The screen
     private Page page = Page.HOME;
     private FrameLayout stage;    // holds the page, and for a moment also the page that leaves
     private LinearLayout column;  // the page
     private StoneView stone;
-    private LinearLayout shelfPage, shelfButtons;  // the home page, once there are games. It stays, so the row of covers does too
-    private ShelfView shelf;
-    private TextView shelfTitle, shelfState, shelfCount;
-    private Button shelfGold;
+    private HomeView home;  // the start page, once there are games. It stays, so the covers do too
+    private BackdropView backdrop;
+    private FrameLayout pages;
+    private LinearLayout frame;
     private boolean onShelf;
     private Motion motion;
     private String shownPlace = "";
@@ -102,21 +102,23 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(0);
         getWindow().setNavigationBarContrastEnforced(false);
         FrameLayout root = new FrameLayout(this);
-        BackdropView backdrop = new BackdropView(this);
+        backdrop = new BackdropView(this);
         root.addView(backdrop);
         wide = getResources().getConfiguration().screenWidthDp >= 600;
-        LinearLayout frame = new LinearLayout(this);
-        frame.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        frame = new LinearLayout(this);
         stone = new StoneView(this);
         motion = new Motion(backdrop, stone);
         frame.setClipChildren(false);
-        frame.addView(stone, wide ? new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 0.42f) : new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.32f));
+        frame.addView(stone);
         stage = new FrameLayout(this);
         stage.setClipChildren(false);
-        frame.addView(stage, wide ? new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 0.58f) : new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.68f));
-        FrameLayout pages = new FrameLayout(this);
+        frame.addView(stage);
+        arrange();
+        pages = new FrameLayout(this);
         pages.setClipChildren(false);
-        shelfPage(pages);
+        home = homeView();
+        home.setVisibility(View.INVISIBLE);
+        pages.addView(home);
         stone.addOnLayoutChangeListener((v, l, t, w, b, ol, ot, ow, ob) -> { if (w - l != ow - ol || b - t != ob - ot) moveStone(false); });
         pages.setOnApplyWindowInsetsListener((v, insets) -> {  // keep clear of system bars and camera holes
             android.graphics.Insets i = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -130,101 +132,70 @@ public class MainActivity extends Activity {
 
         log.append(facts());
         SharedPreferences notes = getPreferences(MODE_PRIVATE);
-        library = new Library(getFilesDir(), getSharedPreferences("library", MODE_PRIVATE));
+        library = new Library(getFilesDir(), getSharedPreferences("library", MODE_PRIVATE), versionCode());
         String last = notes.getString("path", null);
         if (last != null && !notes.contains("folders") && new File(last).getParent() != null) addFolder(new File(last).getParentFile());  // from 0.0.2-e or older
         show(Page.HOME);
     }
 
-    // --- the shelf -----------------------------------------------------------------------------------
-
-    private void shelfPage(FrameLayout pages) {
-        shelfPage = new LinearLayout(this);
-        shelfPage.setOrientation(LinearLayout.VERTICAL);
-        shelfPage.setClipChildren(false);
-        shelfPage.setGravity(Gravity.CENTER_HORIZONTAL);
-        shelfPage.setPadding(0, dp(14), 0, dp(14));
-        LinearLayout top = new LinearLayout(this);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(96), 0, dp(28), 0);  // the stone is in the free part
-        top.addView(Look.text(this, "RocsU Native", 22, 800, Look.QUARTZ), new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
-        top.addView(shelfCount = Look.text(this, "", 15, 500, Look.HAZE));
-        shelfPage.addView(top, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(56)));
-        shelf = new ShelfView(this, new ShelfView.Listener() {
-            @Override public void chosen(int k) { getPreferences(MODE_PRIVATE).edit().putString("path", games.get(k).source.getPath()).apply(); shelfWords(true); motion.wake(); }
-            @Override public void open(int k) { MainActivity.this.open(games.get(k)); }
-        });
-        shelfPage.addView(shelf, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
-        shelfTitle = Look.text(this, "", 28, 800, Look.QUARTZ);
-        shelfTitle.setSingleLine(true);
-        shelfTitle.setEllipsize(TextUtils.TruncateAt.END);
-        shelfTitle.setPadding(dp(28), 0, dp(28), 0);
-        shelfPage.addView(shelfTitle, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
-        shelfState = Look.text(this, "", 16, 500, Look.HAZE);
-        shelfState.setGravity(Gravity.CENTER);
-        shelfState.setMaxLines(3);
-        shelfState.setPadding(dp(28), dp(2), dp(28), 0);
-        shelfPage.addView(shelfState, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
-        shelfButtons = new LinearLayout(this);
-        shelfButtons.setClipChildren(false);
-        shelfButtons.setGravity(Gravity.CENTER);
-        shelfButtons.setPadding(dp(16), 0, dp(16), 0);
-        shelfGold = Look.button(this, "", true, () -> {
-            Library.Entry e = games.get(shelf.chosen());
-            open(e);
-            if (page == Page.GAME && game != null) { if (built) play(); else build(); }
-        });
-        shelfGold.setId(View.generateViewId());
-        shelf.setNextFocusDownId(shelfGold.getId());  // not the button that happens to be nearest
-        Button add = Look.button(this, "Add games", false, this::pickFolder), more = Look.button(this, "More", false, () -> show(Page.MORE));
-        for (Button b : new Button[] {shelfGold, add, more}) {
-            b.setMinWidth(dp(b == shelfGold ? 150 : 90));
-            b.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(52));
-            at.leftMargin = at.rightMargin = dp(6);
-            shelfButtons.addView(b, at);
-        }
-        LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        at.topMargin = dp(12);
-        shelfPage.addView(shelfButtons, at);
-        shelfPage.setVisibility(View.INVISIBLE);
-        pages.addView(shelfPage);
+    /** Side by side on a wide screen, stone on top on a tall one. */
+    private void arrange() {
+        frame.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        stone.setLayoutParams(wide ? new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 0.42f) : new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.32f));
+        stage.setLayoutParams(wide ? new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 0.58f) : new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.68f));
+    }
+    /** The screen was turned. The app keeps running, so a build goes on. */
+    @Override public void onConfigurationChanged(android.content.res.Configuration c) {
+        super.onConfigurationChanged(c);
+        if (wide == c.screenWidthDp >= 600) return;
+        wide = !wide;
+        arrange();
+        pages.removeView(home);
+        home = homeView();
+        home.setVisibility(onShelf ? View.VISIBLE : View.INVISIBLE);
+        home.setDescendantFocusability(onShelf ? ViewGroup.FOCUS_AFTER_DESCENDANTS : ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        pages.addView(home);
+        home.set(games);
+        if (!busy && (page == Page.HOME || page == Page.GAME)) show(page);
     }
 
-    /** The words under the covers. */
-    private void shelfWords(boolean moved) {
-        if (games.isEmpty()) return;
-        Library.Entry e = games.get(shelf.chosen());
-        shelfTitle.setText(e.title);
-        shelfCount.setText(games.size() == 1 ? "1 game" : (shelf.chosen() + 1) + " of " + games.size() + " games");
-        shelfState.setText(!notice.isEmpty() ? notice : !e.problem.isEmpty() ? e.problem : !e.loaded ? "Reading this game" : e.built ? "Built and ready to run" : "Not built yet");
-        shelfState.setTextColor(!notice.isEmpty() ? noticeIsBad ? Look.GARNET : Look.HAZE : !e.problem.isEmpty() ? Look.GARNET : e.built ? Look.TURQUOISE : Look.HAZE);
-        shelfGold.setText(e.built ? "Run" : "Build");
-        boolean usable = e.loaded && e.problem.isEmpty();
-        if (!usable && shelfGold.isFocused()) shelf.requestFocus();
-        shelfGold.setVisibility(usable ? View.VISIBLE : View.GONE);
-        if (onShelf) stone.set(e.hash, e.built ? 1 : 0);
-        if (moved && Motion.allowed())
-            for (View v : new View[] {shelfTitle, shelfState}) { v.setAlpha(0); v.animate().alpha(1).setDuration(260).start(); }
+    // --- the shelf -----------------------------------------------------------------------------------
+
+    private HomeView homeView() {
+        return new HomeView(this, getPreferences(MODE_PRIVATE), wide, new HomeView.Host() {
+            @Override public void open(Library.Entry e) { MainActivity.this.open(e); }
+            @Override public void act(Library.Entry e) {
+                MainActivity.this.open(e);
+                if (page == Page.GAME) next();
+            }
+            @Override public void chosen(Library.Entry e) {
+                if (!onShelf || e == null) return;
+                stone.set(e.hash, e.built ? 1 : 0);
+                backdrop.tint(e.color);
+                motion.wake();
+            }
+            @Override public void addGames() { pickFolder(); }
+            @Override public void more() { show(Page.MORE); }
+        });
     }
 
     /** The shelf comes and goes; the stone travels between the app's name and its place on the other pages. */
     private void showShelf(boolean on) {
-        if (on == onShelf && shelfPage.getVisibility() == (on ? View.VISIBLE : View.INVISIBLE)) return;
+        if (on == onShelf && home.getVisibility() == (on ? View.VISIBLE : View.INVISIBLE)) return;
         onShelf = on;
         moveStone(true);
-        shelfPage.animate().cancel();
-        shelfPage.setDescendantFocusability(on ? ViewGroup.FOCUS_AFTER_DESCENDANTS : ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-        if (on) shelfPage.setVisibility(View.VISIBLE);
-        if (!Motion.allowed()) { shelfPage.setAlpha(1); if (!on) shelfPage.setVisibility(View.INVISIBLE); return; }
-        if (on) { shelfPage.setAlpha(0); shelfPage.setScaleX(1.06f); shelfPage.setScaleY(1.06f); }
-        shelfPage.animate().alpha(on ? 1 : 0).scaleX(on ? 1 : 1.08f).scaleY(on ? 1 : 1.08f).setDuration(on ? 300 : 170).setInterpolator(new DecelerateInterpolator(1.6f))
-                .withEndAction(() -> { if (!onShelf) shelfPage.setVisibility(View.INVISIBLE); }).start();
+        home.animate().cancel();
+        home.setDescendantFocusability(on ? ViewGroup.FOCUS_AFTER_DESCENDANTS : ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        if (on) home.setVisibility(View.VISIBLE);
+        if (!Motion.allowed()) { home.setAlpha(1); if (!on) home.setVisibility(View.INVISIBLE); return; }
+        if (on) { home.setAlpha(0); home.setScaleX(1.06f); home.setScaleY(1.06f); }
+        home.animate().alpha(on ? 1 : 0).scaleX(on ? 1 : 1.08f).scaleY(on ? 1 : 1.08f).setDuration(on ? 300 : 170).setInterpolator(new DecelerateInterpolator(1.6f))
+                .withEndAction(() -> { if (!onShelf) home.setVisibility(View.INVISIBLE); }).start();
     }
     private void moveStone(boolean glide) {
         int w = stone.getWidth(), h = stone.getHeight();
         if (w == 0 || h == 0) return;
-        float size = onShelf ? dp(84) / (float) Math.min(w, h) : 1, x = onShelf ? dp(56) - stone.getLeft() - w / 2f : 0, y = onShelf ? dp(42) - stone.getTop() - h / 2f : 0;
+        float size = onShelf ? dp(66) / (float) Math.min(w, h) : 1, x = onShelf ? dp(54) - stone.getLeft() - w / 2f : 0, y = onShelf ? dp(42) - stone.getTop() - h / 2f : 0;
         stone.animate().cancel();
         if (glide && Motion.allowed()) { stone.animate().scaleX(size).scaleY(size).translationX(x).translationY(y).setDuration(420).setInterpolator(new DecelerateInterpolator(2)).start(); return; }
         stone.setScaleX(size); stone.setScaleY(size); stone.setTranslationX(x); stone.setTranslationY(y);
@@ -251,8 +222,7 @@ public class MainActivity extends Activity {
         String last = getPreferences(MODE_PRIVATE).getString("path", "");
         int k = 0;
         for (int i = 0; i < games.size(); i++) if (games.get(i).source.getPath().equals(last)) k = i;
-        shelf.set(games, k);
-        shelfWords(false);
+        home.set(games);
         if (page == Page.HOME && !busy && (first || games.isEmpty())) show(Page.HOME);
         List<Library.Entry> todo = new ArrayList<>(games);
         if (!todo.isEmpty()) todo.add(0, todo.get(k));  // the chosen one first
@@ -264,9 +234,8 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     e.loaded = true;
                     if (mine != scans) return;
-                    note(e.title + "\nFile: " + e.source.getName() + (e.problem.isEmpty() ? "\nProgram: " + e.game.program.getName() + ", " + e.game.program.length() + " bytes\nSHA-256: " + e.hash + "\n" + (e.built ? "Built" : "Not built") + (e.told.isEmpty() ? "" : "\n" + e.told.trim()) : "\n" + e.problem));
-                    shelf.changed();
-                    shelfWords(false);
+                    note(e.title + "\nFile: " + e.source.getName() + (e.problem.isEmpty() ? "\nProgram: " + e.game.program.getName() + ", " + e.game.program.length() + " bytes\nSHA-256: " + e.hash + "\n" + e.state() + (e.told.isEmpty() ? "" : "\n" + e.told.trim()) : "\n" + e.problem));
+                    home.refresh();
                 });
             }
             try { if (mine == scans) library.tidy(todo); } catch (Exception e) { /* only space, next time again */ }
@@ -276,7 +245,7 @@ public class MainActivity extends Activity {
 
     private void open(Library.Entry e) {
         if (busy || !e.loaded) return;
-        if (!e.problem.isEmpty()) { shelfWords(true); return; }
+        if (!e.problem.isEmpty()) { say(e.problem, true); title = e.title; show(Page.PROBLEM); return; }
         entry = e;
         game = e.game;
         saved = e.saved;
@@ -306,8 +275,9 @@ public class MainActivity extends Activity {
             shownPlace = "";
             shownDepth = 0;
             showShelf(true);
-            shelfWords(false);
-            shelf.requestFocus();
+            home.say(notice, noticeIsBad);
+            home.refresh();
+            home.focus();
             motion.wake();
             return;
         }
@@ -324,6 +294,8 @@ public class MainActivity extends Activity {
         switch (p) {
             case HOME: welcome(); break;
             case GAME: gamePage(); break;
+            case PROBLEM: problemPage(); break;
+            case CHECK: checkPage(); break;
             case FOLDERS: foldersPage(); break;
             case ALLOW: allowPage(); break;
             case BROWSE: browsePage(); break;
@@ -350,7 +322,7 @@ public class MainActivity extends Activity {
     /** Going deeper, pages come from the right; going back, from the left. The same page again just changes. */
     private void change(LinearLayout old) {
         String place = page + (page == Page.BROWSE ? String.valueOf(browsing) : page == Page.GAME ? fingerprint : "");
-        int depth = page == Page.HOME ? 0 : page == Page.BROWSE ? 2 + (browsing == null ? 0 : browsing.getPath().length()) : page == Page.OUTPUT || page == Page.LOG || page == Page.FOLDERS ? 2 : 1;
+        int depth = page == Page.HOME ? 0 : page == Page.BROWSE ? 2 + (browsing == null ? 0 : browsing.getPath().length()) : page == Page.OUTPUT || page == Page.LOG || page == Page.CHECK || page == Page.FOLDERS ? 2 : 1;
         int side = depth < shownDepth ? -1 : 1;
         boolean same = place.equals(shownPlace);
         shownPlace = place;
@@ -470,14 +442,37 @@ public class MainActivity extends Activity {
 
     private void gamePage() {
         stone.set(fingerprint, built ? 1 : 0);
+        boolean ready = entry.supported();
         title(game.title);
-        line(!notice.isEmpty() ? notice : built ? "Built and ready to run." : "Not built yet. You only need to build it once.",
-                noticeIsBad ? Look.GARNET : built ? Look.TURQUOISE : Look.HAZE);
-        if (built) gold("Run", this::play); else gold("Build", this::build);
+        line(!notice.isEmpty() ? notice : ready && !built ? "Not built yet. You only need to build it once." : entry.state() + ".",
+                noticeIsBad ? Look.GARNET : built && ready ? Look.TURQUOISE : Look.HAZE);
+        gold(built ? ready ? "Run" : "Check game" : "Build", this::next);
         if (built) row("Build again", (Runnable) this::build, "Log", (Runnable) () -> show(Page.LOG));
-        else row("Log", (Runnable) () -> show(Page.LOG));
+        else row("Check game", (Runnable) this::check, "Log", (Runnable) () -> show(Page.LOG));
         row("All games", (Runnable) () -> show(Page.HOME));
-        early();
+        if (!ready) early();
+    }
+    /** The gold button of a game. */
+    private void next() { if (!built) build(); else if (entry.supported()) play(); else check(); }
+
+    private void problemPage() {
+        stone.set("", 0);
+        title(title);
+        line(notice, Look.GARNET);
+        row("Back", (Runnable) () -> show(Page.HOME));
+    }
+
+    /** What the game needs, and what we do not have yet. It also goes into the log, so the user can send it. */
+    private void check() {
+        if (!log.toString().contains(entry.report)) { note("Check game: " + game.title); log.append(entry.report); }
+        show(Page.CHECK);
+    }
+    private void checkPage() {
+        title("Check game");
+        line(entry.supported() ? "Everything this game asks for is there." : "System functions of the Wii U that this game uses: " + entry.needs + ". Ready: " + (entry.needs - entry.missing) + ". Missing: " + entry.missing + "."
+                + (entry.unknown == 0 ? "" : " Unknown instructions: " + entry.unknown + "."), Look.HAZE);
+        textPanel(entry.report);
+        row("Save the log", (Runnable) this::saveLog, "Share", (Runnable) this::shareLog, "Back", (Runnable) this::back);
     }
 
     private void foldersPage() {
@@ -548,6 +543,7 @@ public class MainActivity extends Activity {
         row("Back", (Runnable) () -> show(Page.HOME));
     }
 
+    private String title = "";  // of a game that could not be opened
     private void say(String s, boolean bad) { notice = s; noticeIsBad = bad; }
 
     // --- log and work ----------------------------------------------------------------------------------
@@ -606,7 +602,14 @@ public class MainActivity extends Activity {
             motion.press(k == KeyEvent.KEYCODE_BUTTON_A ? KeyEvent.KEYCODE_DPAD_CENTER : k == KeyEvent.KEYCODE_BUTTON_B ? KeyEvent.KEYCODE_BACK : k, e.getRepeatCount() > 0);
         }
         int key = e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_A ? KeyEvent.KEYCODE_DPAD_CENTER : e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_B ? KeyEvent.KEYCODE_BACK : 0;
-        // Android would turn X, Y, the shoulder buttons and others into "select" or "back". Here they only move the stone.
+        if (page == Page.HOME && onShelf && !busy && e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0)
+            switch (e.getKeyCode()) {
+                case KeyEvent.KEYCODE_BUTTON_X: show(Page.MORE); break;
+                case KeyEvent.KEYCODE_BUTTON_Y: home.toggle(); break;
+                case KeyEvent.KEYCODE_BUTTON_L1: home.step(-1); break;
+                case KeyEvent.KEYCODE_BUTTON_R1: home.step(1); break;
+            }
+        // Android would turn X, Y, the shoulder buttons and others into "select" or "back". Outside the shelf they only move the stone.
         if (key == 0 && KeyEvent.isGamepadButton(e.getKeyCode())) return true;
         if (key == 0) return super.dispatchKeyEvent(e);
         return super.dispatchKeyEvent(new KeyEvent(e.getDownTime(), e.getEventTime(), e.getAction(), key, e.getRepeatCount(), e.getMetaState(), e.getDeviceId(), e.getScanCode(), e.getFlags(), e.getSource()));
@@ -624,7 +627,7 @@ public class MainActivity extends Activity {
         else if (page != Page.HOME) back();
         else super.onBackPressed();
     }
-    private void back() { say("", false); show((page == Page.OUTPUT || page == Page.LOG) && game != null ? Page.GAME : page == Page.FOLDERS || page == Page.LOG || page == Page.OUTPUT ? Page.MORE : Page.HOME); }
+    private void back() { say("", false); show((page == Page.OUTPUT || page == Page.LOG || page == Page.CHECK) && game != null ? Page.GAME : page == Page.FOLDERS || page == Page.LOG || page == Page.OUTPUT ? Page.MORE : Page.HOME); }
     @Override protected void onDestroy() { cancel(); super.onDestroy(); }
 
     // --- 1. pick -----------------------------------------------------------------------------------
@@ -716,7 +719,7 @@ public class MainActivity extends Activity {
         }, () -> {
             building = false;
             built = entry.built = code[0] == 0 && saved.exists();
-            shelf.changed();
+            home.refresh();
             if (built) note("Build finished");
             else if (!noticeIsBad) { say(ended("Build", code[0]), code[0] != Tool.CANCELLED); note(notice); }
             if (built || code[0] == Tool.CANCELLED) show(Page.GAME);
@@ -857,6 +860,13 @@ public class MainActivity extends Activity {
         return error.isEmpty() ? "PASSED" : "FAILED: " + error;
     }
 
+    private int versionCode() {
+        try {
+            return (int) getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return 0;
+        }
+    }
     private String version() {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;

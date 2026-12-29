@@ -25,13 +25,20 @@ final class Look {
 
     static int dp(Context c, float v) { return Math.round(v * c.getResources().getDisplayMetrics().density); }
 
+    private static final Typeface[] FONTS = new Typeface[3];
+    /** RocsU Cut, our own font: design/font/make_font.py draws it. Letters it does not have come from Android's font. */
+    static Typeface font(Context c, int weight) {
+        int k = weight >= 700 ? 2 : weight >= 500 ? 1 : 0;
+        if (FONTS[k] == null) FONTS[k] = c.getResources().getFont(new int[] {R.font.rocsu_cut_regular, R.font.rocsu_cut_medium, R.font.rocsu_cut_bold}[k]);
+        return FONTS[k];
+    }
+
     static TextView text(Context c, String s, float size, int weight, int color) {
         TextView t = new TextView(c);
         t.setText(s);
         t.setTextSize(size);
         t.setTextColor(color);
-        t.setTypeface(Typeface.create(Typeface.SANS_SERIF, weight, false));
-        if (size >= 24) t.setLetterSpacing(-0.02f);
+        t.setTypeface(font(c, weight));
         t.setLineSpacing(0, size >= 24 ? 1.0f : 1.15f);
         return t;
     }
@@ -42,7 +49,7 @@ final class Look {
         b.setText(name);
         b.setAllCaps(false);
         b.setTextSize(gold ? 20 : 16);
-        b.setTypeface(Typeface.create(Typeface.SANS_SERIF, gold ? 700 : 500, false));
+        b.setTypeface(font(c, gold ? 700 : 500));
         b.setTextColor(gold ? INK : QUARTZ);
         b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         b.setStateListAnimator(null);

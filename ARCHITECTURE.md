@@ -103,6 +103,10 @@ it only when measured.
 
 ### 8. Game files
 Input is a decrypted dump folder with `code/`, `content/` and `meta/`, or a `.wua` file, Cemu's archive of such a folder.
+**Check game** (`core/loader/report.cpp`) follows the program from its known starts and lists the instructions and system
+functions we do not have. `core/os/system.cpp` is the one table of system functions that exist, so the report and Run always agree.
+The font RocsU Cut is our own, drawn by `design/font/make_font.py`.
+
 A `.wua` file is packed, not encrypted: `core/loader/wua.cpp` reads it and `zstd.cpp` unpacks it. Both are our own code.
 For now only the program and its name are taken out. Encrypted files and disc images are refused with a clear message.
 Keys are never needed or read.

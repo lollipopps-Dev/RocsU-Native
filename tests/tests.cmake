@@ -19,7 +19,7 @@ endforeach()
 
 add_custom_command(OUTPUT ${HB}/hello.rpx ${HB}/hello.readrpl ${HB}/hello.expected
   COMMAND ${ROOT}/scripts/build_homebrew.sh ${HB}
-  DEPENDS tests/homebrew/hello.c tests/homebrew/cancel.S tests/homebrew/imports.s tests/homebrew/rpx.ld scripts/build_homebrew.sh)
+  DEPENDS tests/homebrew/hello.c tests/homebrew/cancel.S tests/homebrew/gaps.S tests/homebrew/imports.s tests/homebrew/rpx.ld scripts/build_homebrew.sh)
 add_custom_command(OUTPUT ${HB}/ppc_runner
   COMMAND ${CMAKE_COMMAND} -E make_directory ${HB}
   COMMAND powerpc-linux-gnu-gcc -O1 -static -no-pie -mcpu=750 -mno-altivec -Wl,--no-warnings ${ROOT}/tests/ppc_runner.c -o ${HB}/ppc_runner
@@ -33,6 +33,7 @@ add_test(NAME rpx_damaged COMMAND test_loader ${HB}/hello.rpx)
 add_test(NAME rpx_against_readrpl COMMAND ${ROOT}/tests/run_homebrew.sh readrpl ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
 add_test(NAME savefile COMMAND test_savefile)
 add_test(NAME wua COMMAND ${ROOT}/tests/run_wua.sh ${HB} ${EMU} $<TARGET_FILE:test_wua>)
+add_test(NAME check_game COMMAND ${ROOT}/tests/run_homebrew.sh report ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
 add_test(NAME cancel COMMAND ${ROOT}/tests/run_homebrew.sh cancel ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
 add_test(NAME homebrew_interpreter COMMAND ${ROOT}/tests/run_homebrew.sh slow ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
 if(ARM64)

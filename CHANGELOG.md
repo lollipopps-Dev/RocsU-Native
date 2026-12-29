@@ -5,6 +5,24 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.3 (build 7)
+
+"Check game", a new home page, and our own font.
+**Games cannot run yet.** Our own small test programs can.
+
+- **New:** "Check game" lists everything a game needs that RocsU Native does not have yet: system functions of the Wii U, and unknown instructions. You can save or share the list. It holds names, addresses, counts and a fingerprint of the program, no game data
+- **Changed:** a built game that cannot run yet now says so, and offers "Check game". Before, "Run" stopped with "ERROR: The program needs coreinit.OSGetCurrentThread, which does not exist yet"
+- **New:** show your games as a grid or as a shelf (Y button). The app remembers your choice
+- **New:** tabs with counts: All, Ready, Build needed, Cannot run yet (L and R buttons)
+- **New:** the background takes on the color of the chosen game
+- **New:** our own font, RocsU Cut, with cut corners like the stones. Letters it does not have, such as Japanese, use Android's font
+- **Fixed:** the page now fits again when you turn the screen while the app is open
+
+**Tested:** all tests on Linux; the new pages in an Android emulator on a PC, with buttons, touch, and made-up games and pictures.
+**Not tested:** this version on a handheld, how smooth it feels there, and "Check game" on a real game.
+
+The tabs, the change of view and the button bar follow the idea of Peanuts Native's home page. The code and the font are our own.
+
 ## 0.0.2-f (build 6)
 
 Your games on a shelf.

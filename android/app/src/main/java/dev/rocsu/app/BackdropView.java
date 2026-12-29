@@ -16,6 +16,8 @@ class BackdropView extends FrameLayout {
     private static final int[] LAYERS = {0xFF24358A, 0xFF1F2E7B, 0xFF1A2769, 0xFF162158, 0xFF121B49};
     private final Layer[] layers = new Layer[LAYERS.length - 1];
     private final Dust dust;
+    private final View tint;  // the chosen game's colour, very soft
+    private int tinted;
     private float x, y, speedX, speedY;  // where the last pushes moved the layers to
 
     BackdropView(Context c) {
@@ -24,9 +26,25 @@ class BackdropView extends FrameLayout {
         setClipChildren(false);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         for (int n = 1; n < LAYERS.length; n++) addView(layers[n - 1] = new Layer(c, n));
+        addView(tint = new View(c));
+        tint.setAlpha(0.42f);
         addView(dust = new Dust(c));
     }
 
+    /** 0: none. Dark enough to read on, whatever the picture is. */
+    void tint(int color) {
+        float[] hsv = new float[3];
+        android.graphics.Color.colorToHSV(color, hsv);
+        hsv[1] = Math.min(0.85f, hsv[1] * 1.5f);
+        hsv[2] = 0.30f;
+        int to = color == 0 ? 0 : android.graphics.Color.HSVToColor(hsv);
+        if (to == tinted) return;
+        android.animation.ValueAnimator a = android.animation.ValueAnimator.ofArgb(tinted, to);
+        tinted = to;
+        a.setDuration(Motion.allowed() ? 500 : 0);
+        a.addUpdateListener(v -> { if (tinted == to) tint.setBackgroundColor((int) v.getAnimatedValue()); });
+        a.start();
+    }
     void push(float px, float py) { speedX += px * 5; speedY += py * 5; }
     void burst(float px, float py, float size) { dust.burst(px, py, size); }
     boolean busy() { return Math.abs(speedX) + Math.abs(speedY) + Math.abs(x) + Math.abs(y) > 0.01f || dust.sparks > 0; }

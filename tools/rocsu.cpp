@@ -6,6 +6,7 @@
 //   rocsu-cli play  game.rpx in.rocsu     run a saved build (ARM64 only)
 //   rocsu-cli open  game.wua folder        take the program, its name and its pictures out of an archive
 //   rocsu-cli ready in.rocsu              a quick look: is this build whole, and from this version?
+//   rocsu-cli report game.rpx            "Check game": what does it need that we do not have yet?
 //   rocsu-cli slow  game.rpx              run with the interpreter only
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -13,7 +14,9 @@
 #include <cstdio>
 #include <cstring>
 #include "../core/loader/rpx.h"
+#include "../core/loader/report.h"
 #include "../core/loader/wua.h"
+#include "../core/os/system.h"
 #include "../core/ppc/interpreter.h"
 #include "../core/translator/run.h"
 #include "../core/translator/sha256.h"
@@ -39,18 +42,8 @@ static int fail(const std::string& why) { fprintf(stderr, "ERROR: %s\n", why.c_s
 
 constexpr uint32_t STACK_TOP = 0x30000000, FINISHED = 0xFFFFFFF0;  // where our test program "returns" to
 
-// The system functions so far. Just enough for our own test program.
-static std::string callSystem(const Import& im, State& s) {
-  if (im.module == "coreinit" && im.name == "OSConsoleWrite") {
-    fwrite(s.mem + s.gpr[3], 1, s.gpr[4], stdout);
-    fflush(stdout);  // the app shows it live
-    return "";
-  }
-  return "the program needs " + im.module + "." + im.name + ", which does not exist yet";
-}
-
 int main(int argc, char** argv) {
-  if (argc < 3) return fail("usage: rocsu-cli open|ready|info|build|check|play|slow game.rpx [file]");
+  if (argc < 3) return fail("usage: rocsu-cli open|ready|report|info|build|check|play|slow game.rpx [file]");
   const std::string what = argv[1];
   if (what == "open") {
     if (argc < 4) return fail("where should the program go?");
@@ -103,6 +96,12 @@ int main(int argc, char** argv) {
   uint8_t* mem = static_cast<uint8_t*>(mmap(nullptr, (1ull << 32) + 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
   if (mem == MAP_FAILED) return fail("cannot reserve 4 GB of addresses");
   if (std::string e = rpx.load(mem); !e.empty()) return fail(e);
+  if (what == "report") {
+    char hex[65];
+    for (int k = 0; k < 32; k++) snprintf(hex + 2 * k, 3, "%02x", hash[k]);
+    printf("%sProgram SHA-256: %s\n", inspect(rpx, mem, systemHas).text().c_str(), hex);
+    return 0;
+  }
   uint32_t lo = ~0u, hi = 0;
   for (const Section& s : rpx.sections)
     if (s.type == SHT_PROGBITS && (s.flags & SHF_EXEC) && s.size) lo = std::min(lo, s.addr & ~3u), hi = std::max(hi, s.addr + s.size);
@@ -153,7 +152,7 @@ int main(int argc, char** argv) {
     if (s.pc >= IMPORT_BASE && s.pc < IMPORT_END) {
       size_t n = (s.pc - IMPORT_BASE) / IMPORT_STEP;
       if (n >= rpx.imports.size()) return fail("jump to a system function that is not there");
-      if (std::string e = callSystem(rpx.imports[n], s); !e.empty()) return fail(e);
+      if (std::string e = systemCall(rpx.imports[n], s); !e.empty()) return fail(e);
       s.pc = s.lr;
       continue;
     }
