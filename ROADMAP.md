@@ -1,7 +1,7 @@
 # Roadmap
 
 Same goals and order as the [README](README.md#roadmap). README's 0.0.1 to 0.0.3 keep their meaning but are split
-into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). 0.0.2-a passed on a Thor Max (2026-12-28). So did 0.0.2-b. 0.0.2-c could not open the user's games on the Thor. 0.0.2-d fixes that for `.wua` files and needs a run on the Thor. The user's real game then built on the Thor with 0.0.2-e or later (2026-12-29), but cannot run: system functions are missing. 0.0.3-a is done on Linux. 0.0.3-b gave its report for Captain Toad on the Thor (2026-12-29). The user chose to go on (2026-12-29). 0.0.5 is done on Linux (2026-12-29). 0.0.4 is only partly shown: see below. Next: 0.0.6.** Steps without a mark are not started.
+into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). 0.0.2-a passed on a Thor Max (2026-12-28). So did 0.0.2-b. 0.0.2-c could not open the user's games on the Thor. 0.0.2-d fixes that for `.wua` files and needs a run on the Thor. The user's real game then built on the Thor with 0.0.2-e or later (2026-12-29), but cannot run: system functions are missing. 0.0.3-a is done on Linux. 0.0.3-b gave its report for Captain Toad on the Thor (2026-12-29). The user chose to go on (2026-12-29). 0.0.5 is done on Linux (2026-12-29), and its app passed all 13 tests on the Thor Max. 0.0.4 is only partly shown: see below. 0.0.6 is ready to try: it needs a run with the real game on the Thor.** Steps without a mark are not started.
 
 Rules: do one step at a time. **Pass** means every part of the test passes. If a step fails, fix it or change the plan
 together; do not skip it. 🐧 = tested on Linux. 📱 = you test it on the Thor.
@@ -95,6 +95,10 @@ in this run: the message for an encrypted dump.
 
 **0.0.4, what is shown so far:** on the user's Thor Max the whole of Captain Toad builds, and Check game lists no unknown instructions.
 Still open: two identical builds of the real game (shown only for our own programs), and time, size and memory written down.
+
+**0.0.6, how it is tested:** the app's "Try to start" starts the game 10 times and stops at `GX2Init`. On Linux, `tests/homebrew/boot.c` does the
+same with our own program (10 of 10), and three programs that never get there must be explained in the log. **Not tested:** the real game.
+Sound (`snd_core`, 61 functions) is left out on purpose: if the game starts sound before graphics, the log will name the function it needs.
 
 **Result of 0.0.5 (2026-12-29, Linux):** `tests/homebrew/system.c` tests memory, threads, locks, timers and files. 100 of 100 runs passed with
 the interpreter on a PC, and 100 of 100 translated under QEMU. Every run lets the threads take turns in another order. Of 12 bugs planted on

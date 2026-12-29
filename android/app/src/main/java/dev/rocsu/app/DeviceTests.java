@@ -57,6 +57,20 @@ class DeviceTests {
             return lastLine(out);
         });
         test("Memory, threads, locks, timers and files, 100 runs", () -> system(100));
+        test("Start like a game, 10 times", () -> {
+            String boot = new File(files, "boot.rpx").getPath();
+            File build = new File(work, "boot.rocsu"), game = new File(work, "boot");
+            new File(game, "content").mkdirs();
+            start("rocsu-cli", "build", boot, build.getPath());
+            for (int n = 1; n <= 10; n++) {
+                File save = new File(work, "bootsave" + n);  // the program expects that there are no saves yet
+                clear(save);
+                String out = start("rocsu-cli", "play", boot, build.getPath(), "files=" + game.getPath(), "save=" + save.getPath(), "messages", "until=gx2.GX2Init", "shuffle=" + n);
+                if (!out.equals("ready for graphics\n")) throw new Failed("start " + n + ": " + shorten(out));
+                clear(save);
+            }
+            return "10 starts reached the first graphics call";
+        });
         report.accept("\n" + (failed == 0 ? "ALL " + passed + " TESTS PASSED" : failed + " TESTS FAILED, " + passed + " passed"));
         return failed == 0;
     }
@@ -123,6 +137,11 @@ class DeviceTests {
         throw new Failed(s.toString());
     }
 
+    private static void clear(File f) {
+        File[] in = f.listFiles();
+        if (in != null) for (File x : in) clear(x);
+        f.delete();
+    }
     private static String read(File f) throws IOException { return new String(Files.readAllBytes(f.toPath()), "UTF-8"); }
     private static String shorten(String s) { return s.length() > 3000 ? s.substring(0, 3000) + "\n..." : s; }
     private static String lastLine(String s) { String t = s.trim(); return t.substring(t.lastIndexOf('\n') + 1); }

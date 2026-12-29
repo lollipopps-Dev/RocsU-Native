@@ -5,6 +5,23 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.6 (build 10)
+
+"Try to start": the first version that really starts your game.
+**Games cannot be played yet.** There is no picture, no sound and no buttons. This version finds out how far a game gets.
+
+- **New:** a "Try to start" button for a game that is built. It starts the game 10 times and stops at its first call for graphics. If the game stops earlier, the log says where and why
+- **New:** 44 more system functions: switching between apps, the user account, saves, the GamePad, Wii Remotes and the microphone. For now the game sees a GamePad that nobody touches, no Wii Remotes and no microphone
+- **New:** when a program stops with an error, the log shows its last calls to the system: only names, addresses and counts, no game data
+- **New:** "Test this device" has one more test. All 14 must pass
+
+**Tested:** the 0.0.5 version of this app passed all 13 tests on an AYN Thor. The new parts are tested on Linux, as PC and as ARM64 code
+(in the QEMU emulator): our own test program starts like a game and reached the graphics 10 times out of 10.
+**Not tested:** this version on a handheld, and whether a real game gets as far as the graphics. That is what the new button is for.
+Six of the new functions are only stand-ins that do less than on a console. The log names each one a program uses.
+
+What these functions must do was learned from Cemu and from the headers of wut. The code is our own.
+
 ## 0.0.5 (build 9)
 
 The basics of the Wii U's system: memory, threads, locks, timers and files.

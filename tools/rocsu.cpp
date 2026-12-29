@@ -9,6 +9,7 @@
 //   rocsu-cli report game.rpx            "Check game": what does it need that we do not have yet?
 //   rocsu-cli slow  game.rpx              run with the interpreter only
 // play and slow take: files=<game folder or .wua>  save=<folder>  messages (show the program's own messages; not for logs)
+//                      until=<library.function> (success is reaching that call)  limit=<seconds> (for until)  list (say which functions were called)
 //                      shuffle=<number> (for tests: threads take turns in another order)
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -135,14 +136,18 @@ int main(int argc, char** argv) {
 
   Program program;
   const bool fast = what == "play";
-  std::string game, saves;
-  bool messages = false;
+  std::string game, saves, until;
+  bool messages = false, list = false;
+  uint32_t limit = 60;
   uint32_t shuffle = 0;
   for (int k = fast ? 4 : 3; k < argc; k++) {
     const std::string a = argv[k];
     if (a.rfind("files=", 0) == 0) game = a.substr(6);
     else if (a.rfind("save=", 0) == 0) saves = a.substr(5);
     else if (a == "messages") messages = true;
+    else if (a == "list") list = true;
+    else if (a.rfind("until=", 0) == 0) until = a.substr(6);
+    else if (a.rfind("limit=", 0) == 0) limit = uint32_t(strtoul(a.c_str() + 6, nullptr, 10));
     else if (a.rfind("shuffle=", 0) == 0) shuffle = uint32_t(strtoul(a.c_str() + 8, nullptr, 10));
     else return fail("unknown option");
   }
@@ -181,7 +186,14 @@ int main(int argc, char** argv) {
   console.files = &files;
   console.shuffle(shuffle);
   console.showMessages(messages);
-  std::thread([&console] {  // a freeze must say something
+  if (!until.empty()) console.until(until, limit);
+  std::thread([&console, &until, limit] {  // a freeze must say something
+    if (!until.empty()) {  // the console itself stops when the time is up, but not while the program never calls it
+      std::this_thread::sleep_for(std::chrono::seconds(limit + 3));
+      fflush(stdout);
+      fprintf(stderr, "ERROR: %s was not reached in %u seconds. The program works, or waits, without calling the system.\n%s\n", until.c_str(), limit, console.trail().c_str());
+      _exit(1);
+    }
     for (uint64_t last = 0, quiet = 0; quiet < 10; last = console.turns()) {
       std::this_thread::sleep_for(std::chrono::seconds(1));
       quiet = console.turns() == last ? quiet + 1 : 0;
@@ -196,7 +208,13 @@ int main(int argc, char** argv) {
     for (const std::string& n : console.stubs()) fprintf(stderr, " %s", n.c_str());
     fprintf(stderr, "\n");
   }
-  if (!error.empty()) _exit(fail(error));
+  if (list) fprintf(stderr, "%s\n", console.used().c_str());
+  if (!error.empty()) { fail(error); fprintf(stderr, "%s\n", console.trail().c_str()); _exit(1); }
+  if (console.reached()) {
+    fprintf(stderr, "REACHED %s after %.2f seconds and %llu calls to the system; rare cases sent to the interpreter: %llu; instructions outside the build: %llu\n", until.c_str(), console.seconds(),
+            (unsigned long long)console.calls(), (unsigned long long)slow, (unsigned long long)missed);
+    _exit(0);
+  }
   fprintf(stderr, "finished with %d; rare cases sent to the interpreter: %llu; instructions outside the build: %llu\n", console.exitCode(), (unsigned long long)slow, (unsigned long long)missed);
   _exit(missed ? 3 : 0);  // at once: the watching thread still looks at our variables
 }
