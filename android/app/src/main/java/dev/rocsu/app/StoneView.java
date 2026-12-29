@@ -11,13 +11,11 @@ import android.view.View;
 import java.util.Random;
 
 /**
- * A game's stone. Shape and colour come from the program's fingerprint, so every game has its own, without using any of its art.
+ * A game's stone. The shape comes from the program's fingerprint, the colour from the game's Gem, so every game has its own, without using any of its art.
  * Rough rock: not built. Being cut: building, and the cut part is the real progress. Finished gem: ready to run.
  * It is a real 3D shape. It sways by itself, and every button pushes it; springs bring it back.
  */
 class StoneView extends View {
-    // Hue and saturation of ruby, garnet, topaz, peridot, emerald, aquamarine, amethyst, tourmaline
-    private static final float[][] GEMS = {{352, .78f}, {14, .80f}, {40, .82f}, {82, .66f}, {156, .74f}, {186, .62f}, {276, .60f}, {322, .68f}};
     // Rings of corners from front to back: flat top, middle, widest part, and the point behind
     private static final float[] RADIUS = {1, 0.76f, 0.47f, 0}, DEPTH = {0, 0.27f, 0.42f, -0.80f};
     private static final float LX = -0.54f, LY = -0.76f, LZ = 0.36f, HX = -0.33f, HY = -0.46f, HZ = 0.82f;  // the light, and where it glints
@@ -26,7 +24,8 @@ class StoneView extends View {
     private final Path path = new Path();
     private final float[] hsv = new float[3];
     private String now = "";
-    private float hue, saturation, shown, target;
+    private Gem gem = Gem.AMBER;
+    private float hue = Gem.AMBER.hue, saturation = Gem.AMBER.saturation, light = Gem.AMBER.light, shown, target;
     private int sides;
     private float narrow;
     private float[] rough;    // how far each corner is from its place
@@ -51,14 +50,9 @@ class StoneView extends View {
     private void shape(String fingerprint) {
         now = fingerprint;
         Random r = new Random(fingerprint.hashCode() * 31L + 5);
-        hue = 226;
-        saturation = .22f;
         sides = 8;
         narrow = 1;
         if (!fingerprint.isEmpty()) {
-            float[] gem = GEMS[r.nextInt(GEMS.length)];
-            hue = gem[0];
-            saturation = gem[1];
             sides = new int[] {6, 8, 8, 10}[r.nextInt(4)];
             narrow = 0.80f + r.nextFloat() * 0.20f;
         }
@@ -87,8 +81,17 @@ class StoneView extends View {
     }
     private int at(int ring, int k) { return ring * sides + Math.floorMod(k, sides); }
 
-    /** An empty fingerprint is the plain rock for "no game". */
-    void set(String fingerprint, float cut) {
+    /** An empty fingerprint is the plain rock for "no game". No gem: gold, the app's own color. */
+    void set(String fingerprint, float cut, Gem gem) {
+        if (gem == null) gem = Gem.AMBER;
+        if (gem != this.gem) {
+            this.gem = gem;
+            hue = gem.hue;
+            saturation = gem.saturation;
+            light = gem.light;
+            glow = null;
+            invalidate();
+        }
         if (!fingerprint.equals(now)) {
             shape(fingerprint);
             shown = cut;
@@ -164,7 +167,7 @@ class StoneView extends View {
         float full = Math.min(getWidth(), getHeight()) * 0.49f;
         if (shown > 0) {  // a cut stone throws some colour around it
             if (glow == null || glowSize != full) {
-                int strong = Color.HSVToColor(105, new float[] {hue, saturation, 1});
+                int strong = Color.HSVToColor(light < -.2f ? 60 : 105, new float[] {hue, saturation, 1});
                 glow = new RadialGradient(0, 0, full, new int[] {strong, strong, strong & 0xFFFFFF}, new float[] {0, .5f, 1}, Shader.TileMode.CLAMP);
                 glowSize = full;
             }
@@ -210,8 +213,8 @@ class StoneView extends View {
         else if (flash[n] < 0) flash[n] = Motion.allowed() && target > shown ? 1 : 0;  // it was cut just now
         float lit = nx * LX + ny * LY + nz * LZ, value, sat, h = hue;
         if (isCut) {
-            value = 0.70f + 0.36f * lit + (grain[n] - 0.5f) * 0.20f;
-            sat = saturation * (1 - 0.55f * Math.max(0, lit)) + (value < 0.6f ? 0.10f : 0);
+            value = 0.70f + 0.36f * lit + (grain[n] - 0.5f) * 0.20f + light;
+            sat = saturation * (1 - 0.55f * Math.max(0, lit)) + (value < 0.6f && saturation > 0.2f ? 0.10f : 0);
             float glint = Math.max(0, nx * HX + ny * HY + nz * HZ);
             glint *= glint; glint *= glint; glint *= glint; glint *= glint;  // only a small angle shines
             float white = Math.min(1, glint * 0.75f + Math.max(0, flash[n]) * 0.9f);

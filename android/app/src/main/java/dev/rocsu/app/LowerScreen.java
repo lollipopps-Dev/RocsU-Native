@@ -26,7 +26,7 @@ class LowerScreen extends Presentation {
     BackdropView backdrop;
     private ImageView cover;
     private TextView title, state, hint;
-    private LinearLayout numbers, row;
+    private LinearLayout game, about, numbers, row;  // two cards: about the chosen game, or about what is selected on the main screen
     private final TextView[] number = new TextView[3], label = new TextView[3];
     private Button gold;
     private boolean busy;
@@ -41,7 +41,7 @@ class LowerScreen extends Presentation {
         Context c = getContext();
         FrameLayout root = new FrameLayout(c);
         root.addView(backdrop = new BackdropView(c, 8));
-        LinearLayout card = new LinearLayout(c);
+        LinearLayout card = game = new LinearLayout(c);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(dp(24), dp(24), dp(24), dp(24));
@@ -96,6 +96,14 @@ class LowerScreen extends Presentation {
         FrameLayout.LayoutParams middle = new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         middle.setMargins(dp(18), dp(14), dp(18), dp(14));
         root.addView(card, middle);
+        about = new LinearLayout(c);
+        about.setOrientation(LinearLayout.VERTICAL);
+        about.setPadding(dp(24), dp(22), dp(24), dp(22));
+        about.setBackground(new Look.Cut(dp(20), 0, 0xA60D1440, 0xA60D1440, 0));
+        about.setVisibility(View.GONE);
+        FrameLayout.LayoutParams all = new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
+        all.setMargins(dp(18), dp(14), dp(18), dp(14));
+        root.addView(about, all);
         setContentView(root);
     }
     private LinearLayout.LayoutParams below(int space) {
@@ -104,9 +112,40 @@ class LowerScreen extends Presentation {
         return at;
     }
 
+    /** Explains a card of the main screen. `of`: the game it belongs to, or the app. */
+    void explain(Card what, String of) {
+        Context c = getContext();
+        game.setVisibility(View.GONE);
+        about.setVisibility(View.VISIBLE);
+        about.removeAllViews();
+        LinearLayout top = new LinearLayout(c);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(Card.picture(c, what.kind, 52));
+        LinearLayout words = new LinearLayout(c);
+        words.setOrientation(LinearLayout.VERTICAL);
+        words.setPadding(dp(14), 0, 0, 0);
+        words.addView(Look.text(c, what.title, 24, 700, Look.QUARTZ));
+        TextView whose = Look.text(c, of, 14, 500, Look.HAZE);
+        whose.setSingleLine(true);
+        whose.setEllipsize(TextUtils.TruncateAt.END);
+        words.addView(whose);
+        top.addView(words, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        about.addView(top);
+        about.addView(Look.text(c, what.about, 16, 400, Look.HAZE), below(16));
+        for (int k = 0; k + 1 < what.facts.length; k += 2) {
+            about.addView(Look.text(c, what.facts[k], 14, 700, Look.QUARTZ), below(k == 0 ? 18 : 12));
+            TextView value = Look.text(c, what.facts[k + 1], 15, 400, Look.HAZE);
+            value.setMaxLines(3);
+            value.setEllipsize(TextUtils.TruncateAt.END);
+            about.addView(value, below(1));
+        }
+    }
+
     /** `doing`: what runs right now, or "". */
     void show(Library.Entry e, String doing) {
         busy = !doing.isEmpty();
+        about.setVisibility(View.GONE);
+        game.setVisibility(View.VISIBLE);
         boolean usable = e != null && e.loaded && e.problem.isEmpty();
         hint.setVisibility(e == null && !busy ? View.VISIBLE : View.GONE);
         cover.setVisibility(e != null && e.cover != null ? View.VISIBLE : View.GONE);

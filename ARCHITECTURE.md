@@ -68,8 +68,10 @@ The app (`android/`) is plain Java with no extra libraries. It starts `rocsu-cli
 so a crash or a cancel never takes the app down. It asks for access to all files, for two reasons: Android's folder picker
 cannot be finished with a gamepad, and the process that runs the game needs normal file paths.
 
-**Look:** lapis lazuli, a deep blue stone with flecks of gold. A game is a stone. Its shape and colour come from the hash of
-its program, so no game art is needed. Gold marks the likely next step. Peanuts Native inspired the idea of one strong theme;
+**Look:** lapis lazuli, a deep blue stone with flecks of gold. A game is a stone. Its shape comes from the hash of
+its program, so no game art is needed. Its colour is one of 16 gems (`Gem.java`), given when its build starts: one that no other
+built game has, as long as there are any left. Settings are cards (`Card.java`): a sign, a name and how it is now. A card is only
+there if it does something. The second screen explains the selected card. Gold marks the likely next step. Peanuts Native inspired the idea of one strong theme;
 no code or art was taken from it.
 
 **Movement:** one clock (`Motion.java`) moves everything, once per screen refresh. It stops when nobody presses anything for a
