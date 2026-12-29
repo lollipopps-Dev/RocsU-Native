@@ -77,6 +77,7 @@ std::string Report::text() const {
     say("  kind %u/%u x%u, first at %08X\n", k.first, k.second, v.first, v.second);
   }
   say("System functions used: %zu, ready: %zu, missing: %u\n", needs.size(), needs.size() - missing, missing);
+  if (std::any_of(needs.begin(), needs.end(), [](const Need& n) { return n.import->module.starts_with("gx2"); })) out += "It draws, with the Wii U's graphics library (gx2)\n";  // the app looks for this
   std::map<std::string, std::vector<const Need*>> libraries;
   for (const Need& n : needs) if (!n.ready) libraries[n.import->module].push_back(&n);
   std::vector<std::pair<std::string, std::vector<const Need*>>> order(libraries.begin(), libraries.end());

@@ -98,7 +98,13 @@ repeated exactly. Tests pass `shuffle=<number>` to get another order. The progra
 `/vol/save`; paths cannot leave them. Timer functions of the program run on a thread of their own.
 
 ### 7. Graphics
-- GX2 calls are recorded into a command list, then a separate thread replays it on Vulkan.
+- `core/os/gx2.cpp`: GX2 functions write the same kind of command packets as the console into a list. `runtime/gfx/gpu.cpp` reads that
+  list, keeps the chip's registers and describes each draw; `runtime/gfx/vulkan.cpp` draws it. So display lists work by themselves, and a
+  second "renderer" that only writes down the draws lets ARM64 and PC be compared without a graphics chip.
+- Everything runs on one thread for now, and every step waits for the one before it. A separate thread and finer waiting are for speed, later.
+- Anything the renderer does not know stops the program with its name. It never draws something else instead.
+- Vulkan 1.3 is needed. A program that draws runs on its own screen (`GameActivity`), in its own Android process, so a crash cannot close the app.
+- **Until 0.0.8** the only shaders are the two of our own test program, translated by hand (`runtime/gfx/shaders`) and found by fingerprint.
 - **Shaders:** adapt Cemu's Latte decompiler (MPL-2.0). It writes GLSL, which glslang turns into SPIR-V. decaf-emu
   has a direct Latte → SPIR-V translator (GPL-3.0-or-later); it is our second choice and a useful cross-check.
 - The final form of a shader depends on settings seen only during play. Shaders are therefore translated on

@@ -1,7 +1,7 @@
 # Roadmap
 
 Same goals and order as the [README](README.md#roadmap). README's 0.0.1 to 0.0.3 keep their meaning but are split
-into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). 0.0.2-a passed on a Thor Max (2026-12-28). So did 0.0.2-b. 0.0.2-c could not open the user's games on the Thor. 0.0.2-d fixes that for `.wua` files and needs a run on the Thor. The user's real game then built on the Thor with 0.0.2-e or later (2026-12-29), but cannot run: system functions are missing. 0.0.3-a is done on Linux. 0.0.3-b gave its report for Captain Toad on the Thor (2026-12-29). The user chose to go on (2026-12-29). 0.0.5 is done on Linux (2026-12-29), and its app passed all 13 tests on the Thor Max. 0.0.4 is only partly shown: see below. 0.0.6 passed on the Thor Max (2026-12-29). The user asked for updates from inside the app: 0.0.7-a. Next: 0.0.7, the graphics.** Steps without a mark are not started.
+into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). 0.0.2-a passed on a Thor Max (2026-12-28). So did 0.0.2-b. 0.0.2-c could not open the user's games on the Thor. 0.0.2-d fixes that for `.wua` files and needs a run on the Thor. The user's real game then built on the Thor with 0.0.2-e or later (2026-12-29), but cannot run: system functions are missing. 0.0.3-a is done on Linux. 0.0.3-b gave its report for Captain Toad on the Thor (2026-12-29). The user chose to go on (2026-12-29). 0.0.5 is done on Linux (2026-12-29), and its app passed all 13 tests on the Thor Max. 0.0.4 is only partly shown: see below. 0.0.6 passed on the Thor Max (2026-12-29). The user asked for updates from inside the app: 0.0.7-a. 0.0.7-b, the first graphics, is done on Linux (2026-12-29) and needs a run on the Thor.** Steps without a mark are not started.
 
 Rules: do one step at a time. **Pass** means every part of the test passes. If a step fails, fix it or change the plan
 together; do not skip it. 🐧 = tested on Linux. 📱 = you test it on the Thor.
@@ -90,7 +90,7 @@ in this run: the message for an encrypted dump.
 | **0.0.5** 🐧 | Cafe OS basics: memory, threads, locks, timers, files | Homebrew tests for each pass 100 times in a row | One failure or freeze |
 | ✅ **0.0.6** 📱 | Start the game without graphics | The log shows the game reaching its first graphics setup call (`GX2Init`), 10 starts out of 10 | Crash or freeze before that |
 | **0.0.7-a** 📱 | Updates from inside the app; the rock moves with the D-pad (asked for by the user) | On the Thor, the app finds the next release and installs it over itself; games and builds stay | It finds nothing, or the update fails |
-| **0.0.7** 🐧📱 | GX2 on Vulkan: clear the screen, draw a triangle | Homebrew image matches the reference on Linux and Thor; no Vulkan validation errors | Wrong image or any error |
+| **0.0.7** 🐧📱 | GX2 on Vulkan: clear the screen, draw a triangle (released as 0.0.7-b) | Homebrew image matches the reference on Linux and Thor; no Vulkan validation errors | Wrong image or any error |
 | **0.0.8** 🐧📱 | Textures and shader translation | Test textures match exactly; each homebrew shader gives valid SPIR-V and the expected image | Any mismatch or invalid shader |
 | **0.0.9** 📱 | **Captain Toad's first frame** | A recognizable picture that matches your console, 5 starts out of 5 | Black or garbage screen |
 
@@ -102,6 +102,13 @@ same with our own program (10 of 10), and three programs that never get there mu
 **Result on the Thor Max (2026-12-29):** Captain Toad reached `GX2Init` 10 times out of 10, each time after 293 calls to 34 system functions in 0.03 seconds.
 No instruction was outside the build; 103 rare cases went to the interpreter. That covers only the first moments of the game.
 Sound (`snd_core`, 61 functions) is still missing. The game does not need it before the graphics.
+
+**Result of 0.0.7 on Linux (2026-12-29):** `tests/homebrew/triangle.c` draws 240 pictures: a cleared screen, a turning triangle, and a still picture with depth,
+a hidden back side, cut-off and mixed colors. The still picture matches `tests/make_triangle.py`, which calculates it without any of our C++ code, on two
+software Vulkan drivers (Mesa's lavapipe and SwiftShader): the largest difference is 1 of 255. Khronos' checker, with its test for missing waits switched on, had no complaint.
+A triangle that is one point too narrow and an unknown shader were both refused. Translated ARM64 code under QEMU gives exactly the same drawing commands as the interpreter.
+**On the Thor** it passes if "Test the graphics" under More says PASSED. The checker runs only on Linux.
+Known limits: only pictures laid out line by line (real games use a shuffled layout), no textures, no stencil, lines or points; the GamePad's picture is made but not shown.
 
 **Result of 0.0.5 (2026-12-29, Linux):** `tests/homebrew/system.c` tests memory, threads, locks, timers and files. 100 of 100 runs passed with
 the interpreter on a PC, and 100 of 100 translated under QEMU. Every run lets the threads take turns in another order. Of 12 bugs planted on

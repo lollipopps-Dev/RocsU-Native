@@ -21,7 +21,8 @@ Downloaded or installed when the tests run. Not stored here and not part of the 
 | [ZArchive](https://github.com/Exzap/ZArchive) by Exzap (with [zstd](https://github.com/facebook/zstd)) | Makes `.wua` files to check our own reader | MIT-0 (zstd: BSD-3-Clause) |
 | [QEMU](https://www.qemu.org) | Checks our interpreter; runs ARM64 code on a PC | GPL-2.0 |
 
-The system functions in `core/os/` are our own code. How they behave was learned from Cemu's `src/Cafe/OS/libs` (coreinit, proc_ui, nn_act, nn_save, vpad, padscore, mic; commit f1e764e, MPL-2.0),
+The system functions in `core/os/` are our own code. How they behave was learned from Cemu's `src/Cafe/OS/libs` (coreinit, proc_ui, nn_act, nn_save, vpad, padscore, mic, gx2; commit f1e764e, MPL-2.0),
 and the layout of their data from the headers of [wut](https://github.com/devkitPro/wut) (zlib license).
+`runtime/gfx/` is our own code too. The registers and commands of the graphics chip were learned from Cemu's `src/Cafe/HW/Latte` and AMD's public R600/R700 guides.
 The `.wua` layout in `core/loader/wua.cpp` was learned from ZArchive's headers; `core/loader/zstd.cpp` was written from RFC 8878.
 The import section layout in `tests/homebrew/` follows the format wut-tools uses.

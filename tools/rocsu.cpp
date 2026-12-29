@@ -1,220 +1,26 @@
 // The command line. The Android app starts it too, in its own process, so a crash cannot close the app.
-// Its output goes into logs that people share: no game code or data here, only counts, names and addresses.
-//   rocsu-cli info  game.rpx              what is inside
-//   rocsu-cli build game.rpx out.rocsu    translate and save. With "progress" at the end: also says how far it is
-//   rocsu-cli check game.rpx in.rocsu     does this saved build fit? (says nothing if so)
-//   rocsu-cli play  game.rpx in.rocsu     run a saved build (ARM64 only)
-//   rocsu-cli open  game.wua folder        take the program, its name and its pictures out of an archive
-//   rocsu-cli ready in.rocsu              a quick look: is this build whole, and from this version?
-//   rocsu-cli report game.rpx            "Check game": what does it need that we do not have yet?
-//   rocsu-cli slow  game.rpx              run with the interpreter only
-// play and slow take: files=<game folder or .wua>  save=<folder>  messages (show the program's own messages; not for logs)
-//                      until=<library.function> (success is reaching that call)  limit=<seconds> (for until)  list (say which functions were called)
-//                      shuffle=<number> (for tests: threads take turns in another order)
-#include <sys/mman.h>
-#include <sys/stat.h>
+// What it can do is written at the top of runtime/commands.cpp. One more option, for tests: with "window" at the end, pictures also go
+// through a window that nobody can see (VK_EXT_headless_surface), the same way as to a screen.
 #include <unistd.h>
-#include <chrono>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <thread>
-#include "../core/loader/rpx.h"
-#include "../core/loader/report.h"
-#include "../core/loader/wua.h"
-#include "../core/os/system.h"
-#include "../core/ppc/interpreter.h"
-#include "../core/translator/run.h"
-#include "../core/translator/sha256.h"
-using namespace rocsu;
-
-static bool readFile(const char* path, std::vector<uint8_t>& out) {
-  FILE* f = fopen(path, "rb");
-  if (!f) return false;
-  uint8_t buf[65536];
-  size_t n;
-  while ((n = fread(buf, 1, sizeof buf, f))) out.insert(out.end(), buf, buf + n);
-  bool ok = !ferror(f);
-  fclose(f);
-  return ok;
-}
-static bool writeFile(const std::string& path, const std::vector<uint8_t>& in) {
-  FILE* f = fopen(path.c_str(), "wb");
-  if (!f) return false;
-  bool ok = fwrite(in.data(), 1, in.size(), f) == in.size();
-  return !fclose(f) && ok;
-}
-static int fail(const std::string& why) { fprintf(stderr, "ERROR: %s\n", why.c_str()); return 1; }
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
+#include "../runtime/commands.h"
 
 int main(int argc, char** argv) {
-  if (argc < 3) return fail("usage: rocsu-cli open|ready|report|info|build|check|play|slow game.rpx [file]");
-  const std::string what = argv[1];
-  if (what == "open") {
-    if (argc < 4) return fail("where should the program go?");
-    WuaGame g;
-    if (std::string e = readWuaGame(argv[2], g); !e.empty()) return fail(e);
-    const std::string to = argv[3];
-    mkdir(to.c_str(), 0700), mkdir((to + "/code").c_str(), 0700), mkdir((to + "/meta").c_str(), 0700);
-    if (!writeFile(to + "/code/program.rpx", g.program) || !writeFile(to + "/meta/meta.xml", g.meta) || !writeFile(to + "/meta/iconTex.tga", g.icon) || !writeFile(to + "/meta/bootTvTex.tga", g.banner)) return fail("cannot write the program. Is the storage full?");
-    printf("archive: %s, %s%s\n", g.folder.c_str(), g.programName.c_str(), g.isUpdate ? " (from the update)" : "");
-    return 0;
+  rocsu::Host host;
+  host.leave = [](int code) { _exit(code); };
+  if (argc > 1 && !strcmp(argv[argc - 1], "window")) {
+    argc--;
+    host.windowExtension = VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME;
+    host.makeWindow = [](void* instance, void* find) -> uint64_t {
+      VkInstance vk = static_cast<VkInstance>(instance);
+      auto make = reinterpret_cast<PFN_vkCreateHeadlessSurfaceEXT>(reinterpret_cast<PFN_vkGetInstanceProcAddr>(find)(vk, "vkCreateHeadlessSurfaceEXT"));
+      VkHeadlessSurfaceCreateInfoEXT info{};
+      info.sType = VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT;
+      VkSurfaceKHR made = VK_NULL_HANDLE;
+      return make && make(vk, &info, nullptr, &made) == VK_SUCCESS ? uint64_t(made) : 0;
+    };
   }
-  if (what == "ready") {
-    uint8_t head[SAVE_HEAD];
-    FILE* f = fopen(argv[2], "rb");
-    if (!f) return 1;
-    const bool ok = fread(head, 1, sizeof head, f) == sizeof head && !fseeko(f, 0, SEEK_END) && looksReady(head, uint64_t(ftello(f)));
-    fclose(f);
-    return ok ? 0 : 1;
-  }
-  std::vector<uint8_t> file;
-  if (!readFile(argv[2], file)) return fail("cannot read the program file");
-  Rpx rpx;
-  if (std::string e = readRpx(file, rpx); !e.empty()) return fail(e);
-
-  if (what == "info") {
-    printf("entry %08X\n", rpx.entry);
-    for (size_t i = 0; i < rpx.sections.size(); i++) {
-      const Section& s = rpx.sections[i];
-      uint8_t h[32]; char hex[65];
-      sha256(s.data.data(), s.data.size(), h);
-      for (int k = 0; k < 32; k++) snprintf(hex + 2 * k, 3, "%02x", h[k]);
-      printf("section %zu %s type %08X addr %08X size %X sha256 %s\n", i, s.name.empty() ? "-" : s.name.c_str(), s.type, s.addr, s.size, hex);
-    }
-    for (const Import& i : rpx.imports) printf("import %s %s %s\n", i.isData ? "data" : "function", i.module.c_str(), i.name.c_str());
-    for (const Export& x : rpx.exports) printf("export %s %08X\n", x.name.c_str(), x.addr);
-    for (const Reloc& r : rpx.relocs) printf("reloc %08X type %u\n", r.offset, r.type);
-    return 0;
-  }
-
-  uint8_t hash[32];
-  sha256(file.data(), file.size(), hash);
-  if (what == "check") {
-    std::vector<uint8_t> saved;
-    if (argc < 4 || !readFile(argv[3], saved)) return fail("no build yet");
-    Translation t;
-    if (std::string e = restore(saved, hash, t); !e.empty()) return fail(e);
-    return 0;
-  }
-
-  uint8_t* mem = static_cast<uint8_t*>(mmap(nullptr, (1ull << 32) + 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
-  if (mem == MAP_FAILED) return fail("cannot reserve 4 GB of addresses");
-  if (std::string e = rpx.load(mem); !e.empty()) return fail(e);
-  if (what == "report") {
-    char hex[65];
-    for (int k = 0; k < 32; k++) snprintf(hex + 2 * k, 3, "%02x", hash[k]);
-    printf("%sProgram SHA-256: %s\n", inspect(rpx, mem, systemHas).text().c_str(), hex);
-    return 0;
-  }
-  uint32_t lo = ~0u, hi = 0;
-  for (const Section& s : rpx.sections)
-    if (s.type == SHT_PROGBITS && (s.flags & SHF_EXEC) && s.size) lo = std::min(lo, s.addr & ~3u), hi = std::max(hi, s.addr + s.size);
-  if (lo >= hi) return fail("the program has no code");
-
-  if (what == "build") {
-    if (argc < 4) return fail("where should the build go?");
-    auto t0 = std::chrono::steady_clock::now();
-    Translation t = translate(mem, lo, hi - lo, argc > 4 && std::string(argv[4]) == "progress" ? [](int p) { printf("progress %d\n", p); fflush(stdout); } : std::function<void(int)>());
-    if (!t.error.empty()) return fail(t.error);
-    std::vector<uint8_t> out = save(t, hash);
-    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    // Under another name first, so a cancelled or failed build never looks finished.
-    const std::string part = std::string(argv[3]) + ".part";
-    FILE* f = fopen(part.c_str(), "wb");
-    if (!f) return fail("cannot write the build");
-    bool ok = fwrite(out.data(), 1, out.size(), f) == out.size();
-    ok = !fclose(f) && ok;
-    if (!ok || rename(part.c_str(), argv[3])) { remove(part.c_str()); return fail("cannot write the build. Is the storage full?"); }
-    printf("instructions: %u, translated: %u\n", t.textSize / 4, t.native);
-    for (auto& [n, c] : t.viaHelper) printf("  uses the interpreter: %s x%u\n", n.c_str(), c);
-    uint64_t unknown = 0;
-    for (auto& [w, c] : t.unknown) unknown += c;
-    if (unknown) printf("  not instructions we know: %llu (often data between functions)\n", (unsigned long long)unknown);
-    printf("PowerPC %u bytes -> ARM64 %zu bytes in %.1f ms\n", t.textSize, t.code.size(), ms);
-    return 0;
-  }
-
-  Program program;
-  const bool fast = what == "play";
-  std::string game, saves, until;
-  bool messages = false, list = false;
-  uint32_t limit = 60;
-  uint32_t shuffle = 0;
-  for (int k = fast ? 4 : 3; k < argc; k++) {
-    const std::string a = argv[k];
-    if (a.rfind("files=", 0) == 0) game = a.substr(6);
-    else if (a.rfind("save=", 0) == 0) saves = a.substr(5);
-    else if (a == "messages") messages = true;
-    else if (a == "list") list = true;
-    else if (a.rfind("until=", 0) == 0) until = a.substr(6);
-    else if (a.rfind("limit=", 0) == 0) limit = uint32_t(strtoul(a.c_str() + 6, nullptr, 10));
-    else if (a.rfind("shuffle=", 0) == 0) shuffle = uint32_t(strtoul(a.c_str() + 8, nullptr, 10));
-    else return fail("unknown option");
-  }
-  uint64_t missed = 0, slow = 0;
-  if (fast) {
-    std::vector<uint8_t> saved;
-    if (argc < 4 || !readFile(argv[3], saved)) return fail("cannot read the build");
-    Translation t;
-    if (std::string e = restore(saved, hash, t); !e.empty()) return fail(e);
-    if (std::string e = program.load(std::move(t)); !e.empty()) return fail(e);
-  } else if (what != "slow") return fail("unknown command");
-  Files files;
-  if (!game.empty()) if (std::string e = openGameFiles(game, saves, files); !e.empty()) return fail(e);
-
-  auto system = [](uint32_t pc) { return pc >= IMPORT_BASE && pc < IMPORT_END; };
-  System console(rpx, mem, {});
-  console.setRunner([&](State& s) {
-    if (!fast) {
-      HostRounding hr(s);
-      uint32_t left = shuffle ? 1 + console.chance(200) : 0;  // shuffled: the others may run after any instruction
-      while (!system(s.pc)) if (shuffle && !left--) return Stop::Limit; else if (Stop r = step(s, rd32(mem, s.pc)); r != Stop::None) return r;
-      return Stop::None;
-    }
-    program.attach(s);
-    const uint32_t before = s.pc;
-    const uint64_t count = s.slowCount;
-    Stop r = program.run(s);
-    slow += s.slowCount - count;
-    if (r == Stop::Jump && s.pc == before) {  // no translated code there: interpreter, and say so
-      missed++;
-      r = interpret(s, 0xFFFFFFF0, 1);
-      if (r == Stop::Limit) r = Stop::None;
-    }
-    return r;
-  });
-  console.files = &files;
-  console.shuffle(shuffle);
-  console.showMessages(messages);
-  if (!until.empty()) console.until(until, limit);
-  std::thread([&console, &until, limit] {  // a freeze must say something
-    if (!until.empty()) {  // the console itself stops when the time is up, but not while the program never calls it
-      std::this_thread::sleep_for(std::chrono::seconds(limit + 3));
-      fflush(stdout);
-      fprintf(stderr, "ERROR: %s was not reached in %u seconds. The program works, or waits, without calling the system.\n%s\n", until.c_str(), limit, console.trail().c_str());
-      _exit(1);
-    }
-    for (uint64_t last = 0, quiet = 0; quiet < 10; last = console.turns()) {
-      std::this_thread::sleep_for(std::chrono::seconds(1));
-      quiet = console.turns() == last ? quiet + 1 : 0;
-    }
-    fprintf(stderr, "NOTE: 10 seconds without a call to the system. It is busy, or it waits for another thread in a way we do not support yet.\n");
-  }).detach();
-  const std::string error = console.play();
-  fflush(stdout);
-  if (!messages && console.messageCount()) printf("messages from the program (hidden): %u\n", console.messageCount());
-  if (!console.stubs().empty()) {
-    fprintf(stderr, "stubs used, they do less than on a console:");
-    for (const std::string& n : console.stubs()) fprintf(stderr, " %s", n.c_str());
-    fprintf(stderr, "\n");
-  }
-  if (list) fprintf(stderr, "%s\n", console.used().c_str());
-  if (!error.empty()) { fail(error); fprintf(stderr, "%s\n", console.trail().c_str()); _exit(1); }
-  if (console.reached()) {
-    fprintf(stderr, "REACHED %s after %.2f seconds and %llu calls to the system; rare cases sent to the interpreter: %llu; instructions outside the build: %llu\n", until.c_str(), console.seconds(),
-            (unsigned long long)console.calls(), (unsigned long long)slow, (unsigned long long)missed);
-    _exit(0);
-  }
-  fprintf(stderr, "finished with %d; rare cases sent to the interpreter: %llu; instructions outside the build: %llu\n", console.exitCode(), (unsigned long long)slow, (unsigned long long)missed);
-  _exit(missed ? 3 : 0);  // at once: the watching thread still looks at our variables
+  return rocsu::command(argc, argv, host);
 }

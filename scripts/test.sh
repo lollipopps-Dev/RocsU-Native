@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds everything for this PC and for ARM64, then runs every test on both.
 # Needs: g++ cmake ninja-build zlib1g-dev libzstd-dev g++-aarch64-linux-gnu gcc-powerpc-linux-gnu qemu-user python3
+#        libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers glslang-tools
 set -e
 cd "$(dirname "$0")/.."
 scripts/get_wut_tools.sh

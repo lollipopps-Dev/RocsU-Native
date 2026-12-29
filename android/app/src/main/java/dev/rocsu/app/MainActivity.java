@@ -622,7 +622,7 @@ public class MainActivity extends Activity {
         title("RocsU Native " + version());
         line("Made by Lollipopps-Dev. Free and open source.", Look.HAZE);
         row("Game folders", (Runnable) () -> show(Page.FOLDERS), "Get our test programs", (Runnable) this::copySamples);
-        row("Test this device", (Runnable) this::testDevice, "Log", (Runnable) () -> { game = null; show(Page.LOG); });
+        row("Test this device", (Runnable) this::testDevice, "Test the graphics", (Runnable) this::testGraphics, "Log", (Runnable) () -> { game = null; show(Page.LOG); });
         if (!notice.isEmpty()) line(notice, noticeIsBad ? Look.GARNET : Look.HAZE);
         row(asking ? "Looking for an update" : newer != null ? "Update to " + newer.version : "Look for an update", (Runnable) this::updatePageOrAsk,
                 looksForUpdates() ? "Turn off automatic checks" : "Turn on automatic checks", (Runnable) () -> {
@@ -973,6 +973,13 @@ public class MainActivity extends Activity {
     }
 
     private void play() {
+        if (entry.report.contains("It draws")) {  // it draws
+            File saves = new File(getFilesDir(), "saves/" + game.id(entry.hash));
+            saves.mkdirs();
+            begin("Running " + game.title);
+            onScreen("play", game.program.getPath(), saved.getPath(), "files=" + entry.source.getPath(), "save=" + saves.getPath(), "graphics=vulkan");
+            return;
+        }
         begin("Running " + game.title);
         motion.calm(true);
         int[] code = {0};
@@ -1019,7 +1026,7 @@ public class MainActivity extends Activity {
 
     /** One of our own test programs? */
     private boolean isOurs(File program) throws IOException {
-        for (String f : new String[] {"hello.rpx", "cancel.rpx"})
+        for (String f : new String[] {"hello.rpx", "cancel.rpx", "triangle.rpx"})
             try (InputStream in = getAssets().open("tests/" + f)) { if (Arrays.equals(in.readAllBytes(), Files.readAllBytes(program.toPath()))) return true; }
         return false;
     }
@@ -1058,13 +1065,14 @@ public class MainActivity extends Activity {
 
     private void copySamples() {
         begin("Copying our test programs");
-        String[] made = {"", ""};
+        String[] made = {"", "", ""};
         work(false, Page.OUTPUT, () -> {
             made[0] = sample("RocsU Test Program", "hello.rpx");
             made[1] = sample("RocsU Cancel Test", "cancel.rpx");
+            made[2] = sample("RocsU Triangle", "triangle.rpx");
         }, () -> {
             if (!noticeIsBad) {
-                note("Saved in Documents: " + made[0] + ", " + made[1]);
+                note("Saved in Documents: " + made[0] + ", " + made[1] + ", " + made[2]);
                 File documents = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS);
                 addFolder(documents);
                 getPreferences(MODE_PRIVATE).edit().putString("path", new File(documents, made[0]).getPath()).apply();
@@ -1101,14 +1109,54 @@ public class MainActivity extends Activity {
         boolean[] ok = {false};
         work(false, Page.OUTPUT, () -> {
             File files = new File(getFilesDir(), "tests"), work = new File(getCacheDir(), "tests");
-            files.mkdirs();
             work.mkdirs();
-            for (String name : getAssets().list("tests"))
-                try (InputStream in = getAssets().open("tests/" + name)) {
-                    Files.copy(in, new File(files, name).toPath(), StandardCopyOption.REPLACE_EXISTING);
-                }
+            for (String name : getAssets().list("tests")) unpack(name, files);
             ok[0] = new DeviceTests(new File(getApplicationInfo().nativeLibraryDir), files, work, line -> addLater(line + "\n")).runAll();
         }, () -> { outputTitle = ok[0] ? "This device passed all tests" : "Some tests failed"; say("", false); show(Page.OUTPUT); });
+    }
+
+    private void unpack(String name, File to) throws IOException {
+        to.mkdirs();
+        try (InputStream in = getAssets().open("tests/" + name)) { Files.copy(in, new File(to, name).toPath(), StandardCopyOption.REPLACE_EXISTING); }
+    }
+
+    /** Our triangle program, on the screen. Its last picture must be exactly the one we calculated on Linux. */
+    private void testGraphics() {
+        begin("Testing the graphics");
+        game = null;
+        File files = new File(getFilesDir(), "tests"), program = new File(files, "triangle.rpx"), build = new File(files, "triangle.rocsu");
+        int[] code = {0};
+        work(false, Page.OUTPUT, () -> {
+            unpack("triangle.rpx", files);
+            unpack("triangle.ppm", files);
+            code[0] = newTool().run(this::addLater, "build", program.getPath(), build.getPath());
+        }, () -> {
+            if (noticeIsBad || code[0] != 0) { outputTitle = noticeIsBad ? notice : ended("Build", code[0]); show(Page.OUTPUT); return; }
+            onScreen("play", program.getPath(), build.getPath(), "messages", "graphics=vulkan", "compare=200:" + new File(files, "triangle.ppm").getPath());
+        });
+    }
+
+    private File screenText() { return new File(getCacheDir(), "screen.txt"); }
+    /** Opens the screen that programs draw on. Its result comes back in onActivityResult. */
+    private void onScreen(String... command) {
+        screenText().delete();
+        startActivityForResult(new Intent(this, GameActivity.class).putExtra(GameActivity.COMMAND, command).putExtra(GameActivity.TEXT, screenText().getPath()), SCREEN);
+    }
+    private static final int SCREEN = 7;
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != SCREEN) return;
+        String text = "";
+        try { if (screenText().exists()) text = new String(Files.readAllBytes(screenText().toPath()), "UTF-8"); } catch (IOException e) { note("Failed: " + e); }
+        add(text.length() > 100_000 ? text.substring(0, 100_000) + "\n(too much text: the rest is left out)\n" : text);
+        int code = result - GameActivity.ENDED;
+        boolean test = game == null;
+        outputTitle = result == GameActivity.LEFT ? "Stopped, because you left the screen" : result == RESULT_CANCELED ? (test ? "The graphics test crashed" : "The program crashed")
+                : code != 0 ? (test ? "The graphics test failed" : ended("Run", code)) : test ? "The graphics test passed" : "The program finished";
+        if (test && result != GameActivity.LEFT) add((result == GameActivity.ENDED ? "PASSED" : "FAILED") + ": the picture on this screen\n");
+        say("", false);
+        note(outputTitle);
+        show(Page.OUTPUT);
     }
 
     // If generated code crashes here, the whole app closes. A note written first tells us at the next start.
