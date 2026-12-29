@@ -37,6 +37,7 @@ int main(int argc, char** argv) {
   CHECK(readWuaGame(argv[1], g).empty());
   CHECK(g.isUpdate); CHECK(g.programName == "Game.RPX"); CHECK(g.program == bytes(fs::path(argv[2]) / g.folder / "code/Game.RPX"));
   CHECK(std::string(g.meta.begin(), g.meta.end()).find("Update") != std::string::npos);
+  CHECK_EQ(g.icon.size(), 5u); CHECK_EQ(g.banner.size(), 7u);
 
   const std::vector<uint8_t> good = bytes(argv[1]);
   std::mt19937 rng(3);

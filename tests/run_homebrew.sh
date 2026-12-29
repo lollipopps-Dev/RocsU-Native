@@ -16,6 +16,8 @@ case $what in
     done
     "$@" build "$rpx" "$t/c.rocsu"
     "$@" check "$rpx" "$t/c.rocsu"
+    "$@" ready "$t/c.rocsu"
+    head -c -1 "$t/c.rocsu" > "$t/short.rocsu"; ! "$@" ready "$t/short.rocsu"
     ! "$@" check "$hb/hello.rpx" "$t/c.rocsu" 2> /dev/null   # made for another program
     # It never ends by itself, but must say hello before it is stopped.
     code=0; timeout -s KILL 2 "$@" slow "$rpx" > "$t/out" 2> /dev/null || code=$?

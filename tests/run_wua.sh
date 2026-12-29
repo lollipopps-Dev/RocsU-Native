@@ -12,6 +12,7 @@ cp "$hb/hello.rpx" $update/code/Game.RPX
 echo '<menu><longname_en type="string">Base</longname_en></menu>' > $base/meta/meta.xml
 echo '<menu><longname_en type="string">Update</longname_en></menu>' > $update/meta/meta.xml
 echo x > $extra/content/x
+echo icon > $update/meta/iconTex.tga; echo banner > $update/meta/bootTvTex.tga
 python3 -I - $base/content "$root" <<'P'
 import sys, random, pathlib, struct
 out, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])

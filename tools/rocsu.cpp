@@ -4,7 +4,8 @@
 //   rocsu-cli build game.rpx out.rocsu    translate and save. With "progress" at the end: also says how far it is
 //   rocsu-cli check game.rpx in.rocsu     does this saved build fit? (says nothing if so)
 //   rocsu-cli play  game.rpx in.rocsu     run a saved build (ARM64 only)
-//   rocsu-cli open  game.wua folder        take the program and its name out of an archive
+//   rocsu-cli open  game.wua folder        take the program, its name and its pictures out of an archive
+//   rocsu-cli ready in.rocsu              a quick look: is this build whole, and from this version?
 //   rocsu-cli slow  game.rpx              run with the interpreter only
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -49,7 +50,7 @@ static std::string callSystem(const Import& im, State& s) {
 }
 
 int main(int argc, char** argv) {
-  if (argc < 3) return fail("usage: rocsu-cli open|info|build|check|play|slow game.rpx [file]");
+  if (argc < 3) return fail("usage: rocsu-cli open|ready|info|build|check|play|slow game.rpx [file]");
   const std::string what = argv[1];
   if (what == "open") {
     if (argc < 4) return fail("where should the program go?");
@@ -57,9 +58,17 @@ int main(int argc, char** argv) {
     if (std::string e = readWuaGame(argv[2], g); !e.empty()) return fail(e);
     const std::string to = argv[3];
     mkdir(to.c_str(), 0700), mkdir((to + "/code").c_str(), 0700), mkdir((to + "/meta").c_str(), 0700);
-    if (!writeFile(to + "/code/program.rpx", g.program) || !writeFile(to + "/meta/meta.xml", g.meta)) return fail("cannot write the program. Is the storage full?");
+    if (!writeFile(to + "/code/program.rpx", g.program) || !writeFile(to + "/meta/meta.xml", g.meta) || !writeFile(to + "/meta/iconTex.tga", g.icon) || !writeFile(to + "/meta/bootTvTex.tga", g.banner)) return fail("cannot write the program. Is the storage full?");
     printf("archive: %s, %s%s\n", g.folder.c_str(), g.programName.c_str(), g.isUpdate ? " (from the update)" : "");
     return 0;
+  }
+  if (what == "ready") {
+    uint8_t head[SAVE_HEAD];
+    FILE* f = fopen(argv[2], "rb");
+    if (!f) return 1;
+    const bool ok = fread(head, 1, sizeof head, f) == sizeof head && !fseeko(f, 0, SEEK_END) && looksReady(head, uint64_t(ftello(f)));
+    fclose(f);
+    return ok ? 0 : 1;
   }
   std::vector<uint8_t> file;
   if (!readFile(argv[2], file)) return fail("cannot read the program file");
