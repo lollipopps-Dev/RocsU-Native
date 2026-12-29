@@ -75,8 +75,10 @@ is missing or wrong. The version after 0.0.2-a must say: uninstall 0.0.2-a first
 - One test: `ctest --test-dir build/arm64 -R translator_fast_path --output-on-failure` (or `build/pc`)
 - Look inside a program: `build/pc/rocsu-cli info file.rpx`
 - Paired singles against Cemu: `scripts/compare_with_cemu.sh`
+- After changing `tests/shaders/*.h`: `scripts/make_test_shaders.py` (needs clang, opt and llc 18; the results are committed)
 - Before every commit: `scripts/check_forbidden.sh`
 
 Tests that must stay strict: a new instruction goes in `core/ppc/opcodes.def`, the interpreter and the translator;
 the random tests then pick it up by themselves. If the generated code changes, raise `TRANSLATOR_VERSION`.
 After changing the translator, plant a bug once and see a test fail.
+A new shader calculation goes in `runtime/gfx/shader_ops.def`, `shader.cpp` and the rules in `tests/test_shader.cpp`.

@@ -4,8 +4,8 @@ show 10A32B00 1280x720 rgba8 on the GamePad 854x480
 swap
 clear 10A32B00 1280x720 rgba8 to 0.02 0.075 0.17 1
 clear 10DB6C00 1280x720 d32 depth 1 stencil 0
-draw color.frag primitive 4 count 3 x1 on 10A32B00 1280x720 rgba8 with 10DB6C00 1280x720 d32
-  vertices f4ee19bb8375f729 size 28: 0/0/2 1/12/3
+draw 3a30ffe3b7f0bef3 93c943c1dd19672c primitive 4 count 3 x1 on 10A32B00 1280x720 rgba8 with 10DB6C00 1280x720 d32
+  vertices f4ee19bb8375f729 size 28: 0/0/32x3f 1/12/32x4f
   viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
   channels 15, blend off, depth test 1 write, cull back
 show 10A32B00 1280x720 rgba8 on the TV 1280x720
@@ -14,23 +14,23 @@ swap
 ...
 clear 10A32B00 1280x720 rgba8 to 0.1 0.1 0.15 1
 clear 10DB6C00 1280x720 d32 depth 1 stencil 0
-draw color.frag primitive 4 count 3 x1 on 10A32B00 1280x720 rgba8 with 10DB6C00 1280x720 d32
-  vertices 05ea30fee82377dd size 28: 0/0/2 1/12/3
+draw 3a30ffe3b7f0bef3 93c943c1dd19672c primitive 4 count 3 x1 on 10A32B00 1280x720 rgba8 with 10DB6C00 1280x720 d32
+  vertices 05ea30fee82377dd size 28: 0/0/32x3f 1/12/32x4f
   viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
   channels 15, blend off, depth test 1 write, cull back
-draw color.frag primitive 4 count 6 x1 on 10A32B00 1280x720 rgba8 with 10DB6C00 1280x720 d32
-  vertices da3f1435f4e7c269 size 28: 0/0/2 1/12/3, indices 0 1 2 0 2 3
+draw 3a30ffe3b7f0bef3 93c943c1dd19672c primitive 4 count 6 x1 on 10A32B00 1280x720 rgba8 with 10DB6C00 1280x720 d32
+  vertices da3f1435f4e7c269 size 28: 0/0/32x3f 1/12/32x4f, indices 0 1 2 0 2 3
   viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
   channels 15, blend off, depth test 1 write, cull back
-draw color.frag primitive 4 count 3 x1 on 10A32B00 1280x720 rgba8 with 10DB6C00 1280x720 d32
-  vertices d7f82facd4a50eeb size 28: 0/0/2 1/12/3
+draw 3a30ffe3b7f0bef3 93c943c1dd19672c primitive 4 count 3 x1 on 10A32B00 1280x720 rgba8 with 10DB6C00 1280x720 d32
+  vertices d7f82facd4a50eeb size 28: 0/0/32x3f 1/12/32x4f
   viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
   channels 15, blend off, depth test 1 write, cull back
-draw color.frag primitive 4 count 6 x1 on 10A32B00 1280x720 rgba8 with 10DB6C00 1280x720 d32
-  vertices 8403c401017afd79 size 28: 0/0/2 1/12/3, indices 0 1 2 0 2 3
+draw 3a30ffe3b7f0bef3 93c943c1dd19672c primitive 4 count 6 x1 on 10A32B00 1280x720 rgba8 with 10DB6C00 1280x720 d32
+  vertices 8403c401017afd79 size 28: 0/0/32x3f 1/12/32x4f, indices 0 1 2 0 2 3
   viewport 0 720 1280 -720 0 1, scissor 0 0 680 720
   channels 15, blend 504 0 0 0 0, depth off, cull back
 show 10A32B00 1280x720 rgba8 on the TV 1280x720
 show 10A32B00 1280x720 rgba8 on the GamePad 854x480
 swap
-e1e73145aafc28a1ce61773a26561c82bfa2b2f1ae8bd1c5ae4a401e5d8a4327  -
+9af54b19a4943b5f3443e66a02e32f003d0d1ec44a095e2254e48e4c3298f138  -

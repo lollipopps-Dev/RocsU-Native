@@ -128,7 +128,7 @@ constexpr uint32_t WIDTH = 4, HEIGHT = 8, DEPTH = 0xC, MIPS = 0x10, FORMAT = 0x1
 void surfaceSize(System& o, Thread& t) {
   const uint32_t s = arg(t, 0), bytes = bytesOf(o.r32(s + FORMAT));
   if (o.r32(s) != 1 || o.r32(s + DEPTH) > 1 || o.r32(s + MIPS) > 1 || o.r32(s + SAMPLES) || o.r32(s + TILES) != 1 || !bytes)
-    return o.fail("this program cannot draw yet: pictures with a shuffled layout come with the next step (0.0.8)");
+    return o.fail("this program cannot draw yet: pictures with a shuffled layout come with the next step (0.0.8-b)");
   const uint32_t unit = std::max(64u, 256 / bytes), pitch = (o.r32(s + WIDTH) + unit - 1) / unit * unit;
   o.w32(s + PITCH, pitch);
   o.w32(s + ALIGNMENT, 256);
@@ -349,6 +349,19 @@ void setPixel(System& o, Thread& t) {
   set(o, t, DB_SHADER_CONTROL, {o.r32(s + 0x9C)});
   set(o, t, SPI_INPUT_Z, {o.r32(s + 0xA0)});
 }
+// Uniform numbers: they stay the same for a whole draw, like the place of the camera. Two ways: 256 registers with 4 parts, or blocks in memory.
+template <uint32_t FIRST> void uniformRegisters(System& o, Thread& t) {
+  const uint32_t first = arg(t, 0), count = arg(t, 1), from = arg(t, 2);
+  if (first > 1024 || count > 1024 - first) return o.fail("uniform registers that do not exist: " + std::to_string(count) + " from " + std::to_string(first));
+  if (!count) return;
+  std::vector<uint32_t> w{header(SET_ALU_CONST, count + 1), FIRST - ALU_BASE + first};
+  for (uint32_t k = 0; k < count; k++) w.push_back(o.r32(from + 4 * k));
+  put(o, t, w.data(), w.size());
+}
+template <uint32_t FIRST> void uniformBlock(System& o, Thread& t) {
+  if (arg(t, 0) > 15 || !arg(t, 1)) return o.fail("a uniform block that does not exist");
+  put(o, t, {header(SET_RESOURCE, 8), FIRST - RESOURCE_BASE + 7 * arg(t, 0), arg(t, 2), arg(t, 1) - 1, 0, 1, 0, 0, 0xC0000000});
+}
 void vertexBuffer(System& o, Thread& t) {
   if (arg(t, 0) > 15) return o.fail("a vertex buffer number that does not exist");
   put(o, t, {header(SET_RESOURCE, 8), VERTEX_BUFFERS - RESOURCE_BASE + 7 * arg(t, 0), arg(t, 3), arg(t, 1) - 1, (arg(t, 2) & 0xFFFF) << 11, 0, 0, 0, 0xC0000000});
@@ -419,6 +432,8 @@ const System::Function GX2_FUNCTIONS[] = {
   {"GX2SetColorControlReg", fromStructure<CB_COLOR_CONTROL, 1>}, {"GX2SetPolygonControlReg", fromStructure<PA_SU_SC_MODE_CNTL, 1>}, {"GX2SetDepthStencilControlReg", fromStructure<DB_DEPTH_CONTROL, 1>},
   {"GX2SetBlendConstantColorReg", fromStructure<CB_BLEND_RED, 4>}, {"GX2SetBlendControlReg", [](System& o, Thread& t) { setFrom(o, t, CB_BLEND0_CONTROL + (o.r32(arg(t, 0)) & 7), arg(t, 0) + 4, 1); }},
   {"GX2CalcFetchShaderSizeEx", fetchSize}, {"GX2InitFetchShaderEx", makeFetch}, {"GX2SetFetchShader", setFetch}, {"GX2SetVertexShader", setVertex}, {"GX2SetPixelShader", setPixel},
+  {"GX2SetVertexUniformReg", uniformRegisters<VERTEX_CONSTANTS_START>}, {"GX2SetPixelUniformReg", uniformRegisters<PIXEL_CONSTANTS_START>},
+  {"GX2SetVertexUniformBlock", uniformBlock<VERTEX_BLOCKS>}, {"GX2SetPixelUniformBlock", uniformBlock<PIXEL_BLOCKS>},
   {"GX2SetAttribBuffer", vertexBuffer}, {"GX2DrawEx", drawPlain}, {"GX2DrawIndexedEx", drawIndexed},
   {"GX2BeginDisplayListEx", beginList}, {"GX2EndDisplayList", endList}, {"GX2CallDisplayList", callList}, {"GX2DirectCallDisplayList", directList}, {"GX2GetCurrentDisplayList", currentList},
   {"GX2GetDisplayListWriteStatus", [](System& o, Thread& t) { if (ready(o)) answer(t, o.gx2->display[t.core].at ? 1 : 0); }},

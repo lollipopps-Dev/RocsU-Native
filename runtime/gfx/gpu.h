@@ -4,9 +4,11 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
+#include "shader.h"
 
 namespace rocsu::gfx {
 
@@ -18,18 +20,23 @@ struct Target {  // a picture that can be drawn on. The address in the program's
   bool operator==(const Target&) const = default;
 };
 
-enum class VertexData : uint32_t { Float1, Float2, Float3, Float4, Half2, Half4, Unorm8x4, Snorm8x4 };
-struct Attribute { uint32_t slot, offset; VertexData data; };
+struct Attribute {
+  enum Kind : uint8_t { Unorm, Snorm, Uint, Sint, Float };
+  uint32_t slot, offset;
+  uint8_t bits, parts, kind, perInstance;
+};
+struct Uniform { uint32_t stage, binding; const uint8_t* data; uint32_t size; };  // stage: 0 vertex, 1 pixel. Only valid during the draw
 
 struct Draw {
-  const uint32_t* vertexShader; size_t vertexShaderWords;   // SPIR-V
-  const uint32_t* pixelShader; size_t pixelShaderWords;
-  const char* shaderName;
+  const Shader *vertexShader, *pixelShader;  // these live as long as the Gpu
+  std::vector<Uniform> uniforms;
   Target color, depth;                    // depth.pixels may be None
   uint32_t primitive = 4;                 // 4: triangles, 6: a strip of triangles
   std::vector<Attribute> attributes;
-  uint32_t stride = 0;
-  std::vector<uint8_t> vertices;          // already in this machine's byte order
+  uint32_t stride = 0, instanceStride = 0;
+  std::vector<uint8_t> vertices, perInstance;  // already in this machine's byte order
+  uint32_t firstVertex = 0;               // the number of the first of these vertices, as the program counts
+  float alphaReference = 0;
   std::vector<uint32_t> indices;          // empty: the vertices one after the other
   uint32_t count = 0, instances = 1;
   std::array<float, 6> viewport{};        // x, y, width, height (negative: up side down), nearest and farthest depth
@@ -65,12 +72,20 @@ class Gpu {
   std::string draw(uint32_t count, bool indexed, uint32_t indices);
   Target color(int n) const;
   Target depth() const;
-  std::string vertices(Draw& d, uint32_t lowest, uint32_t number);
+  struct Input { Attribute to; uint32_t buffer, offset, stride, size, bytes, swap, every; };
+  std::string readFetchShader(VertexState& state, std::vector<Input>& inputs);
+  void collect(Draw& d, const std::vector<Input>& inputs, uint32_t lowest, uint32_t number);
+  std::string shaders(Draw& d, const VertexState& state);
+  std::string shader(uint32_t start, const char* kind, const VertexState* vertex, const PixelState* pixel, const Shader*& out);
 
   const uint8_t* mem_;
   Renderer& renderer_;
   std::vector<uint32_t> regs_;
   uint32_t indexType_ = 0, instances_ = 1;
+  // Translated shaders. A program may put another shader in the same place, so the code itself is compared.
+  struct Program { std::vector<uint8_t> code; std::string name; std::map<std::string, std::unique_ptr<Shader>> forms; };
+  std::map<std::string, Program> programs_;  // by fingerprint
+  std::map<uint64_t, Program*> places_;      // by address and size
 };
 
 // The pixel formats of GX2 that we can draw on. None: not yet.
@@ -80,9 +95,5 @@ const char* name(Pixels p);
 
 // Writes down every command as a line of text. Runs anywhere, so ARM64 and PC can be compared without a graphics chip.
 std::unique_ptr<Renderer> makeRecorder(std::function<void(const std::string&)> line);
-
-// Shaders of our own test program, translated by hand. Real shader translation is the next step of the plan (0.0.8).
-struct KnownShader { const char* name; const char* sha256; const uint32_t* spirv; size_t words; };
-const KnownShader* findShader(const uint8_t* code, size_t size);
 
 }  // namespace rocsu::gfx
