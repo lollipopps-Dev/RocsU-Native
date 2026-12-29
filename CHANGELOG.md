@@ -5,6 +5,22 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.2-f (build 6)
+
+Your games on a shelf.
+**Games cannot run yet.** Our own small test programs can.
+
+- **New:** the start page shows all your games as large covers. Flick through them with the D-pad or a finger
+- **New:** covers and names come from your own game files. Nothing is downloaded. A game without a picture gets a cut stone as its cover
+- **New:** "Add games": pick one game, and all games in the same folder come along. "More", then "Game folders" takes a folder off the shelf
+- **New:** Build or Run right from the shelf. The stone waits next to the app's name, and grows into place when you open a game
+- **Changed:** the app remembers what it read from a `.wua` file, so the shelf opens faster next time
+
+**Tested:** all tests on Linux; the new pages in an Android emulator on a PC, with buttons, touch, and made-up games and pictures.
+**Not tested:** this version on a handheld, how smooth it feels there, and covers from a real game.
+
+The idea of a shelf of large covers comes from Peanuts Native. This one is written from scratch.
+
 ## 0.0.2-e (build 5)
 
 Fixes building large games.

@@ -25,6 +25,6 @@ class Wua {
 };
 
 // Finds the game's program in the archive. An update's program replaces the game's own.
-struct WuaGame { std::string folder, programName; bool isUpdate = false; std::vector<uint8_t> program, meta; };
+struct WuaGame { std::string folder, programName; bool isUpdate = false; std::vector<uint8_t> program, meta, icon, banner; };  // icon and banner: TGA pictures, or empty
 std::string readWuaGame(const char* path, WuaGame& out);
 }

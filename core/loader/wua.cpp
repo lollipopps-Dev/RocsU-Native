@@ -89,7 +89,7 @@ std::string readWuaGame(const char* path, WuaGame& out) {
   Wua w;
   if (std::string e = w.open(path); !e.empty()) return e;
   // Folders are called like 0005000012345678_v16. 0005000E is an update, 0005000C is extra content.
-  Wua::Entry program{}, meta{};
+  Wua::Entry program{}, meta{}, icon{}, banner{};
   std::string gameId;
   long best = -1;
   for (const Wua::Entry& title : w.list(w.root())) {
@@ -114,13 +114,20 @@ std::string readWuaGame(const char* path, WuaGame& out) {
     out.folder = title.name;
     out.programName = rpx->name;
     out.isUpdate = update;
-    meta = {};
-    if (const Wua::Entry* m = w.find(parts, "meta")) { std::vector<Wua::Entry> in = w.list(*m); if (const Wua::Entry* x = w.find(in, "meta.xml"); x && x->isFile) meta = *x; }
+    if (const Wua::Entry* m = w.find(parts, "meta")) {
+      std::vector<Wua::Entry> in = w.list(*m);
+      if (const Wua::Entry* x = w.find(in, "meta.xml")) meta = *x;
+      if (const Wua::Entry* x = w.find(in, "iconTex.tga")) icon = *x;
+      if (const Wua::Entry* x = w.find(in, "bootTvTex.tga")) banner = *x;
+    }
   }
   if (best < 0) return "there is no game program in this .wua file";
   if (std::string e = w.read(program, out.program); !e.empty()) return e;
-  out.meta.clear();
-  if (meta.isFile && meta.size < 1000000) return w.read(meta, out.meta);
+  // Only for show: a game without them, or with damaged ones, still opens.
+  auto extra = [&](const Wua::Entry& e, std::vector<uint8_t>& to, uint64_t most) { if (!e.isFile || e.size > most || !w.read(e, to).empty()) to.clear(); };
+  extra(meta, out.meta, 1000000);
+  extra(icon, out.icon, 8000000);
+  extra(banner, out.banner, 8000000);
   return "";
 }
 }  // namespace rocsu

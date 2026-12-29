@@ -35,4 +35,8 @@ std::vector<uint8_t> save(const Translation& t, const uint8_t gameHash[32]);
 // Returns an error text, or "" when the file is whole and fits this game and this translator.
 std::string restore(const std::vector<uint8_t>& file, const uint8_t gameHash[32], Translation& out);
 
+// A quick look at the start of a file, for lists: made by this translator, and not cut short? restore() checks everything.
+constexpr size_t SAVE_HEAD = 88;
+bool looksReady(const uint8_t head[SAVE_HEAD], uint64_t fileSize);
+
 }  // namespace rocsu

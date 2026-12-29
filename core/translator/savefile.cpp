@@ -10,7 +10,7 @@ struct Header {
   uint8_t gameHash[32];
   uint8_t bodyHash[32];  // of the header with this field zeroed, the table and the code
 };
-static_assert(sizeof(Header) == 88);
+static_assert(sizeof(Header) == SAVE_HEAD);
 
 std::vector<uint8_t> save(const Translation& t, const uint8_t gameHash[32]) {
   Header h{{'R', 'O', 'C', 'S', 'U', 'B', 'I', 'N'}, TRANSLATOR_VERSION, t.textBase, t.textSize, uint32_t(t.code.size()), {}, {}};
@@ -23,6 +23,12 @@ std::vector<uint8_t> save(const Translation& t, const uint8_t gameHash[32]) {
   sha256(f.data(), f.size(), hash);
   memcpy(f.data() + offsetof(Header, bodyHash), hash, 32);
   return f;
+}
+
+bool looksReady(const uint8_t head[SAVE_HEAD], uint64_t fileSize) {
+  Header h;
+  memcpy(&h, head, sizeof h);
+  return !memcmp(h.magic, "ROCSUBIN", 8) && h.version == TRANSLATOR_VERSION && fileSize == sizeof h + uint64_t(h.textSize) + h.codeSize;
 }
 
 std::string restore(const std::vector<uint8_t>& file, const uint8_t gameHash[32], Translation& out) {
