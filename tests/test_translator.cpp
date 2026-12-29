@@ -61,7 +61,7 @@ static void singles(uint8_t* mem, uint32_t per, size_t part, size_t parts) {
 }
 
 // Random short programs: mixed instructions, forward jumps, calls and a counted loop.
-static void programs(uint8_t* mem, uint32_t count) {
+static void programs(uint8_t* mem, uint32_t count, size_t reach) {
   std::vector<Op> plain;
   for (size_t i = 1; i < size_t(Op::Count); i++) {
     Kind k = info(Op(i)).kind;
@@ -103,7 +103,8 @@ static void programs(uint8_t* mem, uint32_t count) {
   }
   for (size_t k = 0; k < text.size(); k++) wr32(mem, TEXT + uint32_t(k) * 4, text[k]);
   Program p;
-  Translation t = translate(mem, TEXT, uint32_t(text.size()) * 4);
+  Translation t = translate(mem, TEXT, uint32_t(text.size()) * 4, {}, reach);
+  CHECK_EQ(t.relays > 100, reach != REACH);
   // Also prove that saving and loading changes nothing.
   uint8_t id[32] = {1, 2, 3};
   Translation back;
@@ -203,12 +204,13 @@ static void fastPath(uint8_t* mem) {
   printf("fast path: %d instructions\n", tested);
 }
 
-// Split in parts so they can run at the same time:  singles <part> <parts>  |  programs  |  fast
+// Split in parts so they can run at the same time:  singles <part> <parts>  |  programs  |  relays  |  fast
 int main(int argc, char** argv) {
   uint8_t* mem = guestMemory();
   if (argc == 4 && !strcmp(argv[1], "singles")) singles(mem, 1000, size_t(atoi(argv[2])), size_t(atoi(argv[3])));
+  else if (argc == 2 && !strcmp(argv[1], "programs")) programs(mem, 10000, REACH);
+  else if (argc == 2 && !strcmp(argv[1], "relays")) programs(mem, 3000, 256);  // as if jumps reached only 256 bytes
   else if (argc == 2 && !strcmp(argv[1], "fast")) fastPath(mem);
-  else if (argc == 2 && !strcmp(argv[1], "programs")) programs(mem, 10000);
   else return 2;
   return done("test_translator");
 }

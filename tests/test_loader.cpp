@@ -3,6 +3,7 @@
 #include <random>
 #include <vector>
 #include "../core/loader/rpx.h"
+#include "../core/ppc/interpreter.h"
 #include "check.h"
 using namespace rocsu;
 
@@ -30,6 +31,21 @@ int main(int argc, char** argv) {
     CHECK(!memcmp(want.data(), mem + s.addr, want.size()));
   }
   CHECK(compared > 50); CHECK(highPlusOne > 0);
+  // Calls to a system function from a very large program: near ones by distance, far ones absolute. Both must arrive.
+  for (uint32_t at : {0x02000000u, 0x02FFFFFCu, 0x03000010u, 0x03000014u, 0x03E00000u}) {
+    Rpx big;
+    Section code;
+    code.type = SHT_PROGBITS; code.flags = SHF_ALLOC | SHF_EXEC; code.addr = at; code.size = 4; code.data = {0x48, 0, 0, 1};  // bl
+    big.sections = {code};
+    big.relocs = {{10, at, IMPORT_BASE + 16}};
+    CHECK(big.load(mem).empty());
+    State s{};
+    s.mem = mem; s.pc = at;
+    step(s, rd32(mem, at));
+    CHECK_EQ(s.pc, IMPORT_BASE + 16); CHECK_EQ(s.lr, at + 4);
+    big.relocs = {{10, at, at + 0x04000000}};
+    CHECK(!big.load(mem).empty());  // out of reach for both kinds: refused, never wrong
+  }
   CHECK(!readRpx({}, r).empty());
   std::mt19937 rng(7);
   int refused = 0, accepted = 0;

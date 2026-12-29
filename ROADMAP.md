@@ -60,6 +60,9 @@ Known gaps, on purpose for now:
 **Results of 0.0.2-c.** Failed on a Thor: the folder with games was refused as "disc image or archive". 0.0.2-d must pass the
 same test, and open a `.wua` file. The user also asked for a moving, smooth design; how smooth it is must be judged on the Thor.
 
+**Results of 0.0.2-d.** On the user's Thor a real `.wua` file opened. Building it failed with "a call is too far away", because
+the game has more than 16 MB of code. 0.0.2-e fixes that.
+
 How 0.0.2-b tests: the app starts the same test programs as Linux, each in its own process. A handheld has no QEMU, so the
 interpreter is compared with fingerprints of QEMU's answers, made when the app is built. The comparison with readrpl and
 the forbidden-file test stay on Linux.
