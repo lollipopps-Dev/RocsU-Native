@@ -501,7 +501,7 @@ public class MainActivity extends Activity {
         early();
     }
     private void early() {
-        TextView early = line("Early test version: games cannot run yet, but our test programs can.", Look.HAZE);
+        TextView early = line("Early test version: games cannot be played yet. \"Try to start\" shows how far this one gets.", Look.HAZE);
         early.setTextSize(14);
         ((LinearLayout.LayoutParams) early.getLayoutParams()).topMargin = dp(16);
     }
@@ -512,14 +512,15 @@ public class MainActivity extends Activity {
         title(game.title);
         line(!notice.isEmpty() ? notice : ready && !built ? "Not built yet. You only need to build it once." : entry.state() + ".",
                 noticeIsBad ? Look.GARNET : built && ready ? Look.TURQUOISE : Look.HAZE);
-        gold(built ? ready ? "Run" : "Check game" : "Build", this::next);
-        if (built) row("Build again", (Runnable) this::build, "Log", (Runnable) () -> show(Page.LOG));
+        gold(entry.action(), this::next);
+        if (built && !ready) row("Check game", (Runnable) this::check, "Build again", (Runnable) this::build, "Log", (Runnable) () -> show(Page.LOG));
+        else if (built) row("Build again", (Runnable) this::build, "Log", (Runnable) () -> show(Page.LOG));
         else row("Check game", (Runnable) this::check, "Log", (Runnable) () -> show(Page.LOG));
         row("All games", (Runnable) () -> show(Page.HOME));
         if (!ready) early();
     }
     /** The gold button of a game. */
-    private void next() { if (!built) build(); else if (entry.supported()) play(); else check(); }
+    private void next() { if (!built) build(); else if (entry.supported()) play(); else tryStart(); }
 
     private void problemPage() {
         stone.set("", 0);
@@ -833,6 +834,32 @@ public class MainActivity extends Activity {
         }, () -> {
             motion.calm(false);
             outputTitle = noticeIsBad ? notice : code[0] == 0 ? "The program finished" : ended("Run", code[0]);
+            say("", false);
+            note(outputTitle);
+            show(Page.OUTPUT);
+        });
+    }
+
+    /** Starts a game that cannot be played yet, 10 times, until its first call for graphics. The log says how far it came. */
+    private void tryStart() {
+        final int starts = 10;
+        begin("Trying to start " + game.title);
+        motion.calm(true);
+        int[] reached = {0}, code = {0};
+        work(true, Page.OUTPUT, () -> {
+            File saves = new File(getFilesDir(), "saves/" + game.id(entry.hash));
+            saves.mkdirs();
+            for (int n = 1; n <= starts; n++) {
+                addLater("Start " + n + " of " + starts + "\n");
+                List<String> how = new ArrayList<>(List.of("play", game.program.getPath(), saved.getPath(), "files=" + entry.source.getPath(), "save=" + saves.getPath(), "until=gx2.GX2Init"));
+                if (n == 1) how.add("list");  // which system functions it called: once is enough
+                code[0] = tool.run(this::addLater, how.toArray(new String[0]));
+                if (code[0] != 0) return;  // the next one would most likely stop at the same place
+                reached[0]++;
+            }
+        }, () -> {
+            motion.calm(false);
+            outputTitle = noticeIsBad ? notice : code[0] == Tool.CANCELLED ? "Start cancelled" : reached[0] == starts ? "It reached the graphics, " + starts + " times out of " + starts : code[0] > 128 ? ended("Start " + (reached[0] + 1), code[0]) : "It stopped before the graphics";
             say("", false);
             note(outputTitle);
             show(Page.OUTPUT);

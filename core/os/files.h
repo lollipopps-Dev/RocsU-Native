@@ -29,6 +29,7 @@ class Place {
   virtual ~Place() = default;
   virtual FileError look(const std::vector<std::string>& path, FileInfo& out) = 0;
   virtual FileError list(const std::vector<std::string>& path, std::vector<FolderEntry>& out) = 0;
+  virtual FileError makeFolder(const std::string&) { return FileError::Permission; }  // one, at the top
   virtual FileError open(const std::vector<std::string>& path, bool write, bool create, bool empty, std::unique_ptr<OpenFile>& out) = 0;
 };
 

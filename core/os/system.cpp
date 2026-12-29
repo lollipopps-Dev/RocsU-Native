@@ -6,11 +6,10 @@
 
 namespace rocsu {
 
-static const System::Function* const LISTS[] = {THREAD_FUNCTIONS, LOCK_FUNCTIONS, MEMORY_FUNCTIONS, FILE_FUNCTIONS, RUNTIME_FUNCTIONS};
-
 static const System::Function* findFunction(const Import& i) {
-  if (i.isData || i.module != "coreinit") return nullptr;
-  for (const System::Function* l : LISTS) for (; l->name; l++) if (i.name == l->name) return l;
+  if (i.isData) return nullptr;
+  for (const System::Library* l = LIBRARIES; l->name; l++)
+    if (i.module == l->name) for (const System::Function* f = l->functions; f->name; f++) if (i.name == f->name) return f;
   return nullptr;
 }
 // Variables. All start as zero, except the ones that prepareMemory() fills in.
@@ -237,6 +236,19 @@ std::string System::turn(Thread& t) {
     }
     const size_t n = (t.s.pc - IMPORT_BASE) / IMPORT_STEP;
     if (n >= imports_.size() || (t.s.pc - IMPORT_BASE) % IMPORT_STEP) return "jump to a system function that is not there";
+    const uint32_t from = t.s.lr;
+    const uint64_t steps = steps_;
+    Step& last = trail_[(steps + TRAIL - 1) % TRAIL];
+    if (steps && last.function == n && last.from == from && last.thread == t.addr) last.times++;
+    else {
+      Step& step = trail_[steps % TRAIL];
+      step.function = uint32_t(n); step.from = from; step.thread = t.addr; step.times = 1;
+      steps_ = steps + 1;
+    }
+    calls_.fetch_add(1);
+    if (count_.size() <= n) count_.resize(imports_.size());
+    count_[n]++;
+    if (!until_.empty() && until_ == imports_[n].module + "." + imports_[n].name) { reached_ = exited_ = true; return ""; }
     const Function* f = functions_[n];
     if (!f) return "this game cannot run yet: the system function " + imports_[n].module + "." + imports_[n].name + " is missing";
     if (f->stub) {
@@ -250,13 +262,33 @@ std::string System::turn(Thread& t) {
   return error_;
 }
 
-std::string System::stuck() const {
-  std::string s = "all threads wait for each other:";
+std::string System::trail() const {
+  std::string s = "the last calls to the system, the newest at the end:";
+  const uint64_t end = steps_;
+  for (uint64_t k = end > TRAIL ? end - TRAIL : 0; k < end; k++) {
+    const Step& x = trail_[k % TRAIL];
+    char b[64];
+    snprintf(b, sizeof b, ", called from %08X, thread %08X", x.from.load(), x.thread.load());
+    s += "\n  " + imports_[x.function].name + b;
+    if (x.times > 1) s += ", " + std::to_string(x.times) + " times";
+  }
+  return s;
+}
+std::string System::used() const {
+  std::map<std::string, uint64_t> names;
+  for (size_t n = 0; n < count_.size(); n++) if (count_[n] && imports_[n].name.rfind("rocsu", 0) != 0) names[imports_[n].module + "." + imports_[n].name] += count_[n];
+  std::string s = "system functions called: " + std::to_string(names.size());
+  for (auto& [name, times] : names) s += "\n  " + name + " x" + std::to_string(times);
+  return s;
+}
+std::string System::threadList() const {
+  std::string s;
   for (auto& t : threads_) {
     if (t->done || t.get() == callbacks_) continue;
     char b[160];
-    snprintf(b, sizeof b, "\n  thread %08X, priority %d: %s %08X", t->addr, t->priority, t->waiting ? t->waitsFor : "suspended", t->waitsOn);
+    snprintf(b, sizeof b, "\n  thread %08X, priority %d: %s", t->addr, t->priority, t->waiting ? t->waitsFor : t->suspended ? "suspended" : "ready to run");
     s += b;
+    if (t->waitsOn) { snprintf(b, sizeof b, " %08X", t->waitsOn); s += b; }
   }
   return s;
 }
@@ -286,6 +318,7 @@ std::string System::play() {
   while (error_.empty() && !exited_) {
     timers();
     turns_++;
+    if (!until_.empty() && seconds() > mostSeconds_) return until_ + " was not reached in " + std::to_string(mostSeconds_) + " seconds. The threads:" + threadList();
     bool any = false;
     const int first = shuffle_ ? int(chance(3)) : 0;
     for (int n = 0; n < 3 && !exited_; n++) {
@@ -301,9 +334,11 @@ std::string System::play() {
     uint64_t next = 0;
     for (auto& t : threads_) if (t->waiting && t->wakeAt && (!next || t->wakeAt < next)) next = t->wakeAt;
     for (auto& [a, alarm] : alarms) if (!next || alarm.at < next) next = alarm.at;
-    if (!next) return stuck();
+    if (!next) return "all threads wait for each other:" + threadList();
+    if (!until_.empty()) next = std::min(next, now() + TICKS_PER_SECOND / 10);  // so that we notice when the time is up
     if (const uint64_t time = now(); next > time) std::this_thread::sleep_for(std::chrono::nanoseconds((next - time) * 1000000000 / TICKS_PER_SECOND + 1));
   }
+  if (error_.empty() && !until_.empty() && !reached_) return "the program ended with " + std::to_string(exitCode_) + " before it reached " + until_;
   return error_;
 }
 

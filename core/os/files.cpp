@@ -99,6 +99,10 @@ class DeviceFolder : public Place {
     out = std::make_unique<DeviceFile>(f);
     return FileError::None;
   }
+  FileError makeFolder(const std::string& name) override {
+    if (!writable_) return FileError::Permission;
+    return !mkdir((root_ + "/" + name).c_str(), 0700) || errno == EEXIST ? FileError::None : fromErrno();
+  }
 
  private:
   // The console does not care about capital letters, Android's folders may. Links are not followed: they could lead outside.

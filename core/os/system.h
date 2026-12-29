@@ -32,6 +32,8 @@ struct Thread {
   bool ready() const { return !waiting && !done && suspended == 0; }
 };
 
+constexpr uint64_t TICKS_PER_SECOND = 62156250;  // a quarter of the bus clock
+
 class System {
  public:
   struct Function {
@@ -39,6 +41,7 @@ class System {
     void (*run)(System&, Thread&);
     bool stub = false;          // does less than on a console, on purpose. The log says so
   };
+  struct Library { const char* name; const Function* functions; };
   // Runs a thread until it reaches a system function or stops.
   using Runner = std::function<Stop(State&)>;
 
@@ -49,6 +52,13 @@ class System {
   void showMessages(bool on) { messages_ = on; }  // the program's own messages can hold game text: not in a log by default
   void shuffle(uint32_t seed) { shuffle_ = seed; }  // for tests: another order of threads for every number. 0: always the same
   uint32_t chance(uint32_t n) { shuffle_ ^= shuffle_ << 13; shuffle_ ^= shuffle_ >> 17; shuffle_ ^= shuffle_ << 5; return shuffle_ % n; }
+  // Stops the run, with success, when the program calls this function, like "gx2.GX2Init". It is a mistake to end before that.
+  void until(const std::string& function, uint32_t mostSeconds) { until_ = function; mostSeconds_ = mostSeconds; }
+  bool reached() const { return reached_; }
+  uint64_t calls() const { return calls_; }
+  double seconds() const { return double(now() - TICKS_PER_SECOND) / double(TICKS_PER_SECOND); }
+  std::string trail() const;                   // the last calls to the system: names and addresses, for the log
+  std::string used() const;                    // every system function that was called, and how often
   uint64_t turns() const { return turns_; }  // stands still while the program works without calling the system
   int exitCode() const { return exitCode_; }
   unsigned messageCount() const { return messageCount_; }
@@ -102,6 +112,15 @@ class System {
   std::string folder = "/";                              // where paths without a first "/" start
   std::vector<std::string> libraries;                    // opened while running
 
+  // The smaller libraries (libraries.cpp)
+  struct ProcUiCall { uint32_t when, function, value; int32_t priority; };
+  std::vector<ProcUiCall> procUiCalls;
+  struct Chain { std::deque<std::pair<uint32_t, uint32_t>> left; uint32_t back = 0; };
+  std::map<uint32_t, Chain> chains;                      // for each thread: functions of the program that still have to run
+  bool procUi = false, saveReady = false, remotes = false;
+  uint32_t savePath = 0;
+  uint64_t nextPad = 0;
+
   uint32_t baseHeap[3] = {};                             // MEM1, MEM2, foreground
   uint32_t streamLocks = 0, streamMutexes = 0, systemInfo = 0;
   Thread& main() { return *threads_[0]; }
@@ -111,7 +130,7 @@ class System {
   void prepareMemory();
   Thread* pick(int core);
   void timers();
-  std::string stuck() const;
+  std::string threadList() const;
   std::string turn(Thread& t);
 
   const Rpx& program_;
@@ -129,7 +148,14 @@ class System {
   bool turnOver_ = false, exited_ = false, messages_ = false;
   int exitCode_ = 0;
   uint32_t shuffle_ = 0;
-  std::atomic<uint64_t> turns_{0};
+  std::atomic<uint64_t> turns_{0}, calls_{0}, steps_{0};
+  static constexpr size_t TRAIL = 48;
+  struct Step { std::atomic<uint32_t> function{0}, from{0}, thread{0}, times{0}; };  // also read by the thread that watches for a freeze
+  Step trail_[TRAIL];
+  std::vector<uint64_t> count_;                // calls of each function
+  std::string until_;
+  uint32_t mostSeconds_ = 0;
+  bool reached_ = false;
   unsigned messageCount_ = 0;
   std::string error_;
   uint32_t reserved_ = SYSTEM_AREA;
@@ -139,7 +165,6 @@ class System {
   static constexpr uint32_t SYSTEM_AREA = 0x01800000, SYSTEM_END = 0x02000000;  // below the program, free on a console too
 };
 
-constexpr uint64_t TICKS_PER_SECOND = 62156250;  // a quarter of the bus clock
 inline uint64_t ticksFromNs(uint64_t ns) { return ns / 1000000000 * TICKS_PER_SECOND + ns % 1000000000 * TICKS_PER_SECOND / 1000000000; }
 
 // Does a function or variable exist here?
@@ -147,6 +172,7 @@ bool systemHas(const Import& i);
 
 // The lists, by subject. Each ends with an empty name.
 extern const System::Function THREAD_FUNCTIONS[], LOCK_FUNCTIONS[], MEMORY_FUNCTIONS[], FILE_FUNCTIONS[], RUNTIME_FUNCTIONS[];
+extern const System::Library LIBRARIES[];
 
 // What a handler reads and answers.
 inline uint32_t arg(const Thread& t, int n) { return t.s.gpr[3 + n]; }
