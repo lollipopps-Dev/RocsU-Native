@@ -249,7 +249,8 @@ static void drawAll(bool strict) {
       if (rule.op == LOG_IEEE || rule.op == LOG_CLAMPED) if (!rule.three) size = 0.1f;  // near 1 the answer is near 0, where chips are allowed a fixed mistake
       if (o.scale) right = B(F(right) * (o.scale == 1 ? 2 : o.scale == 2 ? 4 : 0.5f)), size *= 4;
       if (o.clamp) right = B(std::fmin(std::fmax(F(right), 0.0f), 1.0f));
-      judge((std::string(rule.name) + "/" + std::to_string(form)).c_str(), got, right, same(got, right, rule.out, rule.close, std::isfinite(size) ? size : 0), odd, in);
+      const bool lastDigit = !strictNumbers && !rule.three && rule.op == UINT_TO_FLT && got - right + 1 <= 2;  // SwiftShader rounds very large whole numbers twice
+      judge((std::string(rule.name) + "/" + std::to_string(form)).c_str(), got, right, lastDigit || same(got, right, rule.out, rule.close, std::isfinite(size) ? size : 0), odd, in);
     };
     readNumbers(r.s);
     if (form == 2 && !fifthOnly) r.s.group({{false, MOV, 4, 0, R(2, 0)}, o}); else r.s.group({o});
