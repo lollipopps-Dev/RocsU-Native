@@ -20,18 +20,36 @@ class Library {
         final long size, changed;
         String title, hash = "", problem = "";
         boolean loaded, built;
+        int needs, missing, unknown;  // "Check game": system functions it uses, those we do not have, instructions we do not know
+        String report = "";
+        int color;         // the cover's own, for the background
         GameFolder game;
         File saved;        // its build
         Bitmap cover;      // from the game's own files, or null
+        android.graphics.BitmapShader shader;  // the same, ready to draw
         boolean wide;      // the cover is the wide start picture, not the small square icon
         String told = "";  // for the log
+
+        /** Do we have everything it asks for? */
+        boolean supported() { return problem.isEmpty() && missing == 0 && unknown == 0; }
+        String state() {
+            if (!problem.isEmpty()) return problem;
+            if (!loaded) return "Reading this game";
+            if (!supported()) return (built ? "Built, but it cannot run yet: " : "It cannot run yet: ") + gaps();
+            return built ? "Built and ready to run" : "Not built yet";
+        }
+        String gaps() {
+            String s = missing == 0 ? "" : missing + (missing == 1 ? " system function is missing" : " system functions are missing");
+            return s + (unknown == 0 ? "" : (s.isEmpty() ? "" : ", and ") + unknown + (unknown == 1 ? " unknown instruction" : " unknown instructions"));
+        }
 
         Entry(File f) { source = f; size = f.length(); changed = f.lastModified(); title = GameFolder.isArchive(f) ? withoutEnding(f) : f.getName(); }
     }
 
     private final File home;
     private final SharedPreferences notes;
-    Library(File home, SharedPreferences notes) { this.home = home; this.notes = notes; }
+    private final int version;
+    Library(File home, SharedPreferences notes, int version) { this.home = home; this.notes = notes; this.version = version; }
 
     static String withoutEnding(File f) { return f.getName().substring(0, f.getName().lastIndexOf('.')); }
     private static boolean isGame(File f) { return f.isFile() ? GameFolder.isArchive(f) : GameFolder.looksLikeOne(f); }
@@ -74,9 +92,11 @@ class Library {
             String note = "hash:" + key(e.game.program);
             e.hash = notes.getString(note, "");
             if (e.hash.isEmpty()) notes.edit().putString(note, e.hash = hash(e.game.program)).apply();
+            check(e, tool);
             Tga picture = Tga.read(new File(dir, "meta/bootTvTex.tga"), 2);
             e.wide = picture != null;
             if (picture == null) picture = Tga.read(new File(dir, "meta/iconTex.tga"), 1);
+            if (picture != null) e.color = average(picture.pixels);
             if (picture != null) e.cover = Bitmap.createBitmap(picture.pixels, picture.width, picture.height, Bitmap.Config.ARGB_8888);
             e.saved = new File(home, "builds/" + e.hash + ".rocsu");
             e.saved.getParentFile().mkdirs();
@@ -86,6 +106,32 @@ class Library {
         } catch (Exception x) {
             e.problem = "Cannot read this game: " + x;
         }
+    }
+
+    /** "Check game". A new version of the app knows more, so it checks again. */
+    private void check(Entry e, Tool tool) throws Exception {
+        File f = new File(home, "reports/" + version + "-" + e.hash + ".txt");
+        if (!f.exists()) {
+            StringBuilder said = new StringBuilder();
+            if (tool.run(said::append, "report", e.game.program.getPath()) != 0) throw new GameFolder.Refused(refusal(said.toString()));
+            f.getParentFile().mkdirs();
+            for (File old : inside(f.getParentFile())) if (!old.getName().startsWith(version + "-")) old.delete();
+            File part = new File(f.getPath() + ".part");
+            Files.write(part.toPath(), said.toString().getBytes("UTF-8"));
+            part.renameTo(f);
+        }
+        e.report = new String(Files.readAllBytes(f.toPath()), "UTF-8");
+        String[] first = e.report.substring(0, e.report.indexOf('\n')).split(" ");  // needs 5 missing 4 unknown 0
+        e.needs = Integer.parseInt(first[1]);
+        e.missing = Integer.parseInt(first[3]);
+        e.unknown = Integer.parseInt(first[5]);
+        e.report = e.report.substring(e.report.indexOf('\n') + 1);
+    }
+    private static int average(int[] pixels) {
+        long r = 0, g = 0, b = 0;
+        int n = 0;
+        for (int k = 0; k < pixels.length; k += 37, n++) { r += pixels[k] >> 16 & 255; g += pixels[k] >> 8 & 255; b += pixels[k] & 255; }
+        return 0xFF000000 | (int) (r / n) << 16 | (int) (g / n) << 8 | (int) (b / n);
     }
 
     /** Throws away what we took out of archives that are no longer in the list. */
@@ -116,7 +162,7 @@ class Library {
     }
     private static String refusal(String said) {
         String s = said.trim();
-        if (!s.startsWith("ERROR: ") || s.length() < 9) return "Cannot open this .wua file.";
+        if (!s.startsWith("ERROR: ") || s.length() < 9) return "This game cannot be opened.";
         return Character.toUpperCase(s.charAt(7)) + s.substring(8) + ".";
     }
 }

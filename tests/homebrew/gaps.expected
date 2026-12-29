@@ -1,0 +1,10 @@
+needs 4 missing 3 unknown 1
+Code: 120 bytes, 5 functions and 28 instructions found
+Unknown instructions: 1
+  kind 0/1023 x1, first at 02000034
+System functions used: 4, ready: 1, missing: 3
+
+Missing from coreinit: 3
+  DoesNotExist x1
+  OSGetCurrentThread x1
+  OSSomeData x1 (data)

@@ -2,6 +2,7 @@
 #include <cstring>
 #include <random>
 #include <vector>
+#include "../core/loader/report.h"
 #include "../core/loader/rpx.h"
 #include "../core/ppc/interpreter.h"
 #include "check.h"
@@ -62,7 +63,7 @@ int main(int argc, char** argv) {
     accepted++;
     uint64_t total = 0;
     for (auto& s : r.sections) if (s.flags & SHF_ALLOC) total += s.size;
-    if (total < (16u << 20)) { r.load(mem); madvise(mem, (1ull << 32) + 65536, MADV_DONTNEED); }
+    if (total < (16u << 20)) { if (r.load(mem).empty()) inspect(r, mem, [](const Import&) { return false; }).text(); madvise(mem, (1ull << 32) + 65536, MADV_DONTNEED); }
   }
   printf("%d refused, %d read\n", refused, accepted);
   CHECK_EQ(refused + accepted, 10000); CHECK(refused > 1000);
