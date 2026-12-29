@@ -38,8 +38,13 @@ class Library {
             if (!supported()) return (built ? "Built, but it cannot run yet: " : "It cannot run yet: ") + gaps();
             return built ? "Built and ready to run" : "Not built yet";
         }
+        /** The same in a few words. */
+        String brief() { return !problem.isEmpty() || !loaded || supported() ? state() : "Cannot run yet, " + gaps(); }
+        int stateColor() { return !problem.isEmpty() ? Look.GARNET : loaded && built && supported() ? Look.TURQUOISE : Look.HAZE; }
+        /** What the main button does now. */
+        String action() { return !loaded || !problem.isEmpty() ? "Open" : !built ? "Build" : supported() ? "Run" : "Check game"; }
         String gaps() {
-            String s = missing == 0 ? "" : missing + (missing == 1 ? " system function is missing" : " system functions are missing");
+            String s = missing == 0 ? "" : missing + (missing == 1 ? " system function missing" : " system functions missing");
             return s + (unknown == 0 ? "" : (s.isEmpty() ? "" : ", and ") + unknown + (unknown == 1 ? " unknown instruction" : " unknown instructions"));
         }
 

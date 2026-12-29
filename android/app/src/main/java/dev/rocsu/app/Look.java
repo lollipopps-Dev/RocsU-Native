@@ -76,6 +76,31 @@ final class Look {
         return out;
     }
 
+    /** A tab: a gold line under the open one, and a quiet panel when the gamepad is on it. */
+    static final class Tab extends Drawable {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float inset, line;
+        private boolean open, on;
+        Tab(float inset, float line) { this.inset = inset; this.line = line; }
+        @Override public void draw(Canvas c) {
+            android.graphics.Rect b = getBounds();
+            paint.setColor(0x2EFFFFFF);
+            if (on) c.drawRect(b.left, b.top + inset / 2, b.right, b.bottom - line, paint);
+            paint.setColor(on ? QUARTZ : GOLD);
+            if (open || on) c.drawRect(b.left + inset, b.bottom - line, b.right - inset, b.bottom, paint);
+        }
+        @Override public boolean isStateful() { return true; }
+        @Override protected boolean onStateChange(int[] state) {
+            open = on = false;
+            for (int s : state) { open |= s == android.R.attr.state_selected; on |= s == android.R.attr.state_focused || s == android.R.attr.state_pressed; }
+            invalidateSelf();
+            return true;
+        }
+        @Override public void setAlpha(int a) {}
+        @Override public void setColorFilter(ColorFilter f) {}
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
     /** A panel with two corners cut off, like a cut stone. It gets a bright edge when the gamepad is on it. */
     static final class Cut extends Drawable {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);

@@ -26,11 +26,15 @@ import java.util.List;
 import java.util.Random;
 
 /**
- * The games as covers, in two layouts: a shelf (the chosen one large and in the middle) and a grid with names. When the
+ * The games as covers, in two layouts: a shelf (the chosen one large and on the left) and a grid with names. When the
  * layout changes, every cover flies to its new place. A gamepad, a finger and TalkBack can all move through it.
  */
 class ShelfView extends View {
-    interface Listener { void chosen(int k); void open(int k); }
+    interface Listener {
+        void chosen(int k);
+        void open(int k);
+        void placed(int left, int top, int width);  // where the shelf leaves room for words
+    }
 
     private final Listener listener;
     private List<Library.Entry> games = new ArrayList<>();
@@ -41,7 +45,10 @@ class ShelfView extends View {
 
     private boolean grid;
     private float blend, scroll, wanted;  // blend: 0 shelf, 1 grid. scroll: how far down the grid is
-    private int room, columns = 4;
+    private int columns = 4;
+    private boolean beside;  // the words are next to the chosen cover, not under it
+    private float floor;     // where the covers stand
+    private static final float SMALL = 0.58f;
     private float cell, line, side, gap;   // one cover's width and one row's height in the grid
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -85,8 +92,6 @@ class ShelfView extends View {
         if (!fly || !Motion.allowed()) blend = on ? 1 : 0;
         glide();
     }
-    /** How much of the bottom the words need when it is a shelf. */
-    void room(int px) { if (px != room) { room = px; sizes(getWidth(), getHeight()); invalidate(); } }
     int chosen() { return chosen; }
     void changed() { say(); invalidate(); }  // a name or a picture arrived
 
@@ -112,13 +117,17 @@ class ShelfView extends View {
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) { sizes(w, h); }
     private void sizes(int w, int h) {
         if (w == 0) return;
-        int free = Math.max(1, h - room);
-        height = Math.min(free * 0.88f, w * (w > h * 1.4f ? 0.46f : 0.74f) * 9 / 16);
+        side = Look.dp(getContext(), 24);
+        gap = Look.dp(getContext(), 14);
+        beside = w > h * 1.3f;
+        int words = beside ? 0 : Look.dp(getContext(), 92);
+        height = Math.min((h - words) * 0.90f, w * (beside ? 0.45f : 0.76f) * 9 / 16);
         width = height * 16 / 9;
+        floor = (h - words + height) / 2;
+        if (beside) listener.placed(Math.round(side + width + gap), Math.round(floor - height), Math.round(w - 2 * side - width - gap));
+        else listener.placed(Math.round(side), Math.round(floor + Look.dp(getContext(), 12)), Math.round(w - 2 * side));
         int dp = Math.round(w / getResources().getDisplayMetrics().density);
         columns = dp >= 700 ? 4 : dp >= 540 ? 3 : 2;
-        side = Look.dp(getContext(), 24);
-        gap = Look.dp(getContext(), 16);
         cell = (w - 2 * side - (columns - 1) * gap) / columns;
         label = Look.dp(getContext(), 32);
         line = cell * 9 / 16 + label + gap * 0.7f;
@@ -145,18 +154,25 @@ class ShelfView extends View {
         c.save();
         if (blend > 0) c.clipRect(0, 0, getWidth(), getHeight());  // the grid scrolls away under the bar
         int middle = Math.round(place);
-        for (int k = 0; k < games.size(); k++) if (k != chosen && k != middle && (blend > 0 || Math.abs(k - middle) < 5)) cover(c, k);
+        for (int k = 0; k < games.size(); k++) if (k != chosen && k != middle) cover(c, k);
         if (middle != chosen && middle >= 0 && middle < games.size()) cover(c, middle);
         if (!games.isEmpty()) cover(c, chosen);  // the large one last, so it lies on top
         c.restore();
         if (gliding) postInvalidateOnAnimation();
     }
 
+    /** On the shelf: 1 for the chosen cover, less for the others, and in between while they glide. */
+    private float size(int k) { float t = Math.max(0, 1 - Math.abs(k - place)); return SMALL + (1 - SMALL) * t; }
+    private float left(int k) {
+        float away = k - place, step = width * SMALL + gap;
+        return away <= 0 ? side + away * step : side + Math.min(away, 1) * (width + gap) + Math.max(0, away - 1) * step;
+    }
+
     private void cover(Canvas c, int k) {
         Library.Entry g = games.get(k);
         // where it is on the shelf, where in the grid, and where between the two
-        float away = k - place, far = Math.abs(away), near = Math.max(0, 1 - far), size = 0.66f + 0.34f * near * near * (3 - 2 * near);
-        float x = getWidth() / 2f + Math.signum(away) * (Math.min(far, 1) * width * 0.87f + Math.max(0, far - 1) * width * 0.71f), y = (getHeight() - room) / 2f;
+        float size = size(k), near = (size - SMALL) / (1 - SMALL);
+        float x = left(k) + width * size / 2, y = floor - height * size / 2;
         boolean on = k == chosen, lit = isFocused() && !isInTouchMode();
         float gx = side + cell / 2 + k % columns * (cell + gap), gy = side + cell * 9 / 32 + k / columns * line - scroll, small = cell / width * (on && lit ? 1.05f : 1);
         x += (gx - x) * blend;
@@ -185,7 +201,7 @@ class ShelfView extends View {
         }
         paint.setShader(null);
         if (near < 1) {  // the others step back into the dark
-            paint.setColor(Math.round(120 * (1 - near)) << 24 | 0x0B1033);
+            paint.setColor(Math.round(70 * (1 - near)) << 24 | 0x0B1033);
             c.drawPath(shape, paint);
         }
         float bright = near * (1 - blend) + (on ? blend : 0), thin = Look.dp(getContext(), 1);
@@ -300,7 +316,7 @@ class ShelfView extends View {
         if (games.isEmpty()) return false;
         if (finger == null) finger = VelocityTracker.obtain();
         finger.addMovement(e);
-        float step = width * 0.87f;
+        float step = width * SMALL + gap;
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: downX = e.getX(); downY = e.getY(); downPlace = place; downScroll = scroll; dragging = false; if (grid) wanted = scroll; break;
             case MotionEvent.ACTION_MOVE: drag(e, step); break;
@@ -325,9 +341,13 @@ class ShelfView extends View {
                         wanted = stay;  // do not move away under the finger
                         performClick();
                     }
-                } else if (e.getY() < getHeight() - room) {
-                    int k = chosen + Math.round((e.getX() - getWidth() / 2f) / step);
-                    if (k == chosen) performClick(); else if (k >= 0 && k < games.size()) choose(k);
+                } else {
+                    for (int k = 0; k < games.size(); k++) {
+                        float x = e.getX() - left(k), y = floor - e.getY();
+                        if (x < 0 || x > width * size(k) || y < 0 || y > height * size(k)) continue;
+                        if (k == chosen) performClick(); else choose(k);
+                        break;
+                    }
                 }
                 letGo();
                 break;
