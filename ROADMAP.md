@@ -1,7 +1,7 @@
 # Roadmap
 
 Same goals and order as the [README](README.md#roadmap). README's 0.0.1 to 0.0.3 keep their meaning but are split
-into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). 0.0.2-a passed on a Thor Max (2026-12-28). So did 0.0.2-b. Next: 0.0.2-c, which is built but needs a run on the Thor.** Steps without a mark are not started.
+into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). 0.0.2-a passed on a Thor Max (2026-12-28). So did 0.0.2-b. 0.0.2-c could not open the user's games on the Thor. 0.0.2-d fixes that for `.wua` files and needs a run on the Thor.** Steps without a mark are not started.
 
 Rules: do one step at a time. **Pass** means every part of the test passes. If a step fails, fix it or change the plan
 together; do not skip it. 🐧 = tested on Linux. 📱 = you test it on the Thor.
@@ -56,6 +56,9 @@ Known gaps, on purpose for now:
 15,255 MB of memory, Adreno 740, Vulkan 1.3.128, 4,096-byte memory pages.
 
 **Results of 0.0.2-b.** Tested on a Thor Max: all 12 tests passed.
+
+**Results of 0.0.2-c.** Failed on a Thor: the folder with games was refused as "disc image or archive". 0.0.2-d must pass the
+same test, and open a `.wua` file. The user also asked for a moving, smooth design; how smooth it is must be judged on the Thor.
 
 How 0.0.2-b tests: the app starts the same test programs as Linux, each in its own process. A handheld has no QEMU, so the
 interpreter is compared with fingerprints of QEMU's answers, made when the app is built. The comparison with readrpl and

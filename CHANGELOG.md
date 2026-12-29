@@ -5,6 +5,26 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.2-d (build 4)
+
+Opens `.wua` games, and everything on the screen now moves.
+**Games cannot run yet.** Our own small test programs can.
+
+- **Fixed:** a folder with `.wua` files was refused. RocsU Native now shows them in gold and opens them. If the file also has
+  an update, the update's program is used
+- **Fixed:** X, Y, the shoulder buttons and Start could select something or go back by accident
+- Encrypted disc images (`.wud`, `.wux`) are shown and marked, with a message that says what to use instead
+- The stone is a real 3D shape now. It sways, it glints, and **every button you press pushes it**
+- The background moves: layers of blue stone slide past each other, and gold dust floats over them
+- Pages slide in, buttons spring, lists glide, and a finished build throws gold sparks
+- Uses the fastest refresh rate of your screen, such as 120 Hz
+- To save battery, the movement rests after a minute without a button press, and while a program runs. It is off if you turned
+  animations off in Android's settings
+
+**Tested:** all tests on Linux, now also with `.wua` files made by the original tool and thousands of damaged ones. The screens
+were tried with gamepad buttons in an Android emulator on a PC, where programs ran without the translated code.
+**Not tested:** this version has not been run on a handheld yet. How smooth it is there is not measured. No real game was opened.
+
 ## 0.0.2-c (build 3)
 
 RocsU Native has its real look, and the four steps every game will go through: pick, build, run and save a log.

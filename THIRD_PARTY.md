@@ -18,6 +18,8 @@ Downloaded or installed when the tests run. Not stored here and not part of the 
 | --- | --- | --- |
 | [wut-tools](https://github.com/devkitPro/wut-tools) (with [fmt](https://github.com/fmtlib/fmt), [excmd](https://github.com/exjam/excmd)) | `elf2rpl` makes our test RPX; `readrpl` checks our reader | GPL-2.0 (fmt: MIT; excmd: see its repository) |
 | [Cemu](https://github.com/cemu-project/Cemu) | Its paired-single interpreter, compared with ours | MPL-2.0 |
+| [ZArchive](https://github.com/Exzap/ZArchive) by Exzap (with [zstd](https://github.com/facebook/zstd)) | Makes `.wua` files to check our own reader | MIT-0 (zstd: BSD-3-Clause) |
 | [QEMU](https://www.qemu.org) | Checks our interpreter; runs ARM64 code on a PC | GPL-2.0 |
 
+The `.wua` layout in `core/loader/wua.cpp` was learned from ZArchive's headers; `core/loader/zstd.cpp` was written from RFC 8878.
 The import section layout in `tests/homebrew/` follows the format wut-tools uses.
