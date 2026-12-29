@@ -326,6 +326,7 @@ Stop step(State& s, uint32_t word) {
         else return Stop::Unknown;
     } break;
     case Op::MFTB:
+      if (s.clock && (i.spr() == 268 || i.spr() == 269)) s.timeBase = s.clock(s.clockOwner);
       if (i.spr() == 268) g[i.d()] = uint32_t(s.timeBase);
       else if (i.spr() == 269) g[i.d()] = uint32_t(s.timeBase >> 32);
       else return Stop::Unknown;

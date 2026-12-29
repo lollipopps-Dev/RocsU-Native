@@ -4,11 +4,14 @@
 set -e -o pipefail
 cd "$(dirname "$0")/.."
 scripts/get_wut_tools.sh
+scripts/get_zarchive.sh
 h=build/host; t=build/device-tests
 cmake -S . -B $h -G Ninja > /dev/null
 cmake --build $h --target test_qemu homebrew > /dev/null
 rm -rf $t; mkdir -p $t
 cp $h/homebrew/hello.rpx $h/homebrew/hello.expected $t/
+cp $h/homebrew/system.rpx tests/homebrew/system.expected $t/
+rm -rf build/system-files; mkdir -p build/system-files; tests/make_system_files.sh build/system-files; cp build/system-files/game.wua $t/system.wua
 cp $h/homebrew/cancel-large.rpx $t/cancel.rpx
 $h/test_qemu emit 1000 | qemu-ppc -cpu 750cl_v2.0 $h/homebrew/ppc_runner | $h/test_qemu expected 1000 > $t/qemu.expected
 [ "$(wc -l < $t/qemu.expected)" -gt 100 ]

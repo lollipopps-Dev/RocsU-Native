@@ -43,7 +43,7 @@ class DeviceTests {
         test("Translator, fast path", () -> lastLine(start("test_translator", "fast")));
         test("Translator, 10000 random programs", () -> lastLine(start("test_translator", "programs")));
         test("Our Wii U test program, interpreter", () -> {
-            String out = start("rocsu-cli", "slow", rpx);
+            String out = start("rocsu-cli", "slow", rpx, "messages");
             same(out, "hello.expected");
             return lastLine(out);
         });
@@ -52,12 +52,35 @@ class DeviceTests {
             start("rocsu-cli", "build", rpx, a.getPath());
             start("rocsu-cli", "build", rpx, b.getPath());
             if (!Arrays.equals(Files.readAllBytes(a.toPath()), Files.readAllBytes(b.toPath()))) throw new Failed("two builds are not the same");
-            String out = start("rocsu-cli", "play", rpx, a.getPath());  // stops with an error if code was missing from the build
+            String out = start("rocsu-cli", "play", rpx, a.getPath(), "messages");  // stops with an error if code was missing from the build
             same(out, "hello.expected");
             return lastLine(out);
         });
+        test("Memory, threads, locks, timers and files, 100 runs", () -> system(100));
         report.accept("\n" + (failed == 0 ? "ALL " + passed + " TESTS PASSED" : failed + " TESTS FAILED, " + passed + " passed"));
         return failed == 0;
+    }
+
+    /** Our test of the console's system. Every run lets the threads take turns in another order. */
+    private String system(int runs) throws Exception {
+        File game = new File(work, "game"), data = new File(game, "content/data"), build = new File(work, "system.rocsu");
+        data.mkdirs();
+        new File(game, "meta").mkdirs();
+        java.nio.ByteBuffer numbers = java.nio.ByteBuffer.allocate(200_000);
+        for (int k = 0; k < 50_000; k++) numbers.putInt(k);
+        Files.write(new File(data, "numbers.bin").toPath(), numbers.array());
+        Files.write(new File(data, "small.txt").toPath(), "small\n".getBytes("UTF-8"));
+        Files.write(new File(data, "empty").toPath(), new byte[0]);
+        Files.write(new File(game, "meta/meta.xml").toPath(), "<menu><region type=\"hexBinary\" length=\"4\">00000004</region></menu>".getBytes("UTF-8"));
+        String rpx = new File(files, "system.rpx").getPath(), archive = new File(files, "system.wua").getPath();
+        start("rocsu-cli", "build", rpx, build.getPath());
+        for (int n = 0; n < runs; n++) {
+            String from = "files=" + (n % 2 == 0 ? game.getPath() : archive), save = "save=" + new File(work, "save").getPath();
+            try {
+                same(n % 10 == 9 ? start("rocsu-cli", "slow", rpx, from, save, "messages", "shuffle=" + n) : start("rocsu-cli", "play", rpx, build.getPath(), from, save, "messages", "shuffle=" + n), "system.expected");
+            } catch (Failed e) { throw new Failed("run " + n + " of " + runs + ": " + e.getMessage()); }
+        }
+        return runs + " runs, all the same";
     }
 
     private void test(String name, Test t) {

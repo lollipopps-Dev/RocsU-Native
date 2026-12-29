@@ -30,7 +30,7 @@ checked in their source code on 2026-12-28 unless marked otherwise.
 | `core/loader` | Read RPX/RPL, unpack sections, link imports | Yes |
 | `core/ppc` | Decode PowerPC; the interpreter | Yes |
 | `core/translator` | Make ARM64 code, save it, load it | Yes (its output runs under QEMU) |
-| `runtime/os` | Our versions of the Cafe OS functions | Yes |
+| `core/os` | Our versions of the Cafe OS functions | Yes |
 | `runtime/gfx` | GX2, textures, shaders, Vulkan | Yes, with a software Vulkan driver |
 | `tools/` | Command-line versions, for tests | Yes |
 | `android/` | App: game picker, build screen, controls, logs | No |
@@ -92,6 +92,10 @@ own libraries, but needs a system dump and decrypted firmware. We will not requi
 
 The Wii U has three CPU cores with its own thread rules. We start with strict, predictable scheduling and loosen
 it only when measured.
+
+How it works now: one host thread plays all three cores. The cores take turns, and a turn ends at a system function, so a run can be
+repeated exactly. Tests pass `shuffle=<number>` to get another order. The program's files are two places, `/vol/content` (read only) and
+`/vol/save`; paths cannot leave them. Timer functions of the program run on a thread of their own.
 
 ### 7. Graphics
 - GX2 calls are recorded into a command list, then a separate thread replays it on Vulkan.

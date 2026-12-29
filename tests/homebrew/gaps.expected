@@ -6,5 +6,5 @@ System functions used: 4, ready: 1, missing: 3
 
 Missing from coreinit: 3
   DoesNotExist x1
-  OSGetCurrentThread x1
+  OSDoesNotExist x1
   OSSomeData x1 (data)

@@ -94,6 +94,15 @@ std::string readRpx(const std::vector<uint8_t>& file, Rpx& out) {
   for (uint32_t i = 0; i < shnum; i++)
     if (nameAt[i] && !view(shstr).str(nameAt[i], out.sections[i].name)) return "damaged section name";
 
+  for (uint32_t i = 0; i < shnum; i++) {
+    if (out.sections[i].type != SHT_RPL_FILEINFO) continue;
+    View v = view(i);
+    if (!v.has(0, 0x30)) return "damaged file information";
+    out.smallData = v.u32(0x24);
+    out.smallData2 = v.u32(0x28);
+    out.stackSize = v.u32(0x2C);
+  }
+
   // Exports: count, checksum, then (address, name position) pairs. Names are inside the same section.
   for (uint32_t i = 0; i < shnum; i++) {
     const Section& s = out.sections[i];
@@ -125,8 +134,9 @@ std::string readRpx(const std::vector<uint8_t>& file, Rpx& out) {
       if (out.sections[table].link >= shnum || !view(out.sections[table].link).str(v.u32(o), im.name)) return "damaged import name";
       if (!view(sec).str(8, im.module)) return "damaged import module name";
       im.isData = !(out.sections[sec].flags & SHF_EXEC);
-      im.addr = IMPORT_BASE + uint32_t(out.imports.size()) * IMPORT_STEP;
-      if (im.addr >= IMPORT_END) return "too many imports";
+      const uint32_t datas = uint32_t(std::count_if(out.imports.begin(), out.imports.end(), [](const Import& x) { return x.isData; }));
+      im.addr = im.isData ? IMPORT_DATA_BASE + datas * IMPORT_DATA_STEP : IMPORT_BASE + uint32_t(out.imports.size()) * IMPORT_STEP;
+      if (im.addr >= (im.isData ? IMPORT_END : IMPORT_DATA_BASE)) return "too many imports";
       it->second = im.addr;
       out.imports.push_back(std::move(im));
     }

@@ -24,6 +24,7 @@ struct Reloc { uint32_t type, offset, target; };  // target: final address (symb
 
 struct Rpx {
   uint32_t entry = 0;
+  uint32_t smallData = 0, smallData2 = 0, stackSize = 0;  // what registers 13 and 2 point to; the first thread's stack
   std::vector<Section> sections;
   std::vector<Import> imports;
   std::vector<Export> exports;
@@ -37,6 +38,8 @@ struct Rpx {
 
 // Imported functions get addresses here, just below where programs live.
 constexpr uint32_t IMPORT_BASE = 0x01000000, IMPORT_STEP = 16, IMPORT_END = 0x01800000;
+// System variables get more room, because some are lists.
+constexpr uint32_t IMPORT_DATA_BASE = 0x01600000, IMPORT_DATA_STEP = 0x1000;
 
 // Returns an error text, or "" when all went well. Never trusts the file.
 std::string readRpx(const std::vector<uint8_t>& file, Rpx& out);

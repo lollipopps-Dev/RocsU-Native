@@ -113,7 +113,8 @@ RocsU Native is an independent fan project. It is not affiliated with, endorsed 
 - **xbyak_aarch64** by Fujitsu (Apache-2.0): writes the ARM64 code
 - **puff** by Mark Adler, from zlib (zlib license): unpacks program files
 - **ZArchive** by Exzap (MIT-0): its description of the `.wua` format
-- **Cemu** (MPL-2.0): number tables for two PowerPC instructions, in `core/ppc/estimate.cpp`
+- **Cemu** (MPL-2.0): number tables for two PowerPC instructions, in `core/ppc/estimate.cpp`. Its source also taught us how the Wii U's system functions behave
+- **wut** by devkitPro (zlib license): its headers describe the system's data structures
 
 Details and licenses: [THIRD_PARTY.md](THIRD_PARTY.md).
 

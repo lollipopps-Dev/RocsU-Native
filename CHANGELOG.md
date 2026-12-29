@@ -5,6 +5,24 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.5 (build 9)
+
+The basics of the Wii U's system: memory, threads, locks, timers and files.
+**Games cannot run yet.** Graphics, sound and buttons are still missing. Our own small test programs can run.
+
+- **New:** 148 system functions and variables. Before, there was one. All 123 "coreinit" basics that Captain Toad asked for in "Check game" are among them
+- **New:** a program can read its own game files, from a dump folder or straight from a `.wua` file, and has its own save folder. It cannot change the game's files or reach anything else on your device
+- **New:** "Test this device" also runs our new system test 100 times, each time with the threads in another order. It takes a little longer now
+- **New:** if a program's threads all wait for each other, it stops and says so. If a program is silent for 10 seconds, the log says that too
+- **Changed:** a real game's own messages are not shown, only how many there were, so a log never holds game text
+- **Changed:** games must be built again, because the build format changed
+
+**Tested:** on Linux, as PC and as ARM64 code (in the QEMU emulator): 100 runs out of 100 with the interpreter and 100 out of 100 translated.
+**Not tested:** this version on a handheld, and these functions with a real game.
+Five of the functions are only stand-ins that do less than on a console. The log names each one a program uses.
+
+What these functions must do was learned from Cemu and from the headers of wut. The code is our own.
+
 ## 0.0.3-b (build 8)
 
 A new home page, floating rocks, and the lower screen of the AYN Thor.

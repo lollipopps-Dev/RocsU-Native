@@ -55,17 +55,28 @@ class GameFolder {
         return f.isDirectory() ? f : null;  // Android's shared storage does not care about capital letters
     }
 
-    static String title(File folder, String otherwise) {
+    /** The game's number, the same for every update, so saves stay. */
+    String id(String otherwise) {
+        Matcher m = Pattern.compile("<title_id[^>]*>\\s*[0-9a-fA-F]{8}([0-9a-fA-F]{8})\\s*<").matcher(meta(folder));
+        return m.find() ? m.group(1).toLowerCase(Locale.ROOT) : otherwise;
+    }
+
+    private static String meta(File folder) {
         try {
             File meta = new File(folder, "meta/meta.xml");
             if (meta.length() > 0 && meta.length() < 1_000_000) {
-                Matcher m = Pattern.compile("<longname_en[^>]*>([^<]*)<").matcher(new String(Files.readAllBytes(meta.toPath()), "UTF-8"));
-                if (m.find()) {
-                    String t = m.group(1).replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&").replaceAll("\\s+", " ").trim();
-                    if (!t.isEmpty() && t.length() <= 200) return t;
-                }
+                return new String(Files.readAllBytes(meta.toPath()), "UTF-8");
             }
         } catch (IOException e) { /* only a nicer name: the folder's name will do */ }
+        return "";
+    }
+
+    static String title(File folder, String otherwise) {
+        Matcher m = Pattern.compile("<longname_en[^>]*>([^<]*)<").matcher(meta(folder));
+        if (m.find()) {
+            String t = m.group(1).replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&").replaceAll("\\s+", " ").trim();
+            if (!t.isEmpty() && t.length() <= 200) return t;
+        }
         return otherwise;
     }
 }
