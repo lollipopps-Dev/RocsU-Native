@@ -34,6 +34,8 @@ struct State {
   uint32_t textBase, textSize;
   uint32_t (*slow)(State*, uint32_t insn);  // interpreter, for one instruction
   uint64_t slowCount;         // how often that happened
+  uint64_t (*clock)(const void*) = nullptr;  // where "read the time" gets it from; without it, from timeBase
+  const void* clockOwner = nullptr;
 };
 static_assert(std::is_standard_layout_v<State>);
 

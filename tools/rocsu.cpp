@@ -8,11 +8,16 @@
 //   rocsu-cli ready in.rocsu              a quick look: is this build whole, and from this version?
 //   rocsu-cli report game.rpx            "Check game": what does it need that we do not have yet?
 //   rocsu-cli slow  game.rpx              run with the interpreter only
+// play and slow take: files=<game folder or .wua>  save=<folder>  messages (show the program's own messages; not for logs)
+//                      shuffle=<number> (for tests: threads take turns in another order)
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <thread>
 #include "../core/loader/rpx.h"
 #include "../core/loader/report.h"
 #include "../core/loader/wua.h"
@@ -39,8 +44,6 @@ static bool writeFile(const std::string& path, const std::vector<uint8_t>& in) {
   return !fclose(f) && ok;
 }
 static int fail(const std::string& why) { fprintf(stderr, "ERROR: %s\n", why.c_str()); return 1; }
-
-constexpr uint32_t STACK_TOP = 0x30000000, FINISHED = 0xFFFFFFF0;  // where our test program "returns" to
 
 int main(int argc, char** argv) {
   if (argc < 3) return fail("usage: rocsu-cli open|ready|report|info|build|check|play|slow game.rpx [file]");
@@ -130,53 +133,70 @@ int main(int argc, char** argv) {
     return 0;
   }
 
-  State s{};
-  s.mem = mem;
-  s.pc = rpx.entry;
-  s.gpr[1] = STACK_TOP - 64;
-  s.lr = FINISHED;
-  s.coreId = 1;
   Program program;
   const bool fast = what == "play";
-  uint64_t missed = 0;
+  std::string game, saves;
+  bool messages = false;
+  uint32_t shuffle = 0;
+  for (int k = fast ? 4 : 3; k < argc; k++) {
+    const std::string a = argv[k];
+    if (a.rfind("files=", 0) == 0) game = a.substr(6);
+    else if (a.rfind("save=", 0) == 0) saves = a.substr(5);
+    else if (a == "messages") messages = true;
+    else if (a.rfind("shuffle=", 0) == 0) shuffle = uint32_t(strtoul(a.c_str() + 8, nullptr, 10));
+    else return fail("unknown option");
+  }
+  uint64_t missed = 0, slow = 0;
   if (fast) {
     std::vector<uint8_t> saved;
     if (argc < 4 || !readFile(argv[3], saved)) return fail("cannot read the build");
     Translation t;
     if (std::string e = restore(saved, hash, t); !e.empty()) return fail(e);
     if (std::string e = program.load(std::move(t)); !e.empty()) return fail(e);
-    program.attach(s);
   } else if (what != "slow") return fail("unknown command");
+  Files files;
+  if (!game.empty()) if (std::string e = openGameFiles(game, saves, files); !e.empty()) return fail(e);
 
-  while (s.pc != FINISHED) {
-    if (s.pc >= IMPORT_BASE && s.pc < IMPORT_END) {
-      size_t n = (s.pc - IMPORT_BASE) / IMPORT_STEP;
-      if (n >= rpx.imports.size()) return fail("jump to a system function that is not there");
-      if (std::string e = systemCall(rpx.imports[n], s); !e.empty()) return fail(e);
-      s.pc = s.lr;
-      continue;
-    }
-    uint32_t before = s.pc;
-    Stop r;
-    if (fast) {
-      r = program.run(s);
-      if (r == Stop::Jump && s.pc == before) {  // no translated code there: interpreter, and say so
-        missed++;
-        r = interpret(s, FINISHED, 1);
-        if (r == Stop::Limit) r = Stop::None;
-      }
-    } else {
+  auto system = [](uint32_t pc) { return pc >= IMPORT_BASE && pc < IMPORT_END; };
+  System console(rpx, mem, {});
+  console.setRunner([&](State& s) {
+    if (!fast) {
       HostRounding hr(s);
-      r = step(s, rd32(mem, s.pc));
+      uint32_t left = shuffle ? 1 + console.chance(200) : 0;  // shuffled: the others may run after any instruction
+      while (!system(s.pc)) if (shuffle && !left--) return Stop::Limit; else if (Stop r = step(s, rd32(mem, s.pc)); r != Stop::None) return r;
+      return Stop::None;
     }
-    if (r != Stop::None && r != Stop::Jump) {
-      char b[128];
-      const uint32_t w = rd32(mem, s.pc);  // only its kind goes in the log, not the whole word
-      snprintf(b, sizeof b, "stopped (reason %u) at %08X, instruction kind %u/%u", uint32_t(r), s.pc, w >> 26, w >> 1 & 1023);
-      return fail(b);
+    program.attach(s);
+    const uint32_t before = s.pc;
+    const uint64_t count = s.slowCount;
+    Stop r = program.run(s);
+    slow += s.slowCount - count;
+    if (r == Stop::Jump && s.pc == before) {  // no translated code there: interpreter, and say so
+      missed++;
+      r = interpret(s, 0xFFFFFFF0, 1);
+      if (r == Stop::Limit) r = Stop::None;
     }
-  }
+    return r;
+  });
+  console.files = &files;
+  console.shuffle(shuffle);
+  console.showMessages(messages);
+  std::thread([&console] {  // a freeze must say something
+    for (uint64_t last = 0, quiet = 0; quiet < 10; last = console.turns()) {
+      std::this_thread::sleep_for(std::chrono::seconds(1));
+      quiet = console.turns() == last ? quiet + 1 : 0;
+    }
+    fprintf(stderr, "NOTE: 10 seconds without a call to the system. It is busy, or it waits for another thread in a way we do not support yet.\n");
+  }).detach();
+  const std::string error = console.play();
   fflush(stdout);
-  fprintf(stderr, "finished; rare cases sent to the interpreter: %llu; instructions outside the build: %llu\n", (unsigned long long)s.slowCount, (unsigned long long)missed);
-  return missed ? 3 : 0;
+  if (!messages && console.messageCount()) printf("messages from the program (hidden): %u\n", console.messageCount());
+  if (!console.stubs().empty()) {
+    fprintf(stderr, "stubs used, they do less than on a console:");
+    for (const std::string& n : console.stubs()) fprintf(stderr, " %s", n.c_str());
+    fprintf(stderr, "\n");
+  }
+  if (!error.empty()) _exit(fail(error));
+  fprintf(stderr, "finished with %d; rare cases sent to the interpreter: %llu; instructions outside the build: %llu\n", console.exitCode(), (unsigned long long)slow, (unsigned long long)missed);
+  _exit(missed ? 3 : 0);  // at once: the watching thread still looks at our variables
 }

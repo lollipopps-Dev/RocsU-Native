@@ -824,13 +824,26 @@ public class MainActivity extends Activity {
         begin("Running " + game.title);
         motion.calm(true);
         int[] code = {0};
-        work(true, Page.OUTPUT, () -> code[0] = tool.run(this::addLater, "play", game.program.getPath(), saved.getPath()), () -> {
+        work(true, Page.OUTPUT, () -> {
+            File saves = new File(getFilesDir(), "saves/" + game.id(entry.hash));
+            saves.mkdirs();
+            List<String> how = new ArrayList<>(List.of("play", game.program.getPath(), saved.getPath(), "files=" + entry.source.getPath(), "save=" + saves.getPath()));
+            if (isOurs(game.program)) how.add("messages");  // a real game's messages can hold game text: only their number is shown
+            code[0] = tool.run(this::addLater, how.toArray(new String[0]));
+        }, () -> {
             motion.calm(false);
             outputTitle = noticeIsBad ? notice : code[0] == 0 ? "The program finished" : ended("Run", code[0]);
             say("", false);
             note(outputTitle);
             show(Page.OUTPUT);
         });
+    }
+
+    /** One of our own test programs? */
+    private boolean isOurs(File program) throws IOException {
+        for (String f : new String[] {"hello.rpx", "cancel.rpx"})
+            try (InputStream in = getAssets().open("tests/" + f)) { if (Arrays.equals(in.readAllBytes(), Files.readAllBytes(program.toPath()))) return true; }
+        return false;
     }
 
     private static String ended(String what, int code) {

@@ -9,7 +9,7 @@
 namespace rocsu {
 
 // Raise this whenever the generated code changes, so old saved builds are not reused.
-constexpr uint32_t TRANSLATOR_VERSION = 2;
+constexpr uint32_t TRANSLATOR_VERSION = 3;
 
 struct Translation {
   uint32_t textBase = 0, textSize = 0;  // guest code that was translated

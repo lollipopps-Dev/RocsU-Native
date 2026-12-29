@@ -26,9 +26,15 @@ Report inspect(const Rpx& program, const uint8_t* mem, const std::function<bool(
   go(program.entry, true);
   for (const Export& e : program.exports) if (!e.isData) go(e.addr, true);
   std::vector<uint32_t> uses(program.imports.size());
+  std::map<uint32_t, size_t> places;
+  for (size_t n = 0; n < uses.size(); n++) places[program.imports[n].addr] = n;
+  auto number = [&](uint32_t a) {  // a variable may also be used from its middle
+    auto at = places.find(a >= IMPORT_DATA_BASE ? a - (a - IMPORT_DATA_BASE) % IMPORT_DATA_STEP : a);
+    return at == places.end() ? uses.size() : at->second;
+  };
   for (const Reloc& l : program.relocs) {
     if (l.target >= IMPORT_BASE && l.target < IMPORT_END) {
-      const size_t n = (l.target - IMPORT_BASE) / IMPORT_STEP;
+      const size_t n = number(l.target);
       if (n < uses.size() && l.type != 4) uses[n]++;  // 4 is the second half of a pair with 5 or 6
     } else if (l.type == 1 || l.type == 4) go(l.target, false);     // an address of code kept in a table or a register
   }

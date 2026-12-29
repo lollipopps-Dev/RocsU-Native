@@ -63,32 +63,68 @@ const Wua::Entry* Wua::find(std::vector<Entry>& in, const std::string& name) con
   return nullptr;
 }
 
-std::string Wua::read(const Entry& e, std::vector<uint8_t>& out) {
-  const std::string bad = "the .wua file is damaged";
-  if (!e.isFile || e.size > (512u << 20)) return bad;
-  out.clear();
-  std::vector<uint8_t> packed(BLOCK), block(BLOCK);
-  for (uint64_t pos = e.offset, end = e.offset + e.size; pos < end; ) {
-    const uint64_t n = pos / BLOCK, record = n / 16;
-    if (record >= records.size() / RECORD) return bad;
-    const uint8_t* r = records.data() + record * RECORD;
-    uint64_t offset = be(r, 8);
-    for (uint64_t i = 0; i < n % 16; i++) offset += be(r + 8 + 2 * i, 2) + 1;
-    const uint32_t size = uint32_t(be(r + 8 + 2 * (n % 16), 2)) + 1;
-    if (offset > dataSize || size > dataSize - offset || !at(dataAt + offset, packed.data(), size)) return bad;
-    if (size == BLOCK) block = packed;  // stored as it is
-    else if (!unzstd(packed.data(), size, block.data(), BLOCK)) return bad;
-    const uint64_t from = pos % BLOCK, take = std::min<uint64_t>(BLOCK - from, end - pos);
-    out.insert(out.end(), block.begin() + long(from), block.begin() + long(from + take));
+const uint8_t* Wua::block(uint64_t n) {
+  if (recent.empty()) recent.resize(32);  // 2 MB
+  Block& b = recent[n % recent.size()];
+  if (b.number == n) return b.data.data();
+  const uint64_t record = n / 16;
+  if (record >= records.size() / RECORD) return nullptr;
+  const uint8_t* r = records.data() + record * RECORD;
+  uint64_t offset = be(r, 8);
+  for (uint64_t i = 0; i < n % 16; i++) offset += be(r + 8 + 2 * i, 2) + 1;
+  const uint32_t size = uint32_t(be(r + 8 + 2 * (n % 16), 2)) + 1;
+  std::vector<uint8_t> packed(size);
+  if (offset > dataSize || size > dataSize - offset || !at(dataAt + offset, packed.data(), size)) return nullptr;
+  b.number = ~0ull;
+  if (size == BLOCK) b.data = std::move(packed);  // stored as it is
+  else {
+    b.data.resize(BLOCK);
+    if (!unzstd(packed.data(), size, b.data.data(), BLOCK)) return nullptr;
+  }
+  b.number = n;
+  return b.data.data();
+}
+
+bool Wua::read(const Entry& e, uint64_t from, uint8_t* to, size_t n) {
+  if (!e.isFile || from > e.size || n > e.size - from) return false;
+  for (uint64_t pos = e.offset + from, end = pos + n; pos < end; ) {
+    const uint8_t* b = block(pos / BLOCK);
+    if (!b) return false;
+    const uint64_t take = std::min<uint64_t>(BLOCK - pos % BLOCK, end - pos);
+    memcpy(to, b + pos % BLOCK, size_t(take));
+    to += take;
     pos += take;
   }
+  return true;
+}
+
+std::string Wua::read(const Entry& e, std::vector<uint8_t>& out) {
+  out.clear();
+  if (!e.isFile || e.size > (512u << 20)) return "the .wua file is damaged";
+  for (uint64_t pos = 0; pos < e.size; ) {  // step by step: a damaged size must not take all memory
+    const size_t n = size_t(std::min<uint64_t>(1 << 20, e.size - pos));
+    out.resize(out.size() + n);
+    if (!read(e, pos, out.data() + pos, n)) { out.clear(); return "the .wua file is damaged"; }
+    pos += n;
+  }
   return "";
+}
+
+// Folders are called like 0005000012345678_v16. 0005000E is an update, 0005000C is extra content.
+static long rankOf(const std::string& id) {
+  const size_t v = id.find("_v");
+  return (id.rfind("0005000e", 0) == 0 ? 1000000 : 0) + (v == std::string::npos ? 0 : std::min(999999l, std::max(0l, strtol(id.c_str() + v + 2, nullptr, 10))));
+}
+std::vector<Wua::Entry> Wua::gameFolders() const {
+  std::vector<Entry> out;
+  for (const Entry& title : list(root())) if (!title.isFile && lower(title.name).rfind("0005000c", 0) != 0) out.push_back(title);
+  std::stable_sort(out.begin(), out.end(), [](const Entry& a, const Entry& b) { return rankOf(lower(a.name)) > rankOf(lower(b.name)); });
+  return out;
 }
 
 std::string readWuaGame(const char* path, WuaGame& out) {
   Wua w;
   if (std::string e = w.open(path); !e.empty()) return e;
-  // Folders are called like 0005000012345678_v16. 0005000E is an update, 0005000C is extra content.
   Wua::Entry program{}, meta{}, icon{}, banner{};
   std::string gameId;
   long best = -1;
@@ -106,8 +142,7 @@ std::string readWuaGame(const char* path, WuaGame& out) {
     if (!gameId.empty() && game != gameId) return "this .wua file holds more than one game";
     gameId = game;
     const bool update = id.rfind("0005000e", 0) == 0;
-    const size_t v = id.find("_v");
-    const long rank = (update ? 1000000 : 0) + (v == std::string::npos ? 0 : std::min(999999l, std::max(0l, strtol(id.c_str() + v + 2, nullptr, 10))));
+    const long rank = rankOf(id);
     if (rank <= best) continue;
     best = rank;
     program = *rpx;

@@ -1,7 +1,7 @@
 # Roadmap
 
 Same goals and order as the [README](README.md#roadmap). README's 0.0.1 to 0.0.3 keep their meaning but are split
-into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). 0.0.2-a passed on a Thor Max (2026-12-28). So did 0.0.2-b. 0.0.2-c could not open the user's games on the Thor. 0.0.2-d fixes that for `.wua` files and needs a run on the Thor. The user's real game then built on the Thor with 0.0.2-e or later (2026-12-29), but cannot run: system functions are missing. 0.0.3-a is done on Linux. 0.0.3-b gave its report for Captain Toad on the Thor (2026-12-29). We are at the decision point below.** Steps without a mark are not started.
+into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). 0.0.2-a passed on a Thor Max (2026-12-28). So did 0.0.2-b. 0.0.2-c could not open the user's games on the Thor. 0.0.2-d fixes that for `.wua` files and needs a run on the Thor. The user's real game then built on the Thor with 0.0.2-e or later (2026-12-29), but cannot run: system functions are missing. 0.0.3-a is done on Linux. 0.0.3-b gave its report for Captain Toad on the Thor (2026-12-29). The user chose to go on (2026-12-29). 0.0.5 is done on Linux (2026-12-29). 0.0.4 is only partly shown: see below. Next: 0.0.6.** Steps without a mark are not started.
 
 Rules: do one step at a time. **Pass** means every part of the test passes. If a step fails, fix it or change the plan
 together; do not skip it. 🐧 = tested on Linux. 📱 = you test it on the Thor.
@@ -92,6 +92,16 @@ in this run: the message for an encrypted dump.
 | **0.0.7** 🐧📱 | GX2 on Vulkan: clear the screen, draw a triangle | Homebrew image matches the reference on Linux and Thor; no Vulkan validation errors | Wrong image or any error |
 | **0.0.8** 🐧📱 | Textures and shader translation | Test textures match exactly; each homebrew shader gives valid SPIR-V and the expected image | Any mismatch or invalid shader |
 | **0.0.9** 📱 | **Captain Toad's first frame** | A recognizable picture that matches your console, 5 starts out of 5 | Black or garbage screen |
+
+**0.0.4, what is shown so far:** on the user's Thor Max the whole of Captain Toad builds, and Check game lists no unknown instructions.
+Still open: two identical builds of the real game (shown only for our own programs), and time, size and memory written down.
+
+**Result of 0.0.5 (2026-12-29, Linux):** `tests/homebrew/system.c` tests memory, threads, locks, timers and files. 100 of 100 runs passed with
+the interpreter on a PC, and 100 of 100 translated under QEMU. Every run lets the threads take turns in another order. Of 12 bugs planted on
+purpose, 11 were found; the test was extended for the last one. The same test is in the app, not run on a Thor yet. All 123 coreinit
+functions and variables that Captain Toad uses exist; none of them has been used by a real game yet.
+Known limits: a program that waits for another thread in a loop without calling the system freezes (the log says so after 10 seconds);
+a thread that holds a lock does not get the priority of the one waiting for it; file reads are never in the background.
 
 ## Next: Reach the title screen and menu
 
