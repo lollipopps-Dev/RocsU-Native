@@ -5,6 +5,18 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.2-e (build 5)
+
+Fixes building large games.
+**Games cannot run yet.** Our own small test programs can.
+
+- **Fixed:** "ERROR: a call is too far away" when building a game with more than 16 MB of code
+- **Fixed:** a second limit behind it, when the translated code grows past 128 MB
+- Games built with an older version must be built again
+
+**Tested:** all tests on Linux, now also with programs of 18 and 31 MB of code, built and run as ARM64 code on a PC.
+**Not tested:** this version on a handheld, and any real game.
+
 ## 0.0.2-d (build 4)
 
 Opens `.wua` games, and everything on the screen now moves.

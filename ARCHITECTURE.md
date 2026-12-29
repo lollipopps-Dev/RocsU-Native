@@ -75,6 +75,9 @@ no code or art was taken from it.
 **Movement:** one clock (`Motion.java`) moves everything, once per screen refresh. It stops when nobody presses anything for a
 minute, while a program runs, and when the app is not on screen, because battery use is part of our goal.
 
+**Large programs:** a PowerPC call reaches 32 MB and an ARM64 jump 128 MB. System functions sit in the lowest 32 MB, where an
+absolute PowerPC jump reaches them from anywhere. Long translations get relays: copies of the shared jump code.
+
 Generated code is stored in the app's private folder, never on the SD card, where other apps could change it.
 Its hash is checked, it is loaded into memory, and memory is never writable and executable in the same mapping.
 Cemu's Android fork WatermelonU makes and runs code in its process with a current Android target (35), so

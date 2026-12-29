@@ -103,6 +103,7 @@ int main(int argc, char** argv) {
     if (argc < 4) return fail("where should the build go?");
     auto t0 = std::chrono::steady_clock::now();
     Translation t = translate(mem, lo, hi - lo, argc > 4 && std::string(argv[4]) == "progress" ? [](int p) { printf("progress %d\n", p); fflush(stdout); } : std::function<void(int)>());
+    if (!t.error.empty()) return fail(t.error);
     std::vector<uint8_t> out = save(t, hash);
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     // Under another name first, so a cancelled or failed build never looks finished.

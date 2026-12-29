@@ -176,7 +176,13 @@ std::string Rpx::load(uint8_t* mem) const {
       case 5: wr16(m, at, v >> 16); break;                             // high half
       case 6: wr16(m, at, (v + 0x8000) >> 16); break;                  // high half, adjusted for a signed low half
       case 10:                                                         // bl / b
-        if (rel < -0x2000000 || rel >= 0x2000000) return "a call is too far away";
+        if (rel < -0x2000000 || rel >= 0x2000000) {
+          // Too far for a distance. An absolute jump (the bit worth 2) reaches the lowest 32 MB from anywhere, and the
+          // system functions are there. Programs with more than 16 MB of code need this.
+          if (v >= 0x2000000) return "a call is too far away";
+          wr32(m, at, (rd32(m, at) & 0xFC000001) | (v & 0x03FFFFFC) | 2);
+          break;
+        }
         wr32(m, at, (rd32(m, at) & 0xFC000003) | (uint32_t(rel) & 0x03FFFFFC));
         break;
       case 11:                                                         // conditional jump
