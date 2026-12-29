@@ -15,7 +15,8 @@
   F(CreateFence) F(DestroyFence) F(WaitForFences) F(ResetFences) F(CreateSemaphore) F(DestroySemaphore) F(QueueSubmit) F(CreateBuffer) F(DestroyBuffer) F(GetBufferMemoryRequirements) F(BindBufferMemory) \
   F(CreateImage) F(DestroyImage) F(GetImageMemoryRequirements) F(BindImageMemory) F(CreateImageView) F(DestroyImageView) F(AllocateMemory) F(FreeMemory) F(MapMemory) F(CreateShaderModule) F(DestroyShaderModule) \
   F(CreatePipelineLayout) F(DestroyPipelineLayout) F(CreateGraphicsPipelines) F(DestroyPipeline) F(CmdPipelineBarrier) F(CmdClearColorImage) F(CmdClearDepthStencilImage) F(CmdBlitImage) F(CmdCopyImageToBuffer) \
-  F(CmdBeginRendering) F(CmdEndRendering) F(CmdBindPipeline) F(CmdSetViewport) F(CmdSetScissor) F(CmdSetBlendConstants) F(CmdPushConstants) F(CmdBindVertexBuffers) F(CmdBindIndexBuffer) F(CmdDraw) F(CmdDrawIndexed)
+  F(CmdBeginRendering) F(CmdEndRendering) F(CmdBindPipeline) F(CmdSetViewport) F(CmdSetScissor) F(CmdSetBlendConstants) F(CmdPushConstants) F(CmdBindVertexBuffers) F(CmdBindIndexBuffer) \
+  F(CreateDescriptorSetLayout) F(DestroyDescriptorSetLayout) F(CreateDescriptorPool) F(DestroyDescriptorPool) F(ResetDescriptorPool) F(AllocateDescriptorSets) F(UpdateDescriptorSets) F(CmdBindDescriptorSets) F(CmdDraw) F(CmdDrawIndexed)
 #define WINDOW_FUNCTIONS(F) F(CreateSwapchainKHR) F(DestroySwapchainKHR) F(GetSwapchainImagesKHR) F(AcquireNextImageKHR) F(QueuePresentKHR)
 #define SURFACE_FUNCTIONS(F) F(DestroySurfaceKHR) F(GetPhysicalDeviceSurfaceSupportKHR) F(GetPhysicalDeviceSurfaceCapabilitiesKHR) F(GetPhysicalDeviceSurfaceFormatsKHR)
 
@@ -45,7 +46,9 @@ struct Frame {
   VkFence done = VK_NULL_HANDLE;
   VkSemaphore acquired = VK_NULL_HANDLE;
   bool running = false;
-  std::vector<Buffer> data;     // vertices and indices
+  std::vector<Buffer> data;     // vertices, indices and uniform numbers
+  std::vector<VkDescriptorPool> pools;  // room for descriptor sets: which numbers belong to a draw
+  size_t pool = 0;
   std::vector<Image> old;       // pictures replaced while the chip may still read them
 };
 
@@ -98,7 +101,10 @@ class Vulkan final : public VulkanRenderer {
   void to(Image& i, VkImageLayout layout);
   std::string picture(const Target& t, Image*& out);
   std::string upload(const void* data, size_t size, VkBuffer& buffer, VkDeviceSize& offset);
-  std::string pipeline(const Draw& d, VkPipeline& out);
+  struct Way { VkPipeline pipeline = VK_NULL_HANDLE; VkPipelineLayout layout = VK_NULL_HANDLE; VkDescriptorSetLayout sets[2]{}; };
+  std::string pipeline(const Draw& d, Way& out);
+  std::string setLayout(uint32_t stage, const Shader& s, VkDescriptorSetLayout& out);
+  std::string bindUniforms(const Draw& d, const Way& way);
   std::string makeSwapchain();
   void destroySwapchain();
   std::string present();
@@ -113,13 +119,15 @@ class Vulkan final : public VulkanRenderer {
   VkQueue queue_ = VK_NULL_HANDLE;
   uint32_t family_ = 0;
   VkCommandPool pool_ = VK_NULL_HANDLE;
-  VkPipelineLayout layout_ = VK_NULL_HANDLE;
+  std::map<std::pair<uint32_t, uint32_t>, VkDescriptorSetLayout> setLayouts_;   // by stage and which bindings
+  std::map<std::pair<VkDescriptorSetLayout, VkDescriptorSetLayout>, VkPipelineLayout> layouts_;
+  uint32_t uniformLimit_ = 65536;
   Frame frames_[3];
   int frame_ = 0;
   bool recording_ = false, rendering_ = false;
   Target renderingColor_, renderingDepth_;
   std::map<uint32_t, Image> pictures_;              // by address in the program's memory
-  std::map<std::string, VkPipeline> pipelines_;
+  std::map<std::string, Way> pipelines_;
   Image tv_, gamepad_;
   std::string complaints_, about_;
   uint32_t swaps_ = 0, shown_ = 0;
@@ -191,6 +199,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13, {}};
     vk.GetPhysicalDeviceFeatures2(c, &f);
+    uniformLimit_ = std::min(65536u, p.limits.maxUniformBufferRange);
     if (!f13.dynamicRendering) { why = std::string(p.deviceName) + " cannot do dynamic rendering"; continue; }
     vk.GetPhysicalDeviceQueueFamilyProperties(c, &n, nullptr);
     std::vector<VkQueueFamilyProperties> families(n);
@@ -215,6 +224,9 @@ std::string Vulkan::start(const VulkanOptions& options) {
   const char* swapchain = "VK_KHR_swapchain";
   VkDeviceCreateInfo device{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &want};
   device.queueCreateInfoCount = 1; device.pQueueCreateInfos = &queue;
+  VkPhysicalDeviceFeatures basic{};
+  basic.robustBufferAccess = VK_TRUE;  // reading behind the end of a uniform block must not crash the chip. Every Vulkan device can do this
+  device.pEnabledFeatures = &basic;
   if (surface_) device.enabledExtensionCount = 1, device.ppEnabledExtensionNames = &swapchain;
   TRY(check(vk.CreateDevice(chip_, &device, nullptr, &device_), "starting the graphics chip"));
 #define LOAD_DEVICE(f) if (!(vk.f = reinterpret_cast<PFN_vk##f>(vk.GetDeviceProcAddr(device_, "vk" #f)))) return "Vulkan has no vk" #f;
@@ -232,10 +244,6 @@ std::string Vulkan::start(const VulkanOptions& options) {
     VkSemaphoreCreateInfo s{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     TRY(check(vk.CreateSemaphore(device_, &s, nullptr, &f.acquired), "making a semaphore"));
   }
-  const VkPushConstantRange settings{VK_SHADER_STAGE_VERTEX_BIT, 0, 4};
-  VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-  layout.pushConstantRangeCount = 1; layout.pPushConstantRanges = &settings;
-  TRY(check(vk.CreatePipelineLayout(device_, &layout, nullptr, &layout_), "making a pipeline layout"));
   return "";
 }
 
@@ -245,14 +253,16 @@ Vulkan::~Vulkan() {
     destroySwapchain();
     for (auto& [address, i] : pictures_) destroy(i);
     destroy(tv_); destroy(gamepad_);
-    for (auto& [key, p] : pipelines_) vk.DestroyPipeline(device_, p, nullptr);
+    for (auto& [key, p] : pipelines_) vk.DestroyPipeline(device_, p.pipeline, nullptr);
     for (Frame& f : frames_) {
       for (Buffer& b : f.data) destroy(b);
       for (Image& i : f.old) destroy(i);
+      for (VkDescriptorPool p : f.pools) vk.DestroyDescriptorPool(device_, p, nullptr);
       vk.DestroyFence(device_, f.done, nullptr);
       vk.DestroySemaphore(device_, f.acquired, nullptr);
     }
-    vk.DestroyPipelineLayout(device_, layout_, nullptr);
+    for (auto& [key, l] : layouts_) vk.DestroyPipelineLayout(device_, l, nullptr);
+    for (auto& [key, l] : setLayouts_) vk.DestroyDescriptorSetLayout(device_, l, nullptr);
     vk.DestroyCommandPool(device_, pool_, nullptr);
     vk.DestroyDevice(device_, nullptr);
   }
@@ -328,6 +338,8 @@ std::string Vulkan::waitFor(Frame& f) {
   TRY(check(r, "waiting for the graphics chip"));
   f.running = false;
   for (Buffer& b : f.data) b.used = 0;
+  for (VkDescriptorPool p : f.pools) TRY(check(vk.ResetDescriptorPool(device_, p, 0), "emptying a descriptor pool"));
+  f.pool = 0;
   for (Image& i : f.old) destroy(i);
   f.old.clear();
   return "";
@@ -419,14 +431,14 @@ std::string Vulkan::upload(const void* data, size_t size, VkBuffer& buffer, VkDe
   auto b = std::find_if(all.begin(), all.end(), [&](const Buffer& x) { return x.used + size <= x.size; });
   if (b == all.end()) {
     Buffer fresh;
-    TRY(makeBuffer(std::max<VkDeviceSize>(4 << 20, size), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, fresh));
+    TRY(makeBuffer(std::max<VkDeviceSize>(4 << 20, size), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, fresh));
     all.push_back(fresh);
     b = all.end() - 1;
   }
   memcpy(static_cast<uint8_t*>(b->memory.at) + b->used, data, size);
   buffer = b->buffer;
   offset = b->used;
-  b->used = (b->used + size + 63) & ~VkDeviceSize(63);
+  b->used = (b->used + size + 255) & ~VkDeviceSize(255);  // no chip needs uniform numbers at a rounder place than this
   return "";
 }
 
@@ -445,31 +457,106 @@ VkBlendFactor factor(uint32_t f, bool& known) {
   return VK_BLEND_FACTOR_ZERO;
 }
 
-std::string Vulkan::pipeline(const Draw& d, VkPipeline& out) {
+std::string Vulkan::setLayout(uint32_t stage, const Shader& s, VkDescriptorSetLayout& out) {
+  const uint32_t which = s.blocks | (s.registers ? 1u << REGISTER_BINDING : 0);
+  VkDescriptorSetLayout& l = setLayouts_[{stage, which}];
+  if (!l) {
+    std::vector<VkDescriptorSetLayoutBinding> all;
+    for (uint32_t n = 0; n <= REGISTER_BINDING; n++) if (which >> n & 1) all.push_back({n, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VkShaderStageFlags(stage ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT), nullptr});
+    VkDescriptorSetLayoutCreateInfo i{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    i.bindingCount = uint32_t(all.size()); i.pBindings = all.data();
+    TRY(check(vk.CreateDescriptorSetLayout(device_, &i, nullptr, &l), "describing what a shader reads"));
+  }
+  out = l;
+  return "";
+}
+std::string Vulkan::bindUniforms(const Draw& d, const Way& way) {
+  if (d.uniforms.empty()) return "";
+  Frame& f = frames_[frame_];
+  VkDescriptorSet sets[2];
+  for (int k = 0;; k++) {
+    if (f.pool == f.pools.size()) {
+      const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4096};
+      VkDescriptorPoolCreateInfo p{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+      p.maxSets = 1024; p.poolSizeCount = 1; p.pPoolSizes = &size;
+      VkDescriptorPool fresh;
+      TRY(check(vk.CreateDescriptorPool(device_, &p, nullptr, &fresh), "making a descriptor pool"));
+      f.pools.push_back(fresh);
+    }
+    VkDescriptorSetAllocateInfo a{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, f.pools[f.pool], 2, way.sets};
+    const VkResult r = vk.AllocateDescriptorSets(device_, &a, sets);
+    if (r == VK_SUCCESS) break;
+    if (k || (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL)) return check(r, "making a descriptor set");
+    f.pool++;  // this one is full
+  }
+  std::vector<VkDescriptorBufferInfo> places(d.uniforms.size());
+  std::vector<VkWriteDescriptorSet> writes;
+  for (size_t n = 0; n < d.uniforms.size(); n++) {
+    const Uniform& u = d.uniforms[n];
+    places[n].range = std::min(u.size, uniformLimit_);
+    TRY(upload(u.data, places[n].range, places[n].buffer, places[n].offset));
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w.dstSet = sets[u.stage]; w.dstBinding = u.binding; w.descriptorCount = 1; w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w.pBufferInfo = &places[n];
+    writes.push_back(w);
+  }
+  vk.UpdateDescriptorSets(device_, uint32_t(writes.size()), writes.data(), 0, nullptr);
+  vk.CmdBindDescriptorSets(commands(), VK_PIPELINE_BIND_POINT_GRAPHICS, way.layout, 0, 2, sets, 0, nullptr);
+  return "";
+}
+
+VkFormat vertexFormat(const Attribute& a) {
+  static constexpr VkFormat ALL[3][3][5] = {  // 8, 16, 32 bits; 1, 2, 4 parts; Unorm, Snorm, Uint, Sint, Float
+    {{VK_FORMAT_R8_UNORM, VK_FORMAT_R8_SNORM, VK_FORMAT_R8_UINT, VK_FORMAT_R8_SINT, VK_FORMAT_UNDEFINED},
+     {VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8_SNORM, VK_FORMAT_R8G8_UINT, VK_FORMAT_R8G8_SINT, VK_FORMAT_UNDEFINED},
+     {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SNORM, VK_FORMAT_R8G8B8A8_UINT, VK_FORMAT_R8G8B8A8_SINT, VK_FORMAT_UNDEFINED}},
+    {{VK_FORMAT_R16_UNORM, VK_FORMAT_R16_SNORM, VK_FORMAT_R16_UINT, VK_FORMAT_R16_SINT, VK_FORMAT_R16_SFLOAT},
+     {VK_FORMAT_R16G16_UNORM, VK_FORMAT_R16G16_SNORM, VK_FORMAT_R16G16_UINT, VK_FORMAT_R16G16_SINT, VK_FORMAT_R16G16_SFLOAT},
+     {VK_FORMAT_R16G16B16A16_UNORM, VK_FORMAT_R16G16B16A16_SNORM, VK_FORMAT_R16G16B16A16_UINT, VK_FORMAT_R16G16B16A16_SINT, VK_FORMAT_R16G16B16A16_SFLOAT}},
+    {{VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, VK_FORMAT_R32_UINT, VK_FORMAT_R32_SINT, VK_FORMAT_R32_SFLOAT},
+     {VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32_SINT, VK_FORMAT_R32G32_SFLOAT},
+     {VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R32G32B32A32_SINT, VK_FORMAT_R32G32B32A32_SFLOAT}}};
+  if (a.parts == 3) return a.kind == Attribute::Uint ? VK_FORMAT_R32G32B32_UINT : a.kind == Attribute::Sint ? VK_FORMAT_R32G32B32_SINT : VK_FORMAT_R32G32B32_SFLOAT;
+  return ALL[a.bits / 16][a.parts / 2][a.kind];
+}
+
+std::string Vulkan::pipeline(const Draw& d, Way& out) {
   std::string key;
   auto add = [&](const auto& v) { key.append(reinterpret_cast<const char*>(&v), sizeof v); };
-  add(d.vertexShader); add(d.pixelShader); add(d.primitive); add(d.stride); add(d.color.pixels); add(d.depth.pixels); add(d.channels);
+  add(d.vertexShader); add(d.pixelShader); add(d.primitive); add(d.stride); add(d.instanceStride); add(d.color.pixels); add(d.depth.pixels); add(d.channels);
   add(d.blend ? d.blendControl : ~0u);
   add(uint32_t(d.depthTest) | uint32_t(d.depthWrite) << 1 | d.depthCompare << 2 | uint32_t(d.cullFront) << 5 | uint32_t(d.cullBack) << 6 | uint32_t(d.clockwise) << 7);
   for (const Attribute& a : d.attributes) add(a);
-  VkPipeline& p = pipelines_[key];
-  if (p) { out = p; return ""; }
+  Way& p = pipelines_[key];
+  if (p.pipeline) { out = p; return ""; }
+  TRY(setLayout(0, *d.vertexShader, p.sets[0]));
+  TRY(setLayout(1, *d.pixelShader, p.sets[1]));
+  VkPipelineLayout& layout = layouts_[{p.sets[0], p.sets[1]}];
+  if (!layout) {
+    const VkPushConstantRange settings[] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 8}, {VK_SHADER_STAGE_FRAGMENT_BIT, PIXEL_CONSTANTS, 4}};
+    VkPipelineLayoutCreateInfo l{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    l.setLayoutCount = 2; l.pSetLayouts = p.sets;
+    l.pushConstantRangeCount = 2; l.pPushConstantRanges = settings;
+    TRY(check(vk.CreatePipelineLayout(device_, &l, nullptr, &layout), "making a pipeline layout"));
+  }
+  p.layout = layout;
 
   VkPipelineShaderStageCreateInfo stages[2]{};
   VkShaderModule modules[2]{};
   struct Clean { Vulkan& v; VkShaderModule* m; ~Clean() { for (int k = 0; k < 2; k++) v.vk.DestroyShaderModule(v.device_, m[k], nullptr); } } clean{*this, modules};
   for (int k = 0; k < 2; k++) {
     VkShaderModuleCreateInfo m{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    m.codeSize = 4 * (k ? d.pixelShaderWords : d.vertexShaderWords);
-    m.pCode = k ? d.pixelShader : d.vertexShader;
+    const std::vector<uint32_t>& code = (k ? d.pixelShader : d.vertexShader)->code;
+    m.codeSize = 4 * code.size();
+    m.pCode = code.data();
     TRY(check(vk.CreateShaderModule(device_, &m, nullptr, &modules[k]), "loading a shader"));
     stages[k] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, k ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT, modules[k], "main", nullptr};
   }
-  static constexpr VkFormat FORMATS[] = {VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SNORM};
   std::vector<VkVertexInputAttributeDescription> attributes;
-  for (const Attribute& a : d.attributes) attributes.push_back({a.slot, 0, FORMATS[uint32_t(a.data)], a.offset});
-  const VkVertexInputBindingDescription binding{0, d.stride, VK_VERTEX_INPUT_RATE_VERTEX};
-  VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, nullptr, 0, 1, &binding, uint32_t(attributes.size()), attributes.data()};
+  for (const Attribute& a : d.attributes) attributes.push_back({a.slot, a.perInstance, vertexFormat(a), a.offset});
+  std::vector<VkVertexInputBindingDescription> bindings;
+  if (d.stride) bindings.push_back({0, d.stride, VK_VERTEX_INPUT_RATE_VERTEX});
+  if (d.instanceStride) bindings.push_back({1, d.instanceStride, VK_VERTEX_INPUT_RATE_INSTANCE});
+  VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, nullptr, 0, uint32_t(bindings.size()), bindings.data(), uint32_t(attributes.size()), attributes.data()};
   VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, nullptr, 0, d.primitive == 6 ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_FALSE};
   VkPipelineViewportStateCreateInfo view{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
   view.viewportCount = view.scissorCount = 1;
@@ -507,8 +594,8 @@ std::string Vulkan::pipeline(const Draw& d, VkPipeline& out) {
   g.stageCount = 2; g.pStages = stages;
   g.pVertexInputState = &input; g.pInputAssemblyState = &assembly; g.pViewportState = &view; g.pRasterizationState = &raster; g.pMultisampleState = &samples;
   g.pDepthStencilState = &depth; g.pColorBlendState = &colors; g.pDynamicState = &dynamic;
-  g.layout = layout_;
-  TRY(check(vk.CreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &g, nullptr, &p), "preparing a way of drawing"));
+  g.layout = p.layout;
+  TRY(check(vk.CreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &g, nullptr, &p.pipeline), "preparing a way of drawing"));
   out = p;
   return "";
 }
@@ -516,11 +603,12 @@ std::string Vulkan::pipeline(const Draw& d, VkPipeline& out) {
 std::string Vulkan::draw(const Draw& d) {
   if (d.depth.address == d.color.address) return "this program cannot draw yet: color and depth in the same place";
   TRY(begin());
-  VkPipeline way = VK_NULL_HANDLE;
+  Way way;
   TRY(pipeline(d, way));
-  VkBuffer vertexBuffer, indexBuffer = VK_NULL_HANDLE;
-  VkDeviceSize vertexAt, indexAt = 0;
-  TRY(upload(d.vertices.data(), d.vertices.size(), vertexBuffer, vertexAt));
+  VkBuffer vertexBuffer = VK_NULL_HANDLE, instanceBuffer = VK_NULL_HANDLE, indexBuffer = VK_NULL_HANDLE;
+  VkDeviceSize vertexAt = 0, instanceAt = 0, indexAt = 0;
+  if (d.stride) TRY(upload(d.vertices.data(), d.vertices.size(), vertexBuffer, vertexAt));
+  if (d.instanceStride) TRY(upload(d.perInstance.data(), d.perInstance.size(), instanceBuffer, instanceAt));
   if (!d.indices.empty()) TRY(upload(d.indices.data(), 4 * d.indices.size(), indexBuffer, indexAt));
   Image *color, *depth = nullptr;
   TRY(picture(d.color, color));
@@ -543,7 +631,8 @@ std::string Vulkan::draw(const Draw& d) {
     renderingColor_ = d.color; renderingDepth_ = d.depth;
   }
   VkCommandBuffer list = commands();
-  vk.CmdBindPipeline(list, VK_PIPELINE_BIND_POINT_GRAPHICS, way);
+  vk.CmdBindPipeline(list, VK_PIPELINE_BIND_POINT_GRAPHICS, way.pipeline);
+  TRY(bindUniforms(d, way));
   const VkViewport view{d.viewport[0], d.viewport[1], d.viewport[2], d.viewport[3], std::clamp(d.viewport[4], 0.0f, 1.0f), std::clamp(d.viewport[5], 0.0f, 1.0f)};
   vk.CmdSetViewport(list, 0, 1, &view);
   VkRect2D box{{d.scissor[0], d.scissor[1]}, {uint32_t(d.scissor[2]), uint32_t(d.scissor[3])}};
@@ -553,9 +642,11 @@ std::string Vulkan::draw(const Draw& d) {
   }
   vk.CmdSetScissor(list, 0, 1, &box);
   vk.CmdSetBlendConstants(list, d.blendColor.data());
-  const float half = d.halfZ ? 1 : 0;
-  vk.CmdPushConstants(list, layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, 4, &half);
-  vk.CmdBindVertexBuffers(list, 0, 1, &vertexBuffer, &vertexAt);
+  const struct { float half; uint32_t first; } settings{d.halfZ ? 1.0f : 0.0f, d.firstVertex};
+  vk.CmdPushConstants(list, way.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 8, &settings);
+  vk.CmdPushConstants(list, way.layout, VK_SHADER_STAGE_FRAGMENT_BIT, PIXEL_CONSTANTS, 4, &d.alphaReference);
+  if (vertexBuffer) vk.CmdBindVertexBuffers(list, 0, 1, &vertexBuffer, &vertexAt);
+  if (instanceBuffer) vk.CmdBindVertexBuffers(list, 1, 1, &instanceBuffer, &instanceAt);
   if (d.indices.empty()) vk.CmdDraw(list, d.count, d.instances, 0, 0);
   else {
     vk.CmdBindIndexBuffer(list, indexBuffer, indexAt, VK_INDEX_TYPE_UINT32);

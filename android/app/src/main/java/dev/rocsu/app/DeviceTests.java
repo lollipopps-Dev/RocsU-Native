@@ -71,21 +71,26 @@ class DeviceTests {
             }
             return "10 starts reached the first graphics call";
         });
-        test("What our triangle program tells the graphics chip", () -> {
-            String triangle = new File(files, "triangle.rpx").getPath();
-            File build = new File(work, "triangle.rocsu"), drawn = new File(work, "drawn.txt");
-            start("rocsu-cli", "build", triangle, build.getPath());
-            start("rocsu-cli", "play", triangle, build.getPath(), "messages", "graphics=record:" + drawn.getPath());
-            StringBuilder s = new StringBuilder();
-            for (byte b : java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(drawn.toPath()))) s.append(String.format("%02x", b));
-            if (!lastLine(read(new File(files, "triangle.expected"))).startsWith(s.toString())) throw new Failed("different from Linux");
-            return "the same as on Linux";
-        });
-        test("Vulkan draws the right picture", () -> {
-            String out = start("rocsu-cli", "play", new File(files, "triangle.rpx").getPath(), new File(work, "triangle.rocsu").getPath(), "messages", "graphics=vulkan", "compare=200:" + new File(files, "triangle.ppm").getPath());
-            for (String line : out.split("\n")) if (line.startsWith("picture 200 is right")) return line;
-            throw new Failed(shorten(out));
-        });
+        for (String program : new String[] {"triangle", "cube"}) {
+            int still = program.equals("triangle") ? 200 : 150;  // the number of a picture that does not move
+            String rpxOf = new File(files, program + ".rpx").getPath();
+            File build = new File(work, program + ".rocsu"), drawn = new File(work, "drawn.txt");
+            test("What our " + program + " program tells the graphics chip", () -> {
+                start("rocsu-cli", "build", rpxOf, build.getPath());
+                start("rocsu-cli", "play", rpxOf, build.getPath(), "messages", "graphics=record:" + drawn.getPath());
+                StringBuilder s = new StringBuilder();
+                for (byte b : java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(drawn.toPath()))) s.append(String.format("%02x", b));
+                if (!lastLine(read(new File(files, program + ".expected"))).startsWith(s.toString())) throw new Failed("different from Linux");
+                return "the same as on Linux";
+            });
+            test("Vulkan draws the right picture, " + program, () -> {
+                String out = start("rocsu-cli", "play", rpxOf, build.getPath(), "messages", "graphics=vulkan", "compare=" + still + ":" + new File(files, program + ".ppm").getPath());
+                for (String line : out.split("\n")) if (line.startsWith("picture " + still + " is right")) return line;
+                throw new Failed(shorten(out));
+            });
+        }
+        test("Translated shaders calculate right on this graphics chip", () -> start("test_shader", "draw").trim().replace("\n", "\n    "));
+        test("Damaged shaders", () -> lastLine(start("test_shader", "damaged")));
         report.accept("\n" + (failed == 0 ? "ALL " + passed + " TESTS PASSED" : failed + " TESTS FAILED, " + passed + " passed"));
         return failed == 0;
     }

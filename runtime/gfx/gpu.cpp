@@ -5,7 +5,6 @@
 #include "../../core/ppc/state.h"
 #include "../../core/translator/sha256.h"
 #include "registers.h"
-#include "known_shaders.inc"
 
 namespace rocsu::gfx {
 
@@ -17,12 +16,6 @@ static std::string sha(const void* p, size_t n) {
   sha256(static_cast<const uint8_t*>(p), n, h);
   for (int k = 0; k < 32; k++) snprintf(s + 2 * k, 3, "%02x", h[k]);
   return s;
-}
-
-const KnownShader* findShader(const uint8_t* code, size_t size) {
-  const std::string h = sha(code, size);
-  for (const KnownShader& k : KNOWN_SHADERS) if (h == k.sha256) return &k;
-  return nullptr;
 }
 
 Pixels colorPixels(uint32_t f) { return f == 0x1A ? Pixels::Rgba8 : f == 0x41A ? Pixels::Rgba8Srgb : Pixels::None; }
@@ -76,6 +69,7 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
     switch (command) {
       case SET_CONFIG_REG: base = CONFIG_BASE; break;
       case SET_CONTEXT_REG: base = CONTEXT_BASE; break;
+      case SET_ALU_CONST: base = ALU_BASE; break;
       case SET_RESOURCE: base = RESOURCE_BASE; break;
       case SET_CTL_CONST: base = CTL_BASE; break;
       case INDEX_TYPE: indexType_ = a[0]; break;
@@ -114,59 +108,153 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
 }
 
 // The program for reading vertices ("fetch shader") says where each input comes from. We read it and do the work ourselves.
-std::string Gpu::vertices(Draw& d, uint32_t lowest, uint32_t number) {
+std::string Gpu::readFetchShader(VertexState& state, std::vector<Input>& inputs) {
   const uint32_t code = regs_[SQ_PGM_START_FS] << 8, size = regs_[SQ_PGM_START_FS + 1] << 3;
   if (!code || size < 8 || size > 4096 || uint64_t(code) + size > 1ull << 32) return "a draw without a description of its vertices";
   auto word = [&](uint32_t at) { uint32_t v = 0; if (at + 4 <= size) memcpy(&v, mem_ + code + at, 4); return v; };  // these programs are little-endian
-  struct Input { Attribute to; uint32_t buffer, offset, stride, size, bytes, swap; };
-  std::vector<Input> inputs;
   for (uint32_t cf = 0;; cf += 8) {
     if (cf + 8 > size) return "the description of the vertices has no end";
     const uint32_t kind = word(cf + 4) >> 23 & 0x7F, at = word(cf) * 8;
-    if (kind == 0x14) break;  // return
+    if (kind == 0x14) return "";  // return
     if (kind != 2 && kind != 3) return notYet("a fetch shader with step " + hex(kind));
     for (uint32_t k = 0; k <= ((word(cf + 4) >> 10 & 7) | (word(cf + 4) >> 16 & 8)); k++) {
       const uint32_t w0 = word(at + 16 * k), w1 = word(at + 16 * k + 4), w2 = word(at + 16 * k + 8);
       if ((w0 & 31) != 1) return notYet("a fetch shader with instruction " + hex(w0 & 31));
-      if ((w0 >> 5 & 3) || (w0 >> 24 & 3)) return notYet("vertices that belong to an instance");
       Input in{};
-      const uint32_t location = w1 & 0xFF, format = w1 >> 22 & 0x3F, numbers = w1 >> 28 & 3, isSigned = w1 >> 30 & 1;
+      const uint32_t type = w0 >> 5 & 3, step = w0 >> 24 & 3, location = w1 & 0xFF, format = w1 >> 22 & 0x3F, numbers = w1 >> 28 & 3, isSigned = w1 >> 30 & 1;
+      if (type > 1 || (type == 0) != (step == 0)) return notYet("vertices that are counted in another way");
+      if (type) in.every = step == 3 ? 1 : std::max(1u, regs_[VGT_INSTANCE_STEP_RATE_0 + step - 1]);  // the same data for this many instances
       uint32_t slot = 0;
       while (slot < 32 && regs_[SQ_VTX_SEMANTIC_0 + slot] != location) slot++;
       if (slot == 32) continue;  // the shader does not use it
-      uint32_t parts = 0;
-      auto is = [&](uint32_t f, bool whole, VertexData v, uint32_t bytes, uint32_t n) { if (format == f && (numbers == 2 || !whole)) in.to.data = v, in.bytes = bytes, parts = n; };
-      is(0x0E, false, VertexData::Float1, 4, 1); is(0x1E, false, VertexData::Float2, 8, 2); is(0x30, false, VertexData::Float3, 12, 3); is(0x23, false, VertexData::Float4, 16, 4);
-      is(0x10, false, VertexData::Half2, 4, 2); is(0x20, false, VertexData::Half4, 8, 4);
-      if (format == 0x1A && numbers == 0) in.to.data = isSigned ? VertexData::Snorm8x4 : VertexData::Unorm8x4, in.bytes = 4, parts = 4;
-      if (!parts) return notYet("vertex format " + hex(format) + "/" + hex(numbers));
-      for (uint32_t c = 0; c < 4; c++) {  // Vulkan fills up missing parts with 0, 0, 0, 1 and cannot swap them
-        const uint32_t from = w1 >> (9 + 3 * c) & 7;
-        if (from != (c < parts ? c : c == 3 ? 5u : 4u) && !(c >= parts && from == c)) return notYet("vertices with parts in another order");
+      VertexInput& v = state.inputs[slot];
+      if (v.kind) continue;
+      Attribute& a = in.to;
+      switch (format) {
+        case 0x01: a.bits = 8; a.parts = 1; break;   case 0x07: a.bits = 8; a.parts = 2; break;   case 0x1A: a.bits = 8; a.parts = 4; break;
+        case 0x05: a.bits = 16; a.parts = 1; break;  case 0x0F: a.bits = 16; a.parts = 2; break;  case 0x1F: a.bits = 16; a.parts = 4; break;
+        case 0x06: a.bits = 16; a.parts = 1; a.kind = Attribute::Float; break; case 0x10: a.bits = 16; a.parts = 2; a.kind = Attribute::Float; break; case 0x20: a.bits = 16; a.parts = 4; a.kind = Attribute::Float; break;
+        case 0x0D: a.bits = 32; a.parts = 1; break;  case 0x1D: a.bits = 32; a.parts = 2; break;  case 0x2F: a.bits = 32; a.parts = 3; break;  case 0x22: a.bits = 32; a.parts = 4; break;
+        case 0x0E: a.bits = 32; a.parts = 1; a.kind = Attribute::Float; break; case 0x1E: a.bits = 32; a.parts = 2; a.kind = Attribute::Float; break;
+        case 0x30: a.bits = 32; a.parts = 3; a.kind = Attribute::Float; break; case 0x23: a.bits = 32; a.parts = 4; a.kind = Attribute::Float; break;
+        case 0x19: a.bits = 10; a.parts = 4; break;
       }
-      in.to.slot = slot;
+      if (!a.parts || numbers == 3 || (a.bits == 32 && a.kind != Attribute::Float && numbers == 0)) return notYet("vertex format " + hex(format) + "/" + hex(numbers));
+      if (a.bits == 10) {
+        v.kind = VertexInput::Packed + (numbers == 1 ? (isSigned ? VertexInput::Sint : VertexInput::Uint) : numbers == 2 ? (isSigned ? VertexInput::SintToFloat : VertexInput::UintToFloat) : isSigned ? PACKED_SIGNED_ONE - VertexInput::Packed : VertexInput::Float);
+        a.bits = 32; a.parts = 1; a.kind = Attribute::Uint;
+        in.bytes = 4;
+      } else {
+        in.bytes = a.bits / 8 * a.parts;
+        if (a.kind == Attribute::Float || numbers == 0) v.kind = VertexInput::Float;
+        else if (numbers == 1) v.kind = isSigned ? VertexInput::Sint : VertexInput::Uint;
+        else v.kind = isSigned ? VertexInput::SintToFloat : VertexInput::UintToFloat;
+        if (a.kind != Attribute::Float) a.kind = numbers == 0 ? (isSigned ? Attribute::Snorm : Attribute::Unorm) : isSigned ? Attribute::Sint : Attribute::Uint;
+      }
+      const uint32_t parts = format == 0x19 ? 4 : a.parts;
+      for (uint32_t c = 0; c < 4; c++) {
+        const uint32_t from = w1 >> (9 + 3 * c) & 7;
+        if (from == 6) return "a part of a vertex that does not exist";
+        v.order[c] = from < 4 && from >= parts ? (from == 3 ? 5 : 4) : from;  // missing parts are 0, 0, 1
+      }
+      a.slot = slot;
+      a.perInstance = type;
       in.offset = w2 & 0xFFFF;
       in.swap = w2 >> 16 & 3;
       const uint32_t buffer = (w0 >> 8 & 0xFF) - 0xA0;
       if (buffer > 15) return "a vertex buffer that does not exist";
       const uint32_t* r = &regs_[VERTEX_BUFFERS + 7 * buffer];
       in.buffer = r[0]; in.size = r[1] + 1; in.stride = r[2] >> 11 & 0xFFFF;
-      in.to.offset = d.stride;
-      d.stride += in.bytes;
       inputs.push_back(in);
     }
   }
-  if (inputs.empty()) return notYet("a draw without vertex buffers");
-  d.vertices.assign(size_t(d.stride) * number, 0);
+}
+void Gpu::collect(Draw& d, const std::vector<Input>& inputs, uint32_t lowest, uint32_t number) {
   for (const Input& in : inputs) {
+    uint32_t& stride = in.to.perInstance ? d.instanceStride : d.stride;
     d.attributes.push_back(in.to);
-    for (uint32_t v = 0; v < number; v++) {
-      const uint64_t from = uint64_t(lowest + v) * in.stride + in.offset;
+    d.attributes.back().offset = stride;
+    stride += (in.bytes + 3) & ~3u;
+  }
+  d.vertices.assign(size_t(d.stride) * number, 0);
+  d.perInstance.assign(size_t(d.instanceStride) * d.instances, 0);
+  for (size_t n = 0; n < inputs.size(); n++) {
+    const Input& in = inputs[n];
+    const Attribute& a = d.attributes[n];
+    const uint32_t unit = in.swap == 1 ? 2 : in.swap == 2 ? 4 : 1, stride = a.perInstance ? d.instanceStride : d.stride;
+    std::vector<uint8_t>& all = a.perInstance ? d.perInstance : d.vertices;
+    for (uint32_t v = 0, count = a.perInstance ? d.instances : number; v < count; v++) {
+      const uint64_t from = uint64_t(a.perInstance ? v / in.every : lowest + v) * in.stride + in.offset;
       if (from + in.bytes > in.size || in.buffer + from + in.bytes > 1ull << 32) continue;  // outside of the buffer: zero
-      uint8_t* to = &d.vertices[size_t(v) * d.stride + in.to.offset];
+      uint8_t* to = &all[size_t(v) * stride + a.offset];
       memcpy(to, mem_ + in.buffer + from, in.bytes);
-      const uint32_t unit = in.swap == 1 ? 2 : in.swap == 2 ? 4 : 1;
       for (uint32_t k = 0; k + unit <= in.bytes; k += unit) std::reverse(to + k, to + k + unit);
+    }
+  }
+}
+
+std::string Gpu::shader(uint32_t start, const char* kind, const VertexState* vertex, const PixelState* pixel, const Shader*& out) {
+  const uint32_t at = regs_[start] << 8, size = regs_[start + 1] << 3;
+  if (!at || !size || size > 1 << 20 || uint64_t(at) + size > 1ull << 32) return std::string("a draw without a ") + kind + " shader";
+  Program*& p = places_[uint64_t(at) << 32 | size];
+  if (!p || memcmp(p->code.data(), mem_ + at, size)) {
+    const std::string print = sha(mem_ + at, size);
+    p = &programs_[print];
+    if (p->code.empty()) p->code.assign(mem_ + at, mem_ + at + size), p->name = print.substr(0, 16);
+  }
+  std::string key(vertex ? "v" : "p");
+  if (vertex) key.append(reinterpret_cast<const char*>(vertex), sizeof *vertex); else key.append(reinterpret_cast<const char*>(pixel), sizeof *pixel);
+  std::unique_ptr<Shader>& s = p->forms[key];
+  if (!s) {
+    s = std::make_unique<Shader>();
+    s->name = p->name;
+    if (std::string e = vertex ? translateVertexShader(p->code.data(), size, *vertex, *s) : translatePixelShader(p->code.data(), size, *pixel, *s); !e.empty()) { s.reset(); return e + ". It is the " + kind + " shader " + p->name; }
+  }
+  out = s.get();
+  return "";
+}
+
+std::string Gpu::shaders(Draw& d, const VertexState& state) {
+  static_assert(sizeof(VertexState) == 32 * 5 && sizeof(PixelInput) == 5 && sizeof(PixelState) == 1 + 32 * 5 + 8 + 4, "they are compared byte by byte");
+  const uint32_t outside = regs_[PA_CL_VS_OUT_CNTL], z = regs_[DB_SHADER_CONTROL], in0 = regs_[SPI_PS_IN_CONTROL_0], in1 = regs_[SPI_PS_IN_CONTROL_1], alpha = regs_[SX_ALPHA_TEST_CONTROL];
+  if (regs_[PA_CL_VTE_CNTL] != 0x43F) return notYet("positions that are already points of the screen");
+  if (outside & 0xFFFF) return notYet("planes that cut off a drawing");
+  if (outside & 7 << 18) return notYet("vertices that choose their picture");
+  if (z & 0x102) return notYet("a stencil value for every point");
+  if (in0 >> 15 & 15) return notYet("points with a place inside of them");
+  if (std::string e = shader(SQ_PGM_START_VS, "vertex", &state, nullptr, d.vertexShader); !e.empty()) return e;
+
+  PixelState p;
+  p.inputs = std::min(32u, in0 & 0x3F);
+  const uint32_t given = (regs_[SPI_VS_OUT_CONFIG] >> 1 & 31) + 1;
+  for (uint32_t n = 0; n < p.inputs; n++) {
+    const uint32_t c = regs_[SPI_PS_INPUT_CNTL_0 + n];
+    PixelInput& in = p.input[n];
+    in.otherwise = c >> 8 & 3;
+    for (uint32_t k = 0; k < given && in.from == PixelInput::Nothing; k++) if ((regs_[SPI_VS_OUT_ID_0 + k / 4] >> 8 * (k & 3) & 0xFF) == (c & 0xFF) && d.vertexShader->outputs >> k & 1) in.from = uint8_t(k);
+    if (in.from != PixelInput::Nothing) in.flat = c >> 10 & 1, in.linear = c >> 12 & 1, in.centroid = c >> 11 & 1, in.otherwise = 0;
+  }
+  if (in0 & 1 << 8) {
+    const uint32_t n = in0 >> 10 & 31;
+    p.inputs = std::max<uint8_t>(p.inputs, uint8_t(n + 1));
+    p.input[n] = {PixelInput::Position};
+  }
+  if (in1 & 1 << 8) p.face = in1 >> 11 & 1 ? 2 : 1, p.facePart = in1 >> 9 & 3, p.faceRegister = in1 >> 12 & 31;
+  p.color.fill(0xFF);  // the first color of the shader goes to the first picture that takes one, and so on
+  for (uint32_t n = 0, next = 0; n < 8; n++) if (regs_[CB_SHADER_MASK] >> 4 * n & 15) p.color[next++] = n ? 0xFF : 0;  // there is only one picture so far
+  if (alpha & 8) p.alphaTest = alpha & 7, d.alphaReference = asFloat(regs_[SX_ALPHA_REF]);
+  if (std::string e = shader(SQ_PGM_START_PS, "pixel", nullptr, &p, d.pixelShader); !e.empty()) return e;
+
+  for (uint32_t stage = 0; stage < 2; stage++) {
+    const Shader& s = stage ? *d.pixelShader : *d.vertexShader;
+    if (s.registers) d.uniforms.push_back({stage, REGISTER_BINDING, reinterpret_cast<const uint8_t*>(&regs_[stage ? PIXEL_CONSTANTS_START : VERTEX_CONSTANTS_START]), 16 * s.registers});
+    for (uint32_t n = 0; n < 16; n++) {
+      if (!(s.blocks >> n & 1)) continue;
+      const uint32_t* r = &regs_[(stage ? PIXEL_BLOCKS : VERTEX_BLOCKS) + 7 * n];
+      const uint32_t size = std::min(r[1], 0xFFFFu) + 1;
+      if (!r[0]) return "a shader needs uniform block " + std::to_string(n) + ", but the program did not set it";
+      if (uint64_t(r[0]) + size > 1ull << 32) return "a uniform block outside of the memory";
+      d.uniforms.push_back({stage, n, mem_ + r[0], size});  // the program has already put these numbers in the chip's byte order
     }
   }
   return "";
@@ -178,7 +266,6 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
   Draw d{};
   const uint32_t clip = regs_[PA_CL_CLIP_CNTL], mode = regs_[PA_SU_SC_MODE_CNTL], z = regs_[DB_DEPTH_CONTROL], control = regs_[CB_COLOR_CONTROL], mask = regs_[CB_TARGET_MASK];
   // Say no to everything that would change the picture and that we do not do yet.
-  if (regs_[SX_ALPHA_TEST_CONTROL] & 8) return notYet("alpha test");
   if (z & 1) return notYet("stencil test");
   if ((control >> 16 & 0xFF) != 0xCC) return notYet("logic operation " + hex(control >> 16 & 0xFF));
   if (mode & 0x3800) return notYet("polygon offset");
@@ -190,16 +277,12 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
   d.primitive = regs_[VGT_PRIMITIVE_TYPE];
   if (d.primitive != 4 && d.primitive != 6) return notYet("primitive type " + std::to_string(d.primitive));
 
-  auto shader = [&](uint32_t start, const char* kind, const uint32_t*& code, size_t& words) -> std::string {
-    const uint32_t at = regs_[start] << 8, size = regs_[start + 1] << 3;
-    if (!at || !size || size > 1 << 20 || uint64_t(at) + size > 1ull << 32) return std::string("a draw without a ") + kind + " shader";
-    const KnownShader* k = findShader(mem_ + at, size);
-    if (!k) return notYet(std::string("shaders are not translated yet (0.0.8). It is the ") + kind + " shader with SHA-256 " + sha(mem_ + at, size));
-    code = k->spirv; words = k->words; d.shaderName = k->name;
-    return "";
-  };
-  if (std::string e = shader(SQ_PGM_START_VS, "vertex", d.vertexShader, d.vertexShaderWords); !e.empty()) return e;
-  if (std::string e = shader(SQ_PGM_START_PS, "pixel", d.pixelShader, d.pixelShaderWords); !e.empty()) return e;
+  VertexState state;
+  std::vector<Input> inputs;
+  if (regs_[SQ_PGM_START_FS]) if (std::string e = readFetchShader(state, inputs); !e.empty()) return e;
+  if (std::string e = shaders(d, state); !e.empty()) return e;
+  if (d.vertexShader->readsVertices && !regs_[SQ_PGM_START_FS]) return "a draw without a description of its vertices";
+  if (!d.vertexShader->readsVertices) inputs.clear();
 
   d.color = color(0);
   if (!d.color.address) return notYet("a draw without a color buffer");
@@ -228,7 +311,8 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
     if (number > 1 << 24 || !number) return "indices that are too far apart";
     for (uint32_t& i : d.indices) i -= lowest;
   }
-  if (std::string e = vertices(d, first + lowest, number); !e.empty()) return e;
+  d.firstVertex = first + lowest;
+  collect(d, inputs, d.firstVertex, number);
 
   const float xs = asFloat(regs_[PA_CL_VPORT_XSCALE]), xo = asFloat(regs_[PA_CL_VPORT_XSCALE + 1]), ys = asFloat(regs_[PA_CL_VPORT_XSCALE + 2]), yo = asFloat(regs_[PA_CL_VPORT_XSCALE + 3]),
               zs = asFloat(regs_[PA_CL_VPORT_XSCALE + 4]), zo = asFloat(regs_[PA_CL_VPORT_XSCALE + 5]);
@@ -263,10 +347,13 @@ class Recorder : public Renderer {
     return "";
   }
   std::string draw(const Draw& d) override {
-    std::string s = std::string("draw ") + d.shaderName + " primitive " + std::to_string(d.primitive) + " count " + std::to_string(d.count) + " x" + std::to_string(d.instances) + " on " + text(d.color);
+    std::string s = std::string("draw ") + d.vertexShader->name + " " + d.pixelShader->name + " primitive " + std::to_string(d.primitive) + " count " + std::to_string(d.count) + " x" + std::to_string(d.instances) + " on " + text(d.color);
     if (d.depth.address) s += " with " + text(d.depth);
     s += "\n  vertices " + sha(d.vertices.data(), d.vertices.size()).substr(0, 16) + " size " + std::to_string(d.stride) + ":";
-    for (const Attribute& a : d.attributes) s += " " + std::to_string(a.slot) + "/" + std::to_string(a.offset) + "/" + std::to_string(uint32_t(a.data));
+    for (const Attribute& a : d.attributes) s += " " + std::to_string(a.slot) + "/" + std::to_string(a.offset) + "/" + std::to_string(a.bits) + "x" + std::to_string(a.parts) + "bBuif"[a.kind] + (a.perInstance ? "*" : "");
+    if (d.instanceStride) s += ", for each instance " + sha(d.perInstance.data(), d.perInstance.size()).substr(0, 16) + " size " + std::to_string(d.instanceStride);
+    if (!d.uniforms.empty()) s += "\n  uniforms";
+    for (const Uniform& u : d.uniforms) s += std::string(u.stage ? " p" : " v") + std::to_string(u.binding) + "/" + std::to_string(u.size) + "/" + sha(u.data, u.size).substr(0, 16);
     if (!d.indices.empty()) { s += ", indices"; for (size_t k = 0; k < std::min<size_t>(12, d.indices.size()); k++) s += " " + std::to_string(d.indices[k]); }
     s += "\n  viewport" + numbers(d.viewport.data(), 6) + (d.halfZ ? " halfZ" : "") + ", scissor";
     for (int32_t v : d.scissor) s += " " + std::to_string(v);

@@ -835,7 +835,7 @@ public class MainActivity extends Activity {
             show(Page.MORE);
         }));
         cards.add(new Card(this, Sign.Kind.DEVICE, "Test this device", notes.getString("deviceTest", "Not done yet"), "Runs all of RocsU's own tests here. It takes a few minutes.", this::testDevice, "Last result", notes.getString("deviceTest", "Not done yet")));
-        cards.add(new Card(this, Sign.Kind.PICTURE, "Test the graphics", notes.getString("graphicsTest", "Not done yet"), "Draws a turning triangle, then compares a still picture point by point with the right one.", this::testGraphics, "Last result", notes.getString("graphicsTest", "Not done yet")));
+        cards.add(new Card(this, Sign.Kind.PICTURE, "Test the graphics", notes.getString("graphicsTest", "Not done yet"), "Draws three turning cubes, then compares a still picture point by point with the right one.", this::testGraphics, "Last result", notes.getString("graphicsTest", "Not done yet")));
         cards.add(new Card(this, Sign.Kind.PROGRAMS, "Test programs", "Copy them to Documents", "Three small programs of our own, to try building and running without a game.", this::copySamples));
         cards.add(new Card(this, Sign.Kind.LOG, "Log", "Save or share it", "Everything RocsU did since you opened it. If something goes wrong, share this. It holds no game data.", () -> { game = null; show(Page.LOG); }));
         cards.add(new Card(this, Sign.Kind.ABOUT, "About", "Credits and licenses", "RocsU Native is free and open source, under the GPL-3.0 license.", () -> show(Page.ABOUT), "Made by", "Lollipopps-Dev"));
@@ -1343,7 +1343,7 @@ public class MainActivity extends Activity {
 
     /** One of our own test programs? */
     private boolean isOurs(File program) throws IOException {
-        for (String f : new String[] {"hello.rpx", "cancel.rpx", "triangle.rpx"})
+        for (String f : new String[] {"hello.rpx", "cancel.rpx", "triangle.rpx", "cube.rpx"})
             try (InputStream in = getAssets().open("tests/" + f)) { if (Arrays.equals(in.readAllBytes(), Files.readAllBytes(program.toPath()))) return true; }
         return false;
     }
@@ -1438,19 +1438,19 @@ public class MainActivity extends Activity {
         try (InputStream in = getAssets().open("tests/" + name)) { Files.copy(in, new File(to, name).toPath(), StandardCopyOption.REPLACE_EXISTING); }
     }
 
-    /** Our triangle program, on the screen. Its last picture must be exactly the one we calculated on Linux. */
+    /** Our cube program, on the screen. Its last picture must be exactly the one we calculated on Linux. */
     private void testGraphics() {
         begin("Testing the graphics");
         game = null;
-        File files = new File(getFilesDir(), "tests"), program = new File(files, "triangle.rpx"), build = new File(files, "triangle.rocsu");
+        File files = new File(getFilesDir(), "tests"), program = new File(files, "cube.rpx"), build = new File(files, "cube.rocsu");
         int[] code = {0};
         work(false, Page.OUTPUT, () -> {
-            unpack("triangle.rpx", files);
-            unpack("triangle.ppm", files);
+            unpack("cube.rpx", files);
+            unpack("cube.ppm", files);
             code[0] = newTool().run(this::addLater, "build", program.getPath(), build.getPath());
         }, () -> {
             if (noticeIsBad || code[0] != 0) { outputTitle = noticeIsBad ? notice : ended("Build", code[0]); show(Page.OUTPUT); return; }
-            onScreen("play", program.getPath(), build.getPath(), "messages", "graphics=vulkan", "compare=200:" + new File(files, "triangle.ppm").getPath());
+            onScreen("play", program.getPath(), build.getPath(), "messages", "graphics=vulkan", "compare=150:" + new File(files, "cube.ppm").getPath());
         });
     }
 

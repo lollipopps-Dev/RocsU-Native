@@ -106,11 +106,15 @@ repeated exactly. Tests pass `shuffle=<number>` to get another order. The progra
 - Everything runs on one thread for now, and every step waits for the one before it. A separate thread and finer waiting are for speed, later.
 - Anything the renderer does not know stops the program with its name. It never draws something else instead.
 - Vulkan 1.3 is needed. A program that draws runs on its own screen (`GameActivity`), in its own Android process, so a crash cannot close the app.
-- **Until 0.0.8** the only shaders are the two of our own test program, translated by hand (`runtime/gfx/shaders`) and found by fingerprint.
-- **Shaders:** adapt Cemu's Latte decompiler (MPL-2.0). It writes GLSL, which glslang turns into SPIR-V. decaf-emu
-  has a direct Latte → SPIR-V translator (GPL-3.0-or-later); it is our second choice and a useful cross-check.
+- **Shaders** are the small programs that run on the graphics chip. `runtime/gfx/shader.cpp` translates the console's (Latte, a relative of AMD's R700)
+  directly into SPIR-V, the form that Vulkan reads. The plan was to adapt Cemu's translator, which writes GLSL text that a second large library (glslang)
+  then turns into SPIR-V. We changed it in 0.0.8-a: one step instead of two is quicker on a handheld, needs no extra library, and is small enough to test
+  every calculation. Cemu's and decaf-emu's translators were read to learn how the chip behaves. The list of calculations is `shader_ops.def`.
+- An instruction the translator does not know stops the program with its name, never with a wrong picture.
+- The tests do not only trust our own reading of the chip: `scripts/make_test_shaders.py` lets LLVM, which has its own compiler for the R700, make shaders
+  from C, and the answers must be those of the same C code on the processor.
 - The final form of a shader depends on settings seen only during play. Shaders are therefore translated on
-  first use and saved. Expect stutter on a first play.
+  first use (saving them for the next start comes later). Expect stutter on a first play.
 - **Texture layout ("tiling"):** Wii U textures are shuffled in memory. Adapt Cemu's or decaf's unshuffling code.
 
 ### 8. Game files
