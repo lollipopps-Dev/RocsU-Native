@@ -16,7 +16,12 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.Display;
+import android.view.MotionEvent;
+import android.view.ViewGroup;
 import android.view.ViewGroup.LayoutParams;
+import android.view.animation.AccelerateInterpolator;
+import android.view.animation.DecelerateInterpolator;
 import android.view.ViewOutlineProvider;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -53,8 +58,12 @@ public class MainActivity extends Activity {
 
     // The screen
     private Page page = Page.HOME;
-    private LinearLayout column;
+    private FrameLayout stage;    // holds the page, and for a moment also the page that leaves
+    private LinearLayout column;  // the page
     private StoneView stone;
+    private Motion motion;
+    private String shownPlace = "";
+    private int shownDepth;
     private TextView output, progressText;
     private ScrollView outputScroll;
     private String notice = "";  // one line under the title of the home page
@@ -71,6 +80,7 @@ public class MainActivity extends Activity {
     private File browsing;       // null: the list of storages
     private String cameFrom = "";  // the folder to select after going up
     private volatile Tool tool;
+    private int works;  // counts the jobs
 
     // --- frame ---------------------------------------------------------------------------------------
 
@@ -81,19 +91,18 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(0);
         getWindow().setNavigationBarContrastEnforced(false);
         FrameLayout root = new FrameLayout(this);
-        root.addView(new BackdropView(this));
+        BackdropView backdrop = new BackdropView(this);
+        root.addView(backdrop);
         wide = getResources().getConfiguration().screenWidthDp >= 600;
         LinearLayout frame = new LinearLayout(this);
         frame.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         stone = new StoneView(this);
+        motion = new Motion(backdrop, stone);
+        frame.setClipChildren(false);
         frame.addView(stone, wide ? new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 0.42f) : new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.32f));
-        column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setGravity(Gravity.CENTER_VERTICAL);
-        column.setClipChildren(false);
-        column.setClipToPadding(false);
-        column.setPadding(dp(16), dp(20), dp(28), dp(16));
-        frame.addView(column, wide ? new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 0.58f) : new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.68f));
+        stage = new FrameLayout(this);
+        stage.setClipChildren(false);
+        frame.addView(stage, wide ? new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 0.58f) : new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.68f));
         frame.setOnApplyWindowInsetsListener((v, insets) -> {  // keep clear of system bars and camera holes
             android.graphics.Insets i = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             v.setPadding(i.left, i.top, i.right, i.bottom);
@@ -101,6 +110,7 @@ public class MainActivity extends Activity {
         });
         root.addView(frame);
         setContentView(root);
+        fastestRefresh();
 
         log.append(facts());
         show(Page.HOME);
@@ -112,7 +122,13 @@ public class MainActivity extends Activity {
 
     private void show(Page p) {
         page = p;
-        column.removeAllViews();
+        LinearLayout old = column;
+        column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setGravity(Gravity.CENTER_VERTICAL);
+        column.setClipChildren(false);
+        column.setClipToPadding(false);
+        column.setPadding(dp(16), dp(20), dp(28), dp(16));
         output = null;
         outputScroll = null;
         progressText = null;
@@ -129,12 +145,54 @@ public class MainActivity extends Activity {
         if (!wide) {  // the stone sits on top: buttons come first, and the stone gets the room that is left
             boolean panel = false;
             for (int i = 0; i < column.getChildCount(); i++) panel |= ((LinearLayout.LayoutParams) column.getChildAt(i).getLayoutParams()).weight > 0;
-            column.setLayoutParams(panel ? new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1.3f) : new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+            stage.setLayoutParams(panel ? new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1.3f) : new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         }
+        stage.addView(column);
         if (first != null) {
             first.setFocusedByDefault(true);
             first.requestFocus();
         }
+        change(old);
+        motion.wake();
+    }
+
+    /** Going deeper, pages come from the right; going back, from the left. The same page again just changes. */
+    private void change(LinearLayout old) {
+        String place = page + (page == Page.BROWSE ? String.valueOf(browsing) : page == Page.HOME ? fingerprint : "");
+        int depth = page == Page.HOME ? 0 : page == Page.BROWSE ? 2 + (browsing == null ? 0 : browsing.getPath().length()) : page == Page.OUTPUT || page == Page.LOG ? 2 : 1;
+        int side = depth < shownDepth ? -1 : 1;
+        boolean same = place.equals(shownPlace);
+        shownPlace = place;
+        shownDepth = depth;
+        for (int k = stage.getChildCount() - 1; k >= 0; k--) if (stage.getChildAt(k) != column && (stage.getChildAt(k) != old || same || !wide || !Motion.allowed())) stage.removeViewAt(k);
+        if (same || !Motion.allowed()) return;
+        if (old != null && old.getParent() != null) {
+            old.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+            deaf(old);
+            old.animate().alpha(0).translationX(-side * dp(46)).setDuration(130).setInterpolator(new AccelerateInterpolator()).withEndAction(() -> stage.removeView(old)).start();
+        }
+        for (int k = 0; k < column.getChildCount(); k++) enter(column.getChildAt(k), side * dp(64), 40 + 32 * k);
+    }
+    private static void enter(View v, float from, long wait) {
+        v.setAlpha(0);
+        v.setTranslationX(from);
+        v.animate().alpha(1).translationX(0).setStartDelay(wait).setDuration(380).setInterpolator(new DecelerateInterpolator(2.4f)).start();
+    }
+    private static void deaf(View v) {  // a page that leaves no longer takes touches
+        v.setClickable(false);
+        if (v instanceof ViewGroup) for (int k = 0; k < ((ViewGroup) v).getChildCount(); k++) deaf(((ViewGroup) v).getChildAt(k));
+    }
+
+    /** 120 Hz where the screen can do it. */
+    private void fastestRefresh() {
+        Display d = getDisplay();
+        if (d == null) return;
+        Display.Mode best = d.getMode();
+        for (Display.Mode m : d.getSupportedModes())
+            if (m.getPhysicalWidth() == best.getPhysicalWidth() && m.getPhysicalHeight() == best.getPhysicalHeight() && m.getRefreshRate() > best.getRefreshRate()) best = m;
+        WindowManager.LayoutParams a = getWindow().getAttributes();
+        a.preferredDisplayModeId = best.getModeId();
+        getWindow().setAttributes(a);
     }
 
     private void title(String s) {
@@ -209,8 +267,8 @@ public class MainActivity extends Activity {
         if (game == null) {
             stone.set("", 0);
             title("Pick a Wii U game");
-            line(notice.isEmpty() ? "Choose the folder of a game you dumped yourself. It must be decrypted, with code, content and meta inside." : notice, noticeIsBad ? Look.GARNET : Look.HAZE);
-            gold("Pick a game folder", this::pickFolder);
+            line(notice.isEmpty() ? "Choose a game you dumped yourself: a .wua file, or a decrypted folder with code, content and meta inside." : notice, noticeIsBad ? Look.GARNET : Look.HAZE);
+            gold("Pick a game", this::pickFolder);
             row("Get our test programs", (Runnable) this::copySamples, "More", (Runnable) () -> show(Page.MORE));
         } else {
             stone.set(fingerprint, built ? 1 : 0);
@@ -280,9 +338,12 @@ public class MainActivity extends Activity {
     private void work(boolean canCancel, Page during, Job job, Runnable after) {
         if (busy) return;
         busy = true;
+        int mine = ++works;
         tool = canCancel ? newTool() : null;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        show(during);
+        // Short work is over before a page for it would help, so that page waits a moment.
+        if (canCancel) show(during);
+        else stage.postDelayed(() -> { if (busy && mine == works) show(during); }, 350);
         new Thread(() -> {
             String problem = null;
             try {
@@ -306,9 +367,22 @@ public class MainActivity extends Activity {
     private void cancel() { Tool t = tool; if (t != null) t.cancel(); }
     /** A and B work as "select" and "back", whatever this device makes of them. */
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        if (e.getAction() == KeyEvent.ACTION_DOWN && (e.getFlags() & KeyEvent.FLAG_FALLBACK) == 0) {
+            int k = e.getKeyCode();
+            motion.press(k == KeyEvent.KEYCODE_BUTTON_A ? KeyEvent.KEYCODE_DPAD_CENTER : k == KeyEvent.KEYCODE_BUTTON_B ? KeyEvent.KEYCODE_BACK : k, e.getRepeatCount() > 0);
+        }
         int key = e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_A ? KeyEvent.KEYCODE_DPAD_CENTER : e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_B ? KeyEvent.KEYCODE_BACK : 0;
+        // Android would turn X, Y, the shoulder buttons and others into "select" or "back". Here they only move the stone.
+        if (key == 0 && KeyEvent.isGamepadButton(e.getKeyCode())) return true;
         if (key == 0) return super.dispatchKeyEvent(e);
         return super.dispatchKeyEvent(new KeyEvent(e.getDownTime(), e.getEventTime(), e.getAction(), key, e.getRepeatCount(), e.getMetaState(), e.getDeviceId(), e.getScanCode(), e.getFlags(), e.getSource()));
+    }
+    @Override public boolean dispatchTouchEvent(MotionEvent e) {  // the stone turns towards a finger
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            float x = e.getX() - stone.getLeft() - stone.getWidth() / 2f, y = e.getY() - stone.getTop() - stone.getHeight() / 2f, far = Math.max(1, (float) Math.hypot(x, y));
+            motion.push(x / far, y / far, 0.4f, 0, 1);
+        }
+        return super.dispatchTouchEvent(e);
     }
     @Override public void onBackPressed() {
         if (busy) cancel();
@@ -338,40 +412,45 @@ public class MainActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume();
+        motion.start();
         if (page == Page.ALLOW && Environment.isExternalStorageManager()) pickFolder();
     }
+
+    @Override protected void onPause() { motion.stop(); super.onPause(); }
 
     private void browsePage() {
         title(browsing == null ? "Where is your game?" : isStorage(browsing) ? storageName(browsing) : browsing.getName());
         List<File> folders = new ArrayList<>();
         if (browsing == null) for (StorageVolume v : getSystemService(StorageManager.class).getStorageVolumes()) { if (v.getDirectory() != null) folders.add(v.getDirectory()); }
         else {
-            File[] all = browsing.listFiles(f -> f.isDirectory() && !f.getName().startsWith("."));
+            File[] all = browsing.listFiles(f -> !f.getName().startsWith(".") && (f.isDirectory() || GameFolder.isArchive(f) || GameFolder.isDiscImage(f)));
             if (all != null) folders.addAll(Arrays.asList(all));
             folders.sort((x, y) -> x.getName().compareToIgnoreCase(y.getName()));
         }
         String[] here = browsing == null ? null : browsing.list();
-        if (browsing != null && folders.isEmpty()) line(here == null ? "Cannot read this folder." : GameFolder.whyNot(here), Look.GARNET);
-        else line("Folders with a Wii U game are gold.", Look.HAZE);
+        if (!notice.isEmpty()) line(notice, noticeIsBad ? Look.GARNET : Look.HAZE);
+        else if (browsing != null && folders.isEmpty()) line(here == null ? "Cannot read this folder." : GameFolder.whyNot(here), Look.GARNET);
+        else line("Wii U games are gold.", Look.HAZE);
 
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(dp(8), dp(4), dp(8), dp(4));
         list.setClipToPadding(false);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFocusable(false);
+        ScrollView scroll = new GlideScroll(this);
         keepInside(scroll);
         scroll.addView(list);
         LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1);
         at.topMargin = dp(12);
         column.addView(scroll, at);
         for (File f : folders) {
-            boolean isGame = browsing != null && GameFolder.looksLikeOne(f);
-            Button b = Look.button(this, browsing == null ? storageName(f) : isGame ? GameFolder.title(f) : f.getName(), false, () -> {
+            boolean archive = f.isFile() && GameFolder.isArchive(f), image = f.isFile() && !archive, isGame = archive || browsing != null && !image && GameFolder.looksLikeOne(f);
+            Button b = Look.button(this, browsing == null ? storageName(f) : archive ? withoutEnding(f) : image ? f.getName() + "  (encrypted)" : isGame ? GameFolder.title(f, f.getName()) : f.getName(), false, () -> {
                 if (isGame) open(f);
+                else if (image) { say(GameFolder.ENCRYPTED, true); cameFrom = f.getName(); show(Page.BROWSE); say("", false); }
                 else { browsing = f; cameFrom = ""; show(Page.BROWSE); }
             });
             if (isGame) b.setTextColor(Look.GOLD);
+            if (image) b.setTextColor(Look.HAZE);
             b.setSingleLine(true);
             b.setEllipsize(TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams one = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
@@ -387,6 +466,7 @@ public class MainActivity extends Activity {
         browsing = isStorage(browsing) ? null : browsing.getParentFile();
         show(Page.BROWSE);
     }
+    private static String withoutEnding(File f) { return f.getName().substring(0, f.getName().lastIndexOf('.')); }
     private boolean isStorage(File f) { StorageVolume v = getSystemService(StorageManager.class).getStorageVolume(f); return v == null || f.equals(v.getDirectory()); }
     private String storageName(File f) { StorageVolume v = getSystemService(StorageManager.class).getStorageVolume(f); return v == null ? f.getName() : v.isPrimary() ? "This device" : v.getDescription(this); }
 
@@ -397,9 +477,16 @@ public class MainActivity extends Activity {
         fingerprint = "";
         browsing = folder.getParentFile();
         cameFrom = folder.getName();
-        begin("Opening the folder");
+        begin("Opening the game");
         work(false, Page.OUTPUT, () -> {
-            GameFolder g = new GameFolder(folder);
+            GameFolder g;
+            if (folder.isFile()) {  // a .wua file: take only the program out of it
+                File opened = new File(getFilesDir(), "opened");
+                StringBuilder said = new StringBuilder();
+                if (newTool().run(said::append, "open", folder.getPath(), opened.getPath()) != 0) throw new GameFolder.Refused(refusal(said.toString()));
+                addLater(said.toString());
+                g = new GameFolder(opened, withoutEnding(folder));
+            } else g = new GameFolder(folder, folder.getName());
             String hash = hash(g.program);
             File b = new File(getFilesDir(), "builds/" + hash + ".rocsu");
             b.getParentFile().mkdirs();
@@ -407,9 +494,15 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 game = g; saved = b; built = ready; fingerprint = hash;
                 getPreferences(MODE_PRIVATE).edit().putString("path", folder.getPath()).apply();
-                note(g.title + "\nFolder: " + folder.getName() + "\nProgram: " + g.program.getName() + ", " + g.program.length() + " bytes\nSHA-256: " + hash);
+                note(g.title + "\nPicked: " + folder.getName() + "\nProgram: " + g.program.getName() + ", " + g.program.length() + " bytes\nSHA-256: " + hash);
             });
         }, () -> show(Page.HOME));
+    }
+
+    private static String refusal(String said) {
+        String s = said.trim();
+        if (!s.startsWith("ERROR: ") || s.length() < 9) return "Cannot open this .wua file.";
+        return Character.toUpperCase(s.charAt(7)) + s.substring(8) + ".";
     }
 
     private static String hash(File f) throws Exception {
@@ -442,7 +535,7 @@ public class MainActivity extends Activity {
             else if (!noticeIsBad) { say(ended("Build", code[0]), code[0] != Tool.CANCELLED); note(notice); }
             if (built || code[0] == Tool.CANCELLED) show(Page.HOME);
             else { outputTitle = notice; show(Page.OUTPUT); }
-            if (built) stone.shine();
+            if (built) motion.celebrate();
         });
     }
 
@@ -458,6 +551,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (!busy) return;
                     stone.cutTo(percent / 100f);
+                    motion.wake();
                     if (progressText != null) progressText.setText(percent < 100 ? percent + "% translated" : "Saving the build");
                 });
             }
@@ -466,8 +560,10 @@ public class MainActivity extends Activity {
 
     private void play() {
         begin("Running " + game.title);
+        motion.calm(true);
         int[] code = {0};
         work(true, Page.OUTPUT, () -> code[0] = tool.run(this::addLater, "play", game.program.getPath(), saved.getPath()), () -> {
+            motion.calm(false);
             outputTitle = noticeIsBad ? notice : code[0] == 0 ? "The program finished" : ended("Run", code[0]);
             say("", false);
             note(outputTitle);

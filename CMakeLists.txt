@@ -16,7 +16,7 @@ target_include_directories(rocsu_third_party SYSTEM PUBLIC third_party/xbyak_aar
 target_compile_options(rocsu_third_party PRIVATE -w -fno-sanitize=all)
 
 add_library(rocsu STATIC
-  core/selftest.cpp core/loader/rpx.cpp core/ppc/decode.cpp core/ppc/estimate.cpp core/ppc/interpreter.cpp
+  core/selftest.cpp core/loader/rpx.cpp core/loader/wua.cpp core/loader/zstd.cpp core/ppc/decode.cpp core/ppc/estimate.cpp core/ppc/interpreter.cpp
   core/translator/translate.cpp core/translator/savefile.cpp core/translator/sha256.cpp core/translator/run.cpp)
 target_link_libraries(rocsu PUBLIC rocsu_third_party)
 target_compile_options(rocsu PRIVATE -Wall -Wextra)

@@ -8,7 +8,11 @@ import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
+import android.os.SystemClock;
 import android.view.Gravity;
+import android.view.View;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.widget.Button;
 import android.widget.TextView;
 
@@ -47,9 +51,22 @@ final class Look {
         b.setMinimumHeight(dp(c, gold ? 62 : 48));
         b.setPadding(dp(c, gold ? 24 : 18), 0, dp(c, gold ? 24 : 18), 0);
         b.setBackground(new Cut(dp(c, gold ? 14 : 10), dp(c, 3), gold ? GOLD : 0x24FFFFFF, gold ? 0xFFFFD27A : 0x4DFFFFFF, gold ? QUARTZ : GOLD));
-        b.setOnFocusChangeListener((v, on) -> v.animate().scaleX(on ? 1.03f : 1).scaleY(on ? 1.03f : 1).setDuration(120).start());
-        b.setOnClickListener(v -> action.run());
+        b.setOnFocusChangeListener((v, on) -> settle(v, on));
+        b.setOnClickListener(v -> {  // a short dip, then it springs back
+            if (Motion.allowed()) { v.setScaleX(0.965f); v.setScaleY(0.94f); }
+            settle(v, v.isFocused());
+            action.run();
+        });
         return b;
+    }
+
+    private static void settle(View v, boolean on) {
+        v.animate().scaleX(on ? 1.03f : 1).scaleY(on ? 1.03f : 1).setDuration(on ? 260 : 180).setInterpolator(on ? new OvershootInterpolator(2.2f) : new DecelerateInterpolator()).start();
+    }
+    static int mix(int a, int b, float t) {
+        int out = 0;
+        for (int s = 0; s < 32; s += 8) { int x = a >>> s & 255, y = b >>> s & 255; out |= Math.round(x + (y - x) * t) << s; }
+        return out;
     }
 
     /** A panel with two corners cut off, like a cut stone. It gets a bright edge when the gamepad is on it. */
@@ -59,6 +76,8 @@ final class Look {
         private final float cut, edge;
         private final int fill, active, line;
         private boolean on, pressed;
+        private float lit;  // 0 quiet, 1 selected; it glides between them
+        private long last;
 
         Cut(float cut, float edge, int fill, int active, int line) { this.cut = cut; this.edge = edge; this.fill = fill; this.active = active; this.line = line; }
 
@@ -72,14 +91,21 @@ final class Look {
             shape.lineTo(l, b);
             shape.lineTo(l, t + cut);
             shape.close();
+            float want = on || pressed ? 1 : 0;
+            long now = SystemClock.uptimeMillis();
+            float step = Motion.allowed() ? Math.min(40, now - last) / (want > lit ? 110f : 190f) : 1;
+            last = now;
+            lit = want > lit ? Math.min(want, lit + step) : Math.max(want, lit - step);
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(on || pressed ? active : fill);
+            paint.setColor(mix(fill, active, lit));
             c.drawPath(shape, paint);
-            if (!on) return;
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(edge);
-            paint.setColor(line);
-            c.drawPath(shape, paint);
+            if (lit > 0) {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(edge);
+                paint.setColor(mix(line & 0xFFFFFF, line, lit));
+                c.drawPath(shape, paint);
+            }
+            if (lit != want) invalidateSelf();
         }
         @Override public boolean isStateful() { return true; }
         @Override protected boolean onStateChange(int[] state) {
@@ -88,7 +114,7 @@ final class Look {
             boolean changed = f != on || p != pressed;
             on = f;
             pressed = p;
-            if (changed) invalidateSelf();
+            if (changed) { last = SystemClock.uptimeMillis(); invalidateSelf(); }
             return changed;
         }
         @Override public void setAlpha(int a) {}
