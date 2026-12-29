@@ -409,7 +409,12 @@ std::string Translator::calculate(const Alu& a, Id& r, Id& b) {
     case OP2_SETE_INT: case OP2_SETGT_INT: case OP2_SETGE_INT: case OP2_SETNE_INT: { const Id x = u(0), y = u(1); b = yes(compare(op - OP2_SETE_INT, 'i', x, y)); break; }
     case OP2_SETGT_UINT: case OP2_SETGE_UINT: { const Id x = u(0), y = u(1); b = yes(compare(op == OP2_SETGT_UINT ? 1 : 2, 'u', x, y)); break; }
     case OP2_EXP_IEEE: r = w.glsl(Exp2, F, {f(0)}); break;
-    case OP2_LOG_IEEE: case OP2_LOG_CLAMPED: r = w.glsl(Log2, F, {w.glsl(FMaxNumber, F, {f(0), w.f(0)})}); if (op == OP2_LOG_CLAMPED) r = largest(r); break;
+    case OP2_LOG_IEEE: case OP2_LOG_CLAMPED: {
+      const Id x = w.glsl(FMaxNumber, F, {f(0), w.f(0)});
+      r = choose(F, compare(0, 'f', x, w.f(0)), toReal(w.u(op == OP2_LOG_CLAMPED ? 0xFF7FFFFF : 0xFF800000)), w.glsl(Log2, F, {x}));  // some drivers say -127 for 0
+      if (op == OP2_LOG_CLAMPED) r = largest(r);
+      break;
+    }
     case OP2_RECIP_IEEE: case OP2_RECIP_CLAMPED: case OP2_RECIP_FF:
       r = w.make(FDiv, F, {w.f(1), f(0)});
       if (op != OP2_RECIP_IEEE) r = op == OP2_RECIP_FF ? nothing(r) : largest(r);
