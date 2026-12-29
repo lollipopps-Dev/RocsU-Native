@@ -5,6 +5,26 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.8-a (build 14)
+
+RocsU Native can now translate shaders: the small programs a game brings along to tell the graphics chip how things look.
+**Games cannot be played yet.** Next is 0.0.8-b: textures, the pictures that are glued onto shapes.
+
+- **New:** a shader translator, from the Wii U's graphics chip to Vulkan. It runs on your device, in one step
+- **New:** 97 kinds of calculations and conditions, loops, "if", and leaving out points
+- **New:** the numbers that a game hands to its shaders (called uniforms), in both ways the Wii U has
+- **New:** drawing many copies of a shape at once, and more kinds of shape data
+- **New:** "Test the graphics" now draws three turning, lit cubes. All their shaders are translated
+- **New:** four more tests in "Test this device". One lets your graphics chip do 32,512 calculations and checks every answer
+- **Changed:** the hand-made shaders of the last versions are gone. "Check game" counts four more graphics functions as ready
+
+A shader that reads a texture, or does something rare, stops the program and the log says what it was. It never draws something wrong on purpose.
+
+**Tested:** on Linux and in an Android emulator, each with another graphics chip made in software. All 32,512 shader answers are right, not counting 17 with endless numbers or "not a number" that the emulator's chip does differently.
+The pictures of the cubes and the triangle match the ones we calculated at every point (at most 1 of 255 color steps apart). 15 of the test shaders and those of the cubes were made by LLVM, a compiler that knows nothing about RocsU.
+30,000 damaged shaders did not crash it. Of 12 mistakes planted on purpose, 11 were found; the software chip hides the last one. "Test the graphics" passed in the app, in the emulator.
+**Not tested:** this version on a handheld. Please run "Test the graphics" and "Test this device", and tell me the results.
+
 ## 0.0.7-c (build 13)
 
 A new look for settings, game pages and updates, as asked for after the first tests.
