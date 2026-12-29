@@ -1,6 +1,8 @@
-// Command line for testing on a PC.
+// The command line. The Android app starts it too, in its own process, so a crash cannot close the app.
+// Its output goes into logs that people share: no game code or data here, only counts, names and addresses.
 //   rocsu-cli info  game.rpx              what is inside
-//   rocsu-cli build game.rpx out.rocsu    translate and save
+//   rocsu-cli build game.rpx out.rocsu    translate and save. With "progress" at the end: also says how far it is
+//   rocsu-cli check game.rpx in.rocsu     does this saved build fit? (says nothing if so)
 //   rocsu-cli play  game.rpx in.rocsu     run a saved build (ARM64 only)
 //   rocsu-cli slow  game.rpx              run with the interpreter only
 #include <sys/mman.h>
@@ -31,13 +33,14 @@ constexpr uint32_t STACK_TOP = 0x30000000, FINISHED = 0xFFFFFFF0;  // where our 
 static std::string callSystem(const Import& im, State& s) {
   if (im.module == "coreinit" && im.name == "OSConsoleWrite") {
     fwrite(s.mem + s.gpr[3], 1, s.gpr[4], stdout);
+    fflush(stdout);  // the app shows it live
     return "";
   }
   return "the program needs " + im.module + "." + im.name + ", which does not exist yet";
 }
 
 int main(int argc, char** argv) {
-  if (argc < 3) return fail("usage: rocsu-cli info|build|play|slow game.rpx [file]");
+  if (argc < 3) return fail("usage: rocsu-cli info|build|check|play|slow game.rpx [file]");
   const std::string what = argv[1];
   std::vector<uint8_t> file;
   if (!readFile(argv[2], file)) return fail("cannot read the program file");
@@ -59,6 +62,16 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  uint8_t hash[32];
+  sha256(file.data(), file.size(), hash);
+  if (what == "check") {
+    std::vector<uint8_t> saved;
+    if (argc < 4 || !readFile(argv[3], saved)) return fail("no build yet");
+    Translation t;
+    if (std::string e = restore(saved, hash, t); !e.empty()) return fail(e);
+    return 0;
+  }
+
   uint8_t* mem = static_cast<uint8_t*>(mmap(nullptr, (1ull << 32) + 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
   if (mem == MAP_FAILED) return fail("cannot reserve 4 GB of addresses");
   if (std::string e = rpx.load(mem); !e.empty()) return fail(e);
@@ -66,20 +79,25 @@ int main(int argc, char** argv) {
   for (const Section& s : rpx.sections)
     if (s.type == SHT_PROGBITS && (s.flags & SHF_EXEC) && s.size) lo = std::min(lo, s.addr & ~3u), hi = std::max(hi, s.addr + s.size);
   if (lo >= hi) return fail("the program has no code");
-  uint8_t hash[32];
-  sha256(file.data(), file.size(), hash);
 
   if (what == "build") {
     if (argc < 4) return fail("where should the build go?");
     auto t0 = std::chrono::steady_clock::now();
-    Translation t = translate(mem, lo, hi - lo);
+    Translation t = translate(mem, lo, hi - lo, argc > 4 && std::string(argv[4]) == "progress" ? [](int p) { printf("progress %d\n", p); fflush(stdout); } : std::function<void(int)>());
     std::vector<uint8_t> out = save(t, hash);
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    FILE* f = fopen(argv[3], "wb");
-    if (!f || fwrite(out.data(), 1, out.size(), f) != out.size() || fclose(f)) return fail("cannot write the build");
+    // Under another name first, so a cancelled or failed build never looks finished.
+    const std::string part = std::string(argv[3]) + ".part";
+    FILE* f = fopen(part.c_str(), "wb");
+    if (!f) return fail("cannot write the build");
+    bool ok = fwrite(out.data(), 1, out.size(), f) == out.size();
+    ok = !fclose(f) && ok;
+    if (!ok || rename(part.c_str(), argv[3])) { remove(part.c_str()); return fail("cannot write the build. Is the storage full?"); }
     printf("instructions: %u, translated: %u\n", t.textSize / 4, t.native);
     for (auto& [n, c] : t.viaHelper) printf("  uses the interpreter: %s x%u\n", n.c_str(), c);
-    for (auto& [w, c] : t.unknown) printf("  not an instruction we know: %08X x%u\n", w, c);
+    uint64_t unknown = 0;
+    for (auto& [w, c] : t.unknown) unknown += c;
+    if (unknown) printf("  not instructions we know: %llu (often data between functions)\n", (unsigned long long)unknown);
     printf("PowerPC %u bytes -> ARM64 %zu bytes in %.1f ms\n", t.textSize, t.code.size(), ms);
     return 0;
   }
@@ -125,7 +143,8 @@ int main(int argc, char** argv) {
     }
     if (r != Stop::None && r != Stop::Jump) {
       char b[128];
-      snprintf(b, sizeof b, "stopped (reason %u) at %08X, instruction %08X", uint32_t(r), s.pc, rd32(mem, s.pc));
+      const uint32_t w = rd32(mem, s.pc);  // only its kind goes in the log, not the whole word
+      snprintf(b, sizeof b, "stopped (reason %u) at %08X, instruction kind %u/%u", uint32_t(r), s.pc, w >> 26, w >> 1 & 1023);
       return fail(b);
     }
   }

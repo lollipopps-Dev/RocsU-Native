@@ -1,6 +1,7 @@
 // Turns PowerPC code into ARM64 code, ahead of time.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -21,7 +22,8 @@ struct Translation {
 };
 
 // `mem` is guest memory with the program loaded. The result depends only on the code in it.
-Translation translate(const uint8_t* mem, uint32_t textBase, uint32_t textSize);
+// `progress` hears how many percent are done, from 0 to 100.
+Translation translate(const uint8_t* mem, uint32_t textBase, uint32_t textSize, const std::function<void(int)>& progress = {});
 
 // A saved build. `gameHash` ties it to one exact program.
 std::vector<uint8_t> save(const Translation& t, const uint8_t gameHash[32]);
