@@ -114,7 +114,7 @@ Known limits: only pictures laid out line by line (real games use a shuffled lay
 
 **Result of 0.0.7-c on the Thor Max (2026-12-29):** the user says that everything works.
 
-**Result of 0.0.8-a on Linux (2026-12-29):** 32,512 answers of translated shaders are all right, and the picture of three lit cubes matches the calculated one. Not released yet. `test_shader` draws every calculation of the graphics chip that is
+**Result of 0.0.8-a on Linux (2026-12-29):** 32,512 answers of translated shaders are all right, and the picture of three lit cubes matches the calculated one. The Android emulator (SwiftShader) gives the same. `test_shader` draws every calculation of the graphics chip that is
 supported, `tests/homebrew/cube.c` is a program with real, compiled shaders. Shaders that read textures or do rare things are refused by name.
 
 **Result of 0.0.5 (2026-12-29, Linux):** `tests/homebrew/system.c` tests memory, threads, locks, timers and files. 100 of 100 runs passed with
