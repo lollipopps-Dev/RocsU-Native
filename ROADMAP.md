@@ -1,7 +1,7 @@
 # Roadmap
 
 Same goals and order as the [README](README.md#roadmap). README's 0.0.1 to 0.0.3 keep their meaning but are split
-into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). 0.0.2-a passed on a Thor Max (2026-12-28). So did 0.0.2-b. 0.0.2-c could not open the user's games on the Thor. 0.0.2-d fixes that for `.wua` files and needs a run on the Thor. The user's real game then built on the Thor with 0.0.2-e or later (2026-12-29), but cannot run: system functions are missing. 0.0.3-a is done on Linux. 0.0.3-b is in the app and needs a run on the Thor.** Steps without a mark are not started.
+into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). 0.0.2-a passed on a Thor Max (2026-12-28). So did 0.0.2-b. 0.0.2-c could not open the user's games on the Thor. 0.0.2-d fixes that for `.wua` files and needs a run on the Thor. The user's real game then built on the Thor with 0.0.2-e or later (2026-12-29), but cannot run: system functions are missing. 0.0.3-a is done on Linux. 0.0.3-b gave its report for Captain Toad on the Thor (2026-12-29). We are at the decision point below.** Steps without a mark are not started.
 
 Rules: do one step at a time. **Pass** means every part of the test passes. If a step fails, fix it or change the plan
 together; do not skip it. 🐧 = tested on Linux. 📱 = you test it on the Thor.
@@ -73,6 +73,12 @@ the forbidden-file test stay on Linux.
 | --- | --- | --- | --- |
 | **0.0.3-a** 🐧 | Report tool: file hashes, functions found, unknown instructions, Cafe OS functions needed and missing | Correct on homebrew with one unknown instruction and one missing function planted | A planted problem is missed |
 | **0.0.3-b** 📱 | The same report in the app, on your own dump | Finishes on Captain Toad and exports a log with no game data in it. An encrypted dump gives a clear message | Crash, or game data in the log |
+
+**Result on the Thor Max (2026-12-29, version 0.0.3):** Captain Toad has 15,408 functions and 1,395,234 instructions found, about 98% of
+its code section, and **no unknown instructions**. It uses 359 system functions: 1 ready, 358 missing. The biggest groups are coreinit (the
+basics) 123, gx2 (graphics) 122 and snd_core (sound) 61. The other 52 are controllers, saves, microphone, sound effects, app switching and
+accounts. Super Mario 3D World also builds, and misses 548. The numbers count places in the code, not how often a function runs. Not checked
+in this run: the message for an encrypted dump.
 
 **Decision point:** the report shows the real size of the remaining work. We review everything below before going on.
 

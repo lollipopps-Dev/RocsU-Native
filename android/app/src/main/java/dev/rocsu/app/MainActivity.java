@@ -225,7 +225,7 @@ public class MainActivity extends Activity {
         home.set(games);
         if (page == Page.HOME && !busy && (first || games.isEmpty())) show(Page.HOME);
         List<Library.Entry> todo = new ArrayList<>(games);
-        if (!todo.isEmpty()) todo.add(0, todo.get(k));  // the chosen one first
+        if (!todo.isEmpty()) todo.add(0, todo.remove(k));  // the chosen one first, and only once
         new Thread(() -> {
             for (Library.Entry e : todo) {
                 if (mine != scans) return;
