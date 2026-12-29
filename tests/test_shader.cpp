@@ -136,7 +136,7 @@ struct Stage {
     list.push_back(header(NUM_INSTANCES, 1)); list.push_back(1);
     list.push_back(header(DRAW_INDEX_AUTO, 1)); list.push_back(uint32_t(6 * inputs.size()));
     run();
-    if (y % 16 == 15) if (const std::string e = chip->finish(); !e.empty()) { printf("FAILED: %s: %s\n", now.c_str(), e.c_str()); exit(1); }  // a chip in software compiles while it draws: not everything in one go
+    if (const std::string e = chip->finish(); !e.empty()) { printf("FAILED: %s: %s\n", now.c_str(), e.c_str()); exit(1); }  // a chip in software compiles while it draws, and must be done in 5 seconds: so one row at a time
   }
   std::vector<uint8_t> look() {
     std::vector<uint8_t> all;
