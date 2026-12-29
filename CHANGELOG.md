@@ -5,6 +5,24 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.7-a (build 11)
+
+RocsU Native now finds its own updates, and the rock moves with the D-pad.
+**Games cannot be played yet.** The first graphics come with the next version.
+
+- **New:** when the app opens, it asks GitHub whether a newer version is out. If so, the home page shows it in gold. Press Start (or the arrow at the top) to read what is new and to update from inside the app
+- **New:** the app checks that the download is whole and is exactly the released file. Then Android asks you before it installs anything. Your games and saves stay
+- **New:** "Look for an update" under "More". You can also turn off the automatic checks there
+- **Fixed:** the rock did not move with the D-pad on handhelds whose D-pad works like a stick. The left stick should move it now too
+- **Fixed:** the first press of A on a page could get lost right after opening the app
+
+The app now needs internet access, only for this. It sends nothing about you, your device or your games.
+
+**Tested:** Captain Toad reached its first graphics call 10 times out of 10 on an AYN Thor, with version 0.0.6. This version: a whole update
+from inside the app with a gamepad, a damaged download (refused) and a D-pad that works like a stick, in an Android emulator on a PC.
+The download code was also tested with the real GitHub.
+**Not tested:** this version on a handheld, and the rock with the left stick. The next release will be the first real update from inside the app.
+
 ## 0.0.6 (build 10)
 
 "Try to start": the first version that really starts your game.

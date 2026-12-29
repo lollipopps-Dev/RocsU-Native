@@ -115,6 +115,12 @@ A `.wua` file is packed, not encrypted: `core/loader/wua.cpp` reads it and `zstd
 For now only the program and its name are taken out. Encrypted files and disc images are refused with a clear message.
 Keys are never needed or read.
 
+### Updates of the app itself
+
+The app asks GitHub for the newest release when it opens (at most once an hour) and compares build numbers. The release notes
+must therefore contain "(build N)"; `scripts/release.py` writes it. The download must match the size and SHA-256 that GitHub gives,
+and be this app with a higher build number. Android then asks the user, and only accepts our signature. This is the only use of the internet.
+
 ### 9. Target: AYN Thor Pro and up
 Both have a Snapdragon 8 Gen 2 (Adreno 740). The Pro has 12 GB of RAM and the Max 16 GB (from press listings;
 0.0.2-a checks the Max). Tests run on a Max, so memory use must be measured and kept low enough for a Pro.

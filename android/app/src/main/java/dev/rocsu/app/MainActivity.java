@@ -2,14 +2,21 @@ package dev.rocsu.app;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.graphics.Typeface;
 import android.hardware.display.DisplayManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.SystemClock;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import android.provider.Settings;
@@ -35,6 +42,7 @@ import android.widget.TextView;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -58,7 +66,7 @@ public class MainActivity extends Activity {
     static native String selfTest();  // "" means it passed
 
     private interface Job { void run() throws Exception; }
-    private enum Page { HOME, GAME, PROBLEM, CHECK, FOLDERS, ALLOW, BROWSE, OUTPUT, LOG, MORE }
+    private enum Page { HOME, GAME, PROBLEM, CHECK, FOLDERS, ALLOW, BROWSE, OUTPUT, LOG, MORE, UPDATE }
 
     // The screen
     private Page page = Page.HOME;
@@ -97,6 +105,10 @@ public class MainActivity extends Activity {
     private String cameFrom = "";  // the folder to select after going up
     private volatile Tool tool;
     private int works;  // counts the jobs
+    private Updater.Release newer;  // a newer version of this app, or null
+    private volatile Updater updater;  // downloads it
+    private boolean asking;            // GitHub, right now
+    private long asked;                // when, for the last time
 
     // --- frame ---------------------------------------------------------------------------------------
 
@@ -122,6 +134,7 @@ public class MainActivity extends Activity {
         pages = new FrameLayout(this);
         pages.setClipChildren(false);
         home = homeView();
+        registerReceiver(installing, new IntentFilter(INSTALLING), Context.RECEIVER_NOT_EXPORTED);
         home.setVisibility(View.INVISIBLE);
         pages.addView(home);
         stone.addOnLayoutChangeListener((v, l, t, w, b, ol, ot, ow, ob) -> { if (w - l != ow - ol || b - t != ob - ot) moveStone(false); });
@@ -161,6 +174,7 @@ public class MainActivity extends Activity {
         home.setDescendantFocusability(onShelf ? ViewGroup.FOCUS_AFTER_DESCENDANTS : ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         pages.addView(home);
         home.set(games);
+        if (newer != null) home.offer(newer.version);
         if (!busy && (page == Page.HOME || page == Page.GAME)) show(page);
     }
 
@@ -183,6 +197,7 @@ public class MainActivity extends Activity {
             @Override public void addGames() { pickFolder(); }
             @Override public void more() { show(Page.MORE); }
             @Override public String version() { return "Version " + MainActivity.this.version(); }
+            @Override public void update() { updatePageOrAsk(); }
         });
     }
 
@@ -366,6 +381,7 @@ public class MainActivity extends Activity {
             case OUTPUT: outputPage(); break;
             case LOG: logPage(); break;
             case MORE: more(); break;
+            case UPDATE: updatePage(); break;
         }
         hints();
         if (!wide) {  // the stone sits on top: buttons come first, and the stone gets the room that is left
@@ -377,7 +393,7 @@ public class MainActivity extends Activity {
         showShelf(false);
         if (first != null) {
             first.setFocusedByDefault(true);
-            first.requestFocus();
+            if (byButtons) first.requestFocusFromTouch(); else first.requestFocus();  // the first button after a touch must not be lost
         }
         change(old);
         motion.wake();
@@ -607,6 +623,12 @@ public class MainActivity extends Activity {
         line("Made by Lollipopps-Dev. Free and open source.", Look.HAZE);
         row("Game folders", (Runnable) () -> show(Page.FOLDERS), "Get our test programs", (Runnable) this::copySamples);
         row("Test this device", (Runnable) this::testDevice, "Log", (Runnable) () -> { game = null; show(Page.LOG); });
+        if (!notice.isEmpty()) line(notice, noticeIsBad ? Look.GARNET : Look.HAZE);
+        row(asking ? "Looking for an update" : newer != null ? "Update to " + newer.version : "Look for an update", (Runnable) this::updatePageOrAsk,
+                looksForUpdates() ? "Turn off automatic checks" : "Turn on automatic checks", (Runnable) () -> {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("updates", !looksForUpdates()).apply();
+            show(Page.MORE);
+        });
         if (otherScreen() != null) row(wantsLower() ? "Turn off the second screen" : "Use the second screen", (Runnable) () -> {
             getPreferences(MODE_PRIVATE).edit().putBoolean("lower", !wantsLower()).apply();
             lowerScreen();
@@ -615,6 +637,7 @@ public class MainActivity extends Activity {
         else row("Back", (Runnable) () -> show(Page.HOME));
     }
 
+    private boolean byButtons;  // the last input: a button, or a finger
     private String title = "";  // of a game that could not be opened
     private void say(String s, boolean bad) { notice = s; noticeIsBad = bad; }
 
@@ -666,11 +689,20 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private void cancel() { Tool t = tool; if (t != null) t.cancel(); }
+    private void cancel() {
+        Tool t = tool;
+        if (t != null) t.cancel();
+        Updater u = updater;
+        if (u != null) u.cancel();
+    }
     /** A and B work as "select" and "back", whatever this device makes of them. */
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
-        if (e.getAction() == KeyEvent.ACTION_DOWN && (e.getFlags() & KeyEvent.FLAG_FALLBACK) == 0) {
-            int k = e.getKeyCode();
+        // Android makes "fallback" presses out of buttons it has already sent once: those must not count twice. But it also makes
+        // them out of sticks, and out of a D-pad that works like a stick, such as many handhelds have: those come only this way.
+        byButtons = true;
+        int k = e.getKeyCode();
+        boolean arrow = k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_RIGHT || k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN;
+        if (e.getAction() == KeyEvent.ACTION_DOWN && (arrow || (e.getFlags() & KeyEvent.FLAG_FALLBACK) == 0)) {
             motion.press(k == KeyEvent.KEYCODE_BUTTON_A ? KeyEvent.KEYCODE_DPAD_CENTER : k == KeyEvent.KEYCODE_BUTTON_B ? KeyEvent.KEYCODE_BACK : k, e.getRepeatCount() > 0);
         }
         int key = e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_A ? KeyEvent.KEYCODE_DPAD_CENTER : e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_B ? KeyEvent.KEYCODE_BACK : 0;
@@ -678,6 +710,7 @@ public class MainActivity extends Activity {
             switch (e.getKeyCode()) {
                 case KeyEvent.KEYCODE_BUTTON_X: show(Page.MORE); break;
                 case KeyEvent.KEYCODE_BUTTON_Y: home.page(); break;
+                case KeyEvent.KEYCODE_BUTTON_START: if (newer != null) show(Page.UPDATE); break;
                 case KeyEvent.KEYCODE_BUTTON_SELECT: home.toggle(); break;
                 case KeyEvent.KEYCODE_BUTTON_L1: home.step(-1); break;
                 case KeyEvent.KEYCODE_BUTTON_R1: home.step(1); break;
@@ -689,6 +722,7 @@ public class MainActivity extends Activity {
     }
     @Override public boolean dispatchTouchEvent(MotionEvent e) {  // the stone turns towards a finger
         if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            byButtons = false;
             float x = e.getX() - stone.getX() - stone.getWidth() / 2f, y = e.getY() - stone.getY() - stone.getHeight() / 2f, far = Math.max(1, (float) Math.hypot(x, y));
             motion.push(x / far, y / far, 0.4f, 0, 1);
         }
@@ -701,7 +735,122 @@ public class MainActivity extends Activity {
         else super.onBackPressed();
     }
     private void back() { say("", false); show((page == Page.OUTPUT || page == Page.LOG || page == Page.CHECK) && game != null ? Page.GAME : page == Page.FOLDERS || page == Page.LOG || page == Page.OUTPUT ? Page.MORE : Page.HOME); }
-    @Override protected void onDestroy() { cancel(); super.onDestroy(); }
+    @Override protected void onDestroy() { cancel(); unregisterReceiver(installing); super.onDestroy(); }
+
+    // --- updates of this app -----------------------------------------------------------------------
+
+    private boolean looksForUpdates() { return getPreferences(MODE_PRIVATE).getBoolean("updates", true); }
+
+    /** Asks GitHub, away from the screen. `wanted`: the user pressed the button, so they get an answer in any case. */
+    private void lookForUpdate(boolean wanted) {
+        if (asking) return;
+        asking = true;
+        asked = SystemClock.elapsedRealtime();
+        new Thread(() -> {
+            Updater.Release found = null;
+            String problem = "";
+            try { found = Updater.latest(); } catch (IOException e) { problem = e instanceof java.net.UnknownHostException ? "No internet connection." : "Cannot ask GitHub: " + e.getMessage() + "."; }
+            Updater.Release r = found != null && found.build > versionCode() ? found : null;
+            String p = problem;
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                asking = false;
+                if (r != null) {
+                    if (newer == null || newer.build != r.build) note("A newer version is out: " + r.version);
+                    newer = r;
+                    home.offer(r.version);
+                } else if (!p.isEmpty()) note("Looking for an update: " + p);
+                if (busy || page != Page.MORE) return;
+                if (wanted && r != null) { show(Page.UPDATE); return; }
+                if (wanted) say(p.isEmpty() ? "You have the newest version." : p, !p.isEmpty());
+                show(Page.MORE);
+                say("", false);
+            });
+        }).start();
+    }
+    private void updatePageOrAsk() {
+        if (newer != null) { say("", false); show(Page.UPDATE); return; }
+        lookForUpdate(true);
+        show(Page.MORE);
+    }
+
+    private void updatePage() {
+        stone.set("update", 1);
+        title(newer.version + " is out");
+        if (busy) {
+            progressText = line("Downloading", Look.HAZE);
+            progressText.setTextSize(20);
+            row("Cancel", (Runnable) this::cancel);
+            return;
+        }
+        line(!notice.isEmpty() ? notice : "You have " + version() + ". Your games and saves stay where they are.", noticeIsBad ? Look.GARNET : Look.HAZE);
+        textPanel(newer.news);
+        output.setTypeface(Look.font(this, 400));
+        if (getPackageManager().canRequestPackageInstalls()) gold("Update now", this::update);
+        else gold("Allow updates first", () -> {
+            say("Turn on the switch for RocsU Native, then come back with B.", false);
+            startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+        });
+        row("Not now", (Runnable) this::back);
+    }
+
+    /** Downloads, checks, and hands the file to Android, which asks the user. Android refuses an app with another signature. */
+    private void update() {
+        Updater.Release r = newer;
+        File file = new File(getCacheDir(), "update.apk");
+        begin("Updating to " + r.version);
+        updater = new Updater();
+        boolean[] done = {false}, stopped = {false};
+        work(false, Page.UPDATE, () -> {
+            try {
+                updater.download(r, file, percent -> runOnUiThread(() -> {
+                    if (!busy) return;
+                    stone.cutTo(percent / 100f);
+                    motion.wake();
+                    if (progressText != null) progressText.setText(percent < 100 ? percent + "% of " + (r.size + 999_999) / 1_000_000 + " MB" : "Checking");
+                }));
+                PackageInfo in = getPackageManager().getPackageArchiveInfo(file.getPath(), 0);
+                if (in == null || !getPackageName().equals(in.packageName) || in.getLongVersionCode() <= versionCode()) throw new IOException("this is not a newer RocsU Native");
+                install(file);
+                done[0] = true;
+            } catch (Updater.Cancelled e) { stopped[0] = true;
+            } catch (IOException e) { throw new GameFolder.Refused("The update did not work: " + e.getMessage() + ".");
+            } finally { file.delete(); }
+        }, () -> {
+            updater = null;
+            if (stopped[0]) say("Update cancelled.", false);
+            else if (done[0]) say("Android asks you now. The app closes when the update is in: open it again.", false);
+            show(Page.UPDATE);
+        });
+    }
+    private static final String INSTALLING = "dev.rocsu.app.INSTALLING";
+    private void install(File file) throws IOException {
+        PackageInstaller all = getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams how = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        how.setAppPackageName(getPackageName());
+        how.setSize(file.length());
+        int id = all.createSession(how);
+        try (PackageInstaller.Session s = all.openSession(id)) {
+            try (OutputStream out = s.openWrite("app", 0, file.length())) { Files.copy(file.toPath(), out); s.fsync(out); }
+            Intent back = new Intent(INSTALLING).setPackage(getPackageName());
+            s.commit(PendingIntent.getBroadcast(this, id, back, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE).getIntentSender());
+        } catch (IOException | RuntimeException e) {
+            all.abandonSession(id);
+            throw e;
+        }
+    }
+    private final BroadcastReceiver installing = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            int state = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+            if (state == PackageInstaller.STATUS_PENDING_USER_ACTION) { startActivity(i.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class)); return; }
+            if (state == PackageInstaller.STATUS_SUCCESS) return;  // Android closes this version now
+            String why = state == PackageInstaller.STATUS_FAILURE_ABORTED ? "The update was not installed." : state == PackageInstaller.STATUS_FAILURE_CONFLICT ? "Android refused the update: its signature is different."
+                    : state == PackageInstaller.STATUS_FAILURE_STORAGE ? "There is not enough free storage for the update." : "Android refused the update: " + i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+            note(why);
+            say(why, state != PackageInstaller.STATUS_FAILURE_ABORTED);
+            if (!busy && page == Page.UPDATE) show(Page.UPDATE);
+        }
+    };
 
     // --- 1. pick -----------------------------------------------------------------------------------
 
@@ -724,8 +873,10 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         motion.start();
+        if (page == Page.UPDATE && !busy) show(Page.UPDATE);
         if (page == Page.ALLOW && Environment.isExternalStorageManager()) { if (folders().isEmpty()) pickFolder(); else { rescan(() -> show(Page.HOME)); return; } }
         if (!busy) rescan(null);
+        if (looksForUpdates() && (asked == 0 || SystemClock.elapsedRealtime() - asked > 3_600_000)) lookForUpdate(false);
     }
 
     @Override protected void onPause() { motion.stop(); super.onPause(); }

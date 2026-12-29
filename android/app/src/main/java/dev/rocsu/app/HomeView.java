@@ -24,6 +24,7 @@ class HomeView extends LinearLayout {
         void addGames();
         void more();
         String version();
+        void update();                 // shows the page for the new version
     }
     private static final int ALL = 0, READY = 1, BUILD = 2, NOT_YET = 3;
     private static final String[] TABS = {"All", "Ready", "Build needed", "Cannot run yet"};
@@ -35,8 +36,10 @@ class HomeView extends LinearLayout {
     private final LinearLayout tabs, details, keys;
     private final TextView[] tab = new TextView[TABS.length];
     private final TextView title, state;
+    private final TextView version;
     private TextView keyA;
-    private final BarButton view;
+    private final View keyUpdate;
+    private final BarButton view, update;
     private List<Library.Entry> all = new ArrayList<>(), shown = new ArrayList<>();
     private int filter = ALL;
     private String notice = "";
@@ -59,13 +62,15 @@ class HomeView extends LinearLayout {
         TextView name = Look.text(c, "RocsU Native", 22, 800, Look.QUARTZ);
         name.setSingleLine(true);
         names.addView(name);
-        TextView version = Look.text(c, host.version(), 13, 500, Look.HAZE);
+        version = Look.text(c, host.version(), 13, 500, Look.HAZE);
         names.addView(version);
         top.addView(names, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
         LinearLayout bar = new LinearLayout(c);
         bar.setBackground(new Look.Cut(dp(12), 0, 0x24FFFFFF, 0x24FFFFFF, 0));
         view = new BarButton(c, BarButton.Icon.GRID, "", this::toggle);
-        for (BarButton b : new BarButton[] {view, new BarButton(c, BarButton.Icon.ADD, "Add games", host::addGames), new BarButton(c, BarButton.Icon.MORE, "More", host::more)}) bar.addView(b, new LayoutParams(dp(56), dp(44)));
+        update = new BarButton(c, BarButton.Icon.UPDATE, "Update", host::update);
+        update.setVisibility(GONE);
+        for (BarButton b : new BarButton[] {update, view, new BarButton(c, BarButton.Icon.ADD, "Add games", host::addGames), new BarButton(c, BarButton.Icon.MORE, "More", host::more)}) bar.addView(b, new LayoutParams(dp(56), dp(44)));
         top.addView(bar);
         addView(top, new LayoutParams(LayoutParams.MATCH_PARENT, dp(54)));
 
@@ -121,6 +126,8 @@ class HomeView extends LinearLayout {
         keys = new LinearLayout(c);
         keys.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
         keys.setPadding(dp(14), 0, dp(14), 0);
+        keyUpdate = (View) key("Start", "Update", host::update).getParent();
+        keyUpdate.setVisibility(GONE);
         keyA = key("A", "", () -> { if (chosen() != null) host.act(chosen()); });
         key("Y", "Game page", this::page);
         key("X", "More", host::more);
@@ -147,13 +154,22 @@ class HomeView extends LinearLayout {
         TextView b = Look.text(getContext(), button, 13, 700, Look.INK), t = Look.text(getContext(), what, 15, 500, Look.QUARTZ);
         b.setGravity(Gravity.CENTER);
         b.setBackground(new Look.Cut(dp(6), 0, Look.GOLD, Look.GOLD, 0));
-        both.addView(b, new LayoutParams(dp(22), dp(22)));
+        b.setMinWidth(dp(22));
+        if (button.length() > 1) b.setPadding(dp(7), 0, dp(7), 0);
+        both.addView(b, new LayoutParams(LayoutParams.WRAP_CONTENT, dp(22)));
         t.setPadding(dp(8), 0, 0, 0);
         both.addView(t);
         both.setOnClickListener(v -> action.run());
         both.setFocusable(false);
         keys.addView(both, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT));
         return t;
+    }
+    /** A newer version of the app is out. */
+    void offer(String newer) {
+        version.setText(host.version() + ".  " + newer + " is out");
+        version.setTextColor(Look.GOLD);
+        update.setVisibility(VISIBLE);
+        keyUpdate.setVisibility(VISIBLE);
     }
     void focus() { shelf.requestFocus(); }
     void say(String s, boolean bad) { notice = s; noticeIsBad = bad; }
