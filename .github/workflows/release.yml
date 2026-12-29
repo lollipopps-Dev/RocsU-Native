@@ -94,7 +94,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
         run: |
-          # Everything before 1.0 is marked as an early version.
-          early=(); case $VERSION in 0.*|*-*) early=(--prerelease) ;; esac
+          # Always a normal release and the latest one, never a pre-release (the user's choice, 2026-12-29).
           gh release create "v$VERSION" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "RocsU Native $VERSION" --notes-file notes.md "${early[@]}"
+            --title "RocsU Native $VERSION" --notes-file notes.md --latest
