@@ -172,12 +172,18 @@ void getSwizzle(System& o, Thread& t) { answer(t, o.r32(arg(t, 0) + SWIZZLE) >> 
 void getSwizzleOffset(System& o, Thread& t) { const uint32_t w = o.r32(arg(t, 0) + SWIZZLE); answer(t, isMacro(o.r32(arg(t, 0) + TILES)) && arg(t, 1) < (w >> 16 & 0xFF) ? w & 0xFFFF : 0); }
 void setSwizzle(System& o, Thread& t) { const uint32_t at = arg(t, 0) + SWIZZLE; o.w32(at, (o.r32(at) & ~0xFF00u) | arg(t, 1) << 8); }
 // What we cannot draw on has pixels None, and `kind` says why. The graphics chip refuses it when it is used.
-Target target(System& o, uint32_t s, bool depth) {
-  const uint32_t f = o.r32(s + FORMAT);
+Target target(System& o, uint32_t s, bool depth, uint32_t more = 0) {  // more: how many layers after the first one
+  const uint32_t f = o.r32(s + FORMAT), level = o.r32(s + VIEW_MIP), layer = o.r32(s + VIEW_FIRST) + more, turns = o.r32(s + SWIZZLE);
   Target t{o.r32(s + IMAGE), o.r32(s + WIDTH), o.r32(s + HEIGHT), depth ? depthPixels(f) : colorPixels(f)};
-  const uint32_t why = o.r32(s + SAMPLES) ? SMOOTH : o.r32(s + VIEW_MIP) || o.r32(s + VIEW_FIRST) || o.r32(s + VIEW_COUNT) > 1 ? PART : 0;
-  if (why) t.pixels = Pixels::None;
-  if (t.pixels == Pixels::None) t.kind = (f & 0xFFFF) | why << 16;
+  uint32_t why = o.r32(s + SAMPLES) ? SMOOTH : 0;
+  if (level || layer) {  // one size and layer of a larger picture: for us a picture of its own
+    const Surface x = surface(o, s);
+    t.address = partOf(x, t.address, o.r32(s + SMALLER), level, layer, isMacro(x.mode) && (turns >> 16 & 0xFF) > 1 ? turns & 0x700 : 0);
+    t.width = std::max(1u, t.width >> level); t.height = std::max(1u, t.height >> level);
+    if (!t.address) { t.address = o.r32(s + IMAGE); why |= PART; }
+  }
+  if (why & PART) t.pixels = Pixels::None;
+  t.kind = why << 16 | (t.pixels == Pixels::None ? f & 0xFFFF : 0);
   if (!t.width || !t.height || t.width > 8192 || t.height > 8192 || !t.address) o.fail("a picture without a size or place");
   return t;
 }
@@ -216,14 +222,17 @@ void setDepth(System& o, Thread& t) {
 }
 
 void clear(System& o, Thread& t, uint32_t color, uint32_t depth, const float* rgba, float z, uint32_t stencil, uint32_t flags) {
-  Target c, d;
-  if (color) c = target(o, color, false);
-  if (depth) d = target(o, depth, true);
   if (flags & 4 && flags & 8) set(o, t, DB_STENCIL_CLEAR, {stencil, bits(z)});  // the program may also only want to set the registers
   else if (flags & 4) set(o, t, DB_DEPTH_CLEAR, {bits(z)});
   else if (flags & 8) set(o, t, DB_STENCIL_CLEAR, {stencil});
   const uint32_t what = (color ? 1u : 0u) | (depth ? (flags & 3) << 1 : 0u);
-  if (what) put(o, t, {header(OUR_CLEAR, 17), what, c.address, c.width, c.height, uint32_t(c.pixels), d.address, d.width, d.height, uint32_t(d.pixels), bits(rgba[0]), bits(rgba[1]), bits(rgba[2]), bits(rgba[3]), bits(z), stencil, c.kind, d.kind});
+  const uint32_t colors = color ? std::max(1u, o.r32(color + VIEW_COUNT)) : 0, depths = depth ? std::max(1u, o.r32(depth + VIEW_COUNT)) : 0;
+  if (colors > 8192 || depths > 8192) return o.fail("a picture with too many layers");
+  for (uint32_t n = 0; what && n < std::max(colors, depths); n++) {
+    const Target c = n < colors ? target(o, color, false, n) : Target{}, d = n < depths ? target(o, depth, true, n) : Target{};
+    const uint32_t now = what & ((n < colors ? 1u : 0u) | (n < depths ? 6u : 0u));
+    put(o, t, {header(OUR_CLEAR, 17), now, c.address, c.width, c.height, uint32_t(c.pixels), d.address, d.width, d.height, uint32_t(d.pixels), bits(rgba[0]), bits(rgba[1]), bits(rgba[2]), bits(rgba[3]), bits(z), stencil, c.kind, d.kind});
+  }
 }
 void clearColor(System& o, Thread& t) { const float c[4] = {real(t, 0), real(t, 1), real(t, 2), real(t, 3)}; clear(o, t, arg(t, 0), 0, c, 0, 0, 0); }
 void clearDepth(System& o, Thread& t) { const float c[4] = {}; clear(o, t, 0, arg(t, 0), c, real(t, 0), arg(t, 1) & 0xFF, arg(t, 2)); }
@@ -239,7 +248,7 @@ void showColor(System& o, Thread& t) {
   put(o, t, {header(OUR_SHOW, 6), c.address, c.width, c.height, uint32_t(c.pixels), arg(t, 1), c.kind});
 }
 
-void copySurface(System& o, Thread& t, uint32_t from, uint32_t fromLevel, uint32_t fromLayer, uint32_t to, uint32_t toLevel, uint32_t toLayer) {
+void copySurface(System& o, Thread& t, uint32_t from, uint32_t fromLevel, uint32_t fromLayer, uint32_t to, uint32_t toLevel, uint32_t toLayer, bool smooths = false) {
   std::vector<uint32_t> w{header(OUR_COPY, 26)};
   bool now = false;
   for (int k = 0; k < 2; k++) {
@@ -247,7 +256,7 @@ void copySurface(System& o, Thread& t, uint32_t from, uint32_t fromLevel, uint32
     const Surface x = surface(o, s);
     w.insert(w.end(), {o.r32(s + IMAGE), uint32_t(x.shape), x.width, x.height, x.depth, x.levels, x.format, x.mode, x.swizzle, uint32_t(x.forDepth), o.r32(s + SMALLER), k ? toLevel : fromLevel, k ? toLayer : fromLayer});
     now |= x.mode == 16;
-    if (x.smooth) return o.fail("this program cannot draw yet: copying a picture with smoothed edges (AA)");
+    if (x.smooth && (k || !smooths)) return o.fail("this program cannot draw yet: copying a picture with smoothed edges (AA)");
   }
   if (!now) return put(o, t, w.data(), w.size());
   // The console's processor copies these by itself. The program may use them as soon as this returns.
@@ -257,6 +266,8 @@ void copySurface(System& o, Thread& t, uint32_t from, uint32_t fromLevel, uint32
   flush(o);
 }
 void copyCall(System& o, Thread& t) { copySurface(o, t, arg(t, 0), arg(t, 1), arg(t, 2), arg(t, 3), arg(t, 4), arg(t, 5)); }
+// Smoothed edges: we draw them with one value for each point, so this is a plain copy. The chip has already said so when it was drawn.
+void resolve(System& o, Thread& t) { const uint32_t c = arg(t, 0); copySurface(o, t, c, o.r32(c + VIEW_MIP), o.r32(c + VIEW_FIRST), arg(t, 1), arg(t, 2), arg(t, 3), true); }
 void depthToTexture(System& o, Thread& t) {
   const uint32_t d = arg(t, 0), s = arg(t, 1);
   if (o.r32(d + IMAGE) == o.r32(s + IMAGE)) return;  // the console changes the order of the points. For us they are where they were
@@ -645,7 +656,7 @@ const System::Function GX2_FUNCTIONS[] = {
   {"GX2SetAttribBuffer", vertexBuffer}, {"GX2DrawEx", drawPlain}, {"GX2DrawIndexedEx", drawIndexed},
   {"GX2BeginDisplayListEx", beginList}, {"GX2EndDisplayList", endList}, {"GX2CallDisplayList", callList}, {"GX2DirectCallDisplayList", directList}, {"GX2GetCurrentDisplayList", currentList},
   {"GX2SetupContextStateEx", setupState}, {"GX2SetContextState", setState}, {"GX2GetContextStateDisplayList", stateList},
-  {"GX2CopySurface", copyCall}, {"GX2ConvertDepthBufferToTextureSurface", depthToTexture}, {"GX2ExpandDepthBuffer", nothing}, {"GX2InitDepthBufferHiZEnable", nothing}, {"GX2CalcDepthBufferHiZInfo", helperSize}, {"GX2CalcColorBufferAuxInfo", helperSize},
+  {"GX2CopySurface", copyCall}, {"GX2ConvertDepthBufferToTextureSurface", depthToTexture}, {"GX2ResolveAAColorBuffer", resolve, true}, {"GX2ExpandDepthBuffer", nothing}, {"GX2InitDepthBufferHiZEnable", nothing}, {"GX2CalcDepthBufferHiZInfo", helperSize}, {"GX2CalcColorBufferAuxInfo", helperSize},
   {"GX2SampleTopGPUCycle", writeTime}, {"GX2SampleBottomGPUCycle", writeNoTime, true}, {"GX2GPUTimeToCPUTime", [](System&, Thread& t) { answer64(t, 0); }, true}, {"GX2TempGetGPUVersion", always<2>},
   {"GX2SetLineWidth", [](System& o, Thread& t) { set(o, t, PA_SU_LINE_CNTL, {eighths(real(t, 0))}); }}, {"GX2SetAlphaToMask", [](System& o, Thread& t) { set(o, t, DB_ALPHA_TO_MASK, {arg(t, 0) & 1}); }},  // the second only matters for smoothed edges
   {"GX2SetGeometryShader", setGeometry}, {"GX2SetGeometryTexture", setTexture<GEOMETRY_TEXTURES>}, {"GX2SetGeometrySampler", setSampler<GEOMETRY_SAMPLERS>}, {"GX2SetGeometrySamplerBorderColor", setBorder<GEOMETRY_BORDER_COLORS>}, {"GX2SetGeometryUniformBlock", uniformBlock<GEOMETRY_BLOCKS>},

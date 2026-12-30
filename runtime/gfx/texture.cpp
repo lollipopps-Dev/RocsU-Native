@@ -109,6 +109,8 @@ std::string readTextureRegisters(const uint32_t* r, TextureInfo& out) {
   return "";
 }
 
+uint32_t partOf(const TextureInfo& i, uint32_t level, uint32_t layer) { return partOf(surfaceOf(i), i.address, i.smaller, level, layer, i.smallerSwizzle); }
+
 std::string loadTexture(const uint8_t* mem, const TextureInfo& i, bool compares, Texture& out) {
   out.shape = i.shape; out.points = i.points; out.numbers = i.numbers;
   if (compares) {

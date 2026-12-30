@@ -43,6 +43,7 @@ struct Image {
   Pixels pixels = Pixels::None;
   uint32_t levels = 1, layers = 1;
   std::map<uint32_t, VkImageView> views;  // ways a shader looks at it, by the order of its parts
+  std::map<uint32_t, uint64_t> parts;     // of a texture: which drawing is in this size and layer
 };
 struct Frame {
   VkCommandBuffer commands = VK_NULL_HANDLE;
@@ -127,6 +128,7 @@ class Vulkan final : public VulkanRenderer {
   std::string pipeline(const Draw& d, Way& out);
   std::string setLayout(uint32_t stage, const Shader& s, VkDescriptorSetLayout& out);
   std::string bindUniforms(const Draw& d, const Way& way);
+  std::string putTogether(const TextureUse& u, Image& all);
   std::string prepareTexture(const TextureUse& u, VkDescriptorImageInfo& out);
   std::string makeTexture(const Texture& t, Image& out);
   std::string sampler(const Sampler& s, bool whole, VkSampler& out);
@@ -500,7 +502,7 @@ std::string Vulkan::upload(const void* data, size_t size, VkBuffer& buffer, VkDe
   auto b = std::find_if(all.begin(), all.end(), [&](const Buffer& x) { return x.used + size <= x.size; });
   if (b == all.end()) {
     Buffer fresh;
-    TRY(makeBuffer(std::max<VkDeviceSize>(4 << 20, size), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, fresh));
+    TRY(makeBuffer(std::max<VkDeviceSize>(4 << 20, size), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, fresh));
     all.push_back(fresh);
     b = all.end() - 1;
   }
@@ -654,11 +656,46 @@ std::string Vulkan::sampler(const Sampler& s, bool whole, VkSampler& out) {
   return "";
 }
 
+// Copies what the program drew on parts of a texture to where the shader looks for it. Only what changed since the last time.
+std::string Vulkan::putTogether(const TextureUse& u, Image& all) {
+  for (const TextureUse::Part& p : u.parts) {
+    uint64_t& has = all.parts[p.level | p.layer << 4];
+    if (has == p.version) continue;
+    endRendering();
+    Image* i;
+    TRY(picture(p.target, i));
+    to(*i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    to(all, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    const bool solid = u.texture->shape == TextureKind::Solid, depth = i->aspect & VK_IMAGE_ASPECT_DEPTH_BIT;
+    const VkImageSubresourceLayers from{depth ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT) : i->aspect, 0, 0, 1}, into{all.aspect, p.level, solid ? 0 : p.layer, 1};
+    const VkOffset3D at{0, 0, solid ? int32_t(p.layer) : 0};
+    const VkExtent3D size{i->width, i->height, 1};
+    if (!depth && all.aspect == VK_IMAGE_ASPECT_COLOR_BIT) {
+      const VkImageCopy c{from, {}, into, at, size};
+      vk.CmdCopyImage(commands(), i->image, i->layout, all.image, all.layout, 1, &c);
+    } else {  // depth and color cannot be copied to each other directly
+      VkBuffer buffer; VkDeviceSize start;
+      const std::vector<uint8_t> room(size_t(i->width) * i->height * 4);
+      TRY(upload(room.data(), room.size(), buffer, start));
+      const VkBufferImageCopy out{start, 0, 0, from, {}, size}, in{start, 0, 0, into, at, size};
+      vk.CmdCopyImageToBuffer(commands(), i->image, i->layout, buffer, 1, &out);
+      VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT};
+      vk.CmdPipelineBarrier(commands(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+      vk.CmdCopyBufferToImage(commands(), buffer, all.image, all.layout, 1, &in);
+    }
+    to(*i, depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);  // the same draw may also read it directly
+    has = p.version;
+  }
+  if (all.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) to(all, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  return "";
+}
+
 std::string Vulkan::prepareTexture(const TextureUse& u, VkDescriptorImageInfo& out) {
   Image* i;
   if (u.texture) {
     i = &textures_[u.texture->id];
     if (!i->image) { endRendering(); TRY(makeTexture(*u.texture, *i)); }
+    if (!u.parts.empty()) TRY(putTogether(u, *i));
   } else {
     TRY(picture(u.drawn, i));
     const bool depth = i->aspect & VK_IMAGE_ASPECT_DEPTH_BIT;
