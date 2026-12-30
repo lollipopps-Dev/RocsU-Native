@@ -28,7 +28,7 @@ if [ $name = states ]; then  # what we cannot draw ends the run, or is left out 
   grep -q "^ERROR: this program cannot draw yet: a color buffer with smoothed edges (AA)" $t/states-leaveout.err || say "wrong reason" $t/states-leaveout.err
   run states-leaveout -skip skip || say "leaving out did not work" $t/states-leaveout-skip.err
   grep -q "^picture $at is right" $t/states-leaveout-skip.out && grep -q "20 pictures, 140 draws, 60 left out" $t/states-leaveout-skip.err || say "wrong list" <(cat $t/states-leaveout-skip.*)
-  grep -q "^NOTE: rough edges" $t/states-leaveout-skip.err && grep -q "^  20 x rough edges" $t/states-leaveout-skip.err || say "nothing about smoothed edges" $t/states-leaveout-skip.err
+  grep -q "^NOTE: drawn, but simpler.*(AA)" $t/states-leaveout-skip.err && grep -q "^  20 x drawn, but simpler.*(AA)" $t/states-leaveout-skip.err || say "nothing about smoothed edges" $t/states-leaveout-skip.err
   for what in "polygons drawn as lines or points" "stream out" "geometry shaders"; do
     [ $(grep -c "^LEFT OUT: this program cannot draw yet: $what$" $t/states-leaveout-skip.err) = 1 ] && grep -q "^  20 x this program cannot draw yet: $what$" $t/states-leaveout-skip.err || say "$what is not in the list" $t/states-leaveout-skip.err
   done

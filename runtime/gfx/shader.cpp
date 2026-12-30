@@ -59,6 +59,7 @@ struct Alu {
 struct Group { std::vector<Alu> ops; std::array<uint32_t, 4> literal{}; };
 struct Look {  // one instruction that reads a picture
   uint32_t op = 0, texture = 0, sampler = 0, from = 0, to = 0, in[4]{}, out[4]{};
+  uint32_t further = 0;  // for a uniform block: this many entries after the calculated place
   bool points[4]{};    // this coordinate counts points, and not from 0 to 1
   int32_t shift[3]{};  // in whole points
 };
@@ -81,7 +82,7 @@ class Translator {
  public:
   Translator(const uint8_t* code, size_t size, const VertexState* vertex, const PixelState* pixel) : code_(code), words_(size / 4), vertex_(vertex), pixel_(pixel) {}
   std::string run(Shader& out);
-  uint32_t textures() { read(); uint32_t all = 0; for (const Step& s : steps_) for (const Look& l : s.looks) if (l.op != SET_GRADIENTS_H && l.op != SET_GRADIENTS_V && l.op != GET_GRADIENTS_H && l.op != GET_GRADIENTS_V) all |= 1u << l.texture; return all; }
+  uint32_t textures() { read(); uint32_t all = 0; for (const Step& s : steps_) for (const Look& l : s.looks) if (l.op && l.op != SET_GRADIENTS_H && l.op != SET_GRADIENTS_V && l.op != GET_GRADIENTS_H && l.op != GET_GRADIENTS_V) all |= 1u << l.texture; return all; }
 
  private:
   // The instructions for pictures.
@@ -91,7 +92,7 @@ class Translator {
   uint32_t word(size_t n) const { uint32_t v = 0; if (n < words_) memcpy(&v, code_ + 4 * n, 4); return v; }  // shader code is little-endian
   std::string read();
   std::string readClause(size_t at, uint32_t slots, Step& step);
-  std::string readLooks(size_t at, uint32_t count, Step& step);
+  std::string readLooks(size_t at, uint32_t count, Step& step, bool lists);
 
   // --- values. Registers hold bits; whether they mean a number with a point or a whole number depends on the instruction
   Id toReal(Id bits) { return w.make(Bitcast, w.real(), {bits}); }
@@ -146,7 +147,7 @@ class Translator {
   Id last_[5]{};                                          // what the units x, y, z, w, t calculated in the group before
   Id clauseActive_ = 0;                                   // set if the clause decides who goes on
   std::map<uint32_t, Id> positions_, colors_, outputs_;   // what the shader hands over, by 4 * number + part
-  Id depth_ = 0, alpha_ = 0;  // alpha_: of the first color, for the alpha test
+  Id pointSize_ = 0, depth_ = 0, alpha_ = 0;  // alpha_: of the first color, for the alpha test
 };
 
 // --- reading the program ----------------------------------------------------------------------------
@@ -204,18 +205,30 @@ std::string Translator::readClause(size_t at, uint32_t slots, Step& step) {
   return "";
 }
 
-std::string Translator::readLooks(size_t at, uint32_t count, Step& step) {
+std::string Translator::readLooks(size_t at, uint32_t count, Step& step, bool lists) {  // lists: a clause that is only for lists of numbers, not for pictures
   if ((at + 2 * count) * 2 > words_) return "damaged shader: a clause outside of the shader";
   for (uint32_t k = 0; k < count; k++) {
     const uint32_t w0 = word(4 * k + 2 * at), w1 = word(4 * k + 2 * at + 1), w2 = word(4 * k + 2 * at + 2);
     Look l;
     l.op = w0 & 31; l.texture = w0 >> 8 & 0xFF; l.from = w0 >> 16 & 0x7F;
     l.to = w1 & 0x7F; l.sampler = w2 >> 15 & 31;
+    if (l.op == 0) {  // an entry of a uniform block, at a place that the shader calculated. Learned from Cemu: it is the only use of this outside of geometry shaders
+      const uint32_t format = w1 >> 21 & 1 ? 35 : w1 >> 22 & 63;
+      if (l.texture < 128 || l.texture >= 144) return unknown("reading vertices by itself, from buffer " + std::to_string(l.texture));
+      if (format != 34 && format != 35) return unknown("reading a uniform block with format " + std::to_string(format));
+      if ((w0 >> 23 | w1 >> 7) & 1) return unknown("reading a uniform block with registers chosen by a loop counter");
+      if (w2 & 15) return unknown("reading a uniform block between its entries");
+      l.texture -= 128; l.in[0] = w0 >> 24 & 3; l.further = (w2 & 0xFFFF) / 16;
+      for (int c = 0; c < 4; c++) if (l.out[c] = w1 >> (9 + 3 * c) & 7; l.out[c] == 6) return "damaged shader: a part that does not exist";
+      step.looks.push_back(l);
+      continue;
+    }
+    if (lists) return unknown("way " + std::to_string(l.op) + " of reading vertices");
     switch (l.op) {
       case LD: case GET_TEXTURE_RESINFO: l.sampler = NO_SAMPLER; break;
       case GET_GRADIENTS_H: case GET_GRADIENTS_V: case SET_GRADIENTS_H: case SET_GRADIENTS_V: l.texture = l.sampler = 0; break;
       case GET_COMP_TEX_LOD: case FETCH4: case SAMPLE: case SAMPLE_L: case SAMPLE_LB: case SAMPLE_LZ: case SAMPLE_G: case SAMPLE_C: case SAMPLE_C_L: case SAMPLE_C_LB: case SAMPLE_C_LZ: break;
-      case 0: case 1: case 2: return unknown("reading vertices by itself");
+      case 1: case 2: return unknown("way " + std::to_string(l.op) + " of reading vertices");
       default: return unknown("way " + std::to_string(l.op) + " of reading a texture");
     }
     if ((w0 >> 23 | w1 >> 7) & 1) return unknown("reading a texture at a place chosen by a loop counter");
@@ -277,11 +290,10 @@ std::string Translator::read() {
         if (condition && s.op != 0) return unknown("a jump that depends on a uniform bit");
         switch (s.op) {
           case 0x00: s.kind = Step::Nothing; s.pop = 0; break;
-          case 0x01:
+          case 0x01: case 0x02: case 0x03:
             s.kind = Step::Read; s.pop = 0;
-            if (std::string e = readLooks(w0, ((w1 >> 10 & 7) | (w1 >> 16 & 8)) + 1, s); !e.empty()) return e;
+            if (std::string e = readLooks(w0, ((w1 >> 10 & 7) | (w1 >> 16 & 8)) + 1, s, s.op != 1); !e.empty()) return e;
             break;
-          case 0x02: case 0x03: return unknown("reading vertices by itself");
           case 0x05: s.kind = Step::LoopEnd; s.pop = 0; break;
           case 0x06: case 0x07: s.kind = Step::LoopStart; s.pop = 0; break;
           case 0x08: s.kind = Step::Continue; s.pop = 0; break;
@@ -636,6 +648,12 @@ std::string Translator::look(const Look& l) {
       w.store(place, masks_ ? choose(U, active(), v, w.load(U, place)) : v);
     }
   };
+  if (l.op == 0) {
+    const Id at = readRegister(l.from, l.in[0]);
+    for (uint32_t c = 0; c < 4; c++) if (std::find(l.out, l.out + 4, c) != l.out + 4) answer[c] = uniform(l.texture, l.further, c, at);
+    keep();
+    return "";
+  }
   if (l.op == GET_GRADIENTS_H || l.op == GET_GRADIENTS_V) {
     if (!pixel_) return "damaged shader: a vertex shader with neighbours";
     const Id a = inputReal(0), b = inputReal(1), c = inputReal(2), d = inputReal(3);
@@ -809,7 +827,12 @@ std::string Translator::exportStep(const Step& s) {
       to = &outputs_;
     } else if (s.type == 1) {
       if (pixel_) return "damaged shader: a pixel shader with a position";
-      if (n == 61) continue;  // the size of points. We only draw triangles; a program that uses more of this was refused in Gpu::draw
+      if (n == 61) {  // first the size of points. A program that uses more of this was refused in Gpu::draw
+        if (vertex_->points != VertexState::OWN_SIZE || s.order[0] == 7) continue;
+        if (!pointSize_) pointSize_ = w.local(w.uint());
+        w.store(pointSize_, s.order[0] < 4 ? readRegister(s.source + k, s.order[0]) : w.u(s.order[0] == 5 ? 0x3F800000 : 0));
+        continue;
+      }
       if (n != 60) return unknown("position output " + std::to_string(n));
       to = &positions_; n = 0;
     } else if (s.type == 0) {
@@ -896,6 +919,11 @@ std::string Translator::finishVertex(Shader& out) {
   const Id half = w.load(F, w.make(AccessChain, w.pointer(PushConstant, F), {constants_, w.u(0)})), moved = w.make(FMul, F, {w.make(FAdd, F, {z, last}), w.f(.5f)});
   const Id depth = choose(F, w.make(FOrdEqual, w.boolean(), {half, w.f(0)}), moved, z), position = w.global(Output, F4);
   w.decorate(position, BuiltIn, {Position});
+  if (vertex_->points) {
+    const Id size = w.global(Output, F);
+    w.decorate(size, BuiltIn, {PointSize});
+    w.store(size, vertex_->points != VertexState::OWN_SIZE ? w.f(vertex_->points) : pointSize_ ? w.glsl(ClampNumber, F, {toReal(w.load(w.uint(), pointSize_)), w.f(1), w.f(64)}) : w.f(1));
+  }
   w.decorate(position, Invariant);  // two shaders that calculate the same position must hit the same points
   w.store(position, w.make(CompositeConstruct, F4, {x, y, depth, last}));
   for (uint32_t n = 0; n < 32; n++) {

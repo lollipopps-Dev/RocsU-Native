@@ -54,6 +54,14 @@ struct Asm {
     code.push_back(0);
     looks++;
   }
+  // Reads the entry of a uniform block that part `part` of register `from` says.
+  void entry(uint32_t block, uint32_t from, uint32_t part, uint32_t to, std::array<uint32_t, 4> out = {0, 1, 2, 3}, uint32_t further = 0) {
+    code.push_back(2 << 5 | (128 + block) << 8 | from << 16 | part << 24 | 15u << 26);
+    code.push_back(to | out[0] << 9 | out[1] << 12 | out[2] << 15 | out[3] << 18 | 35 << 22 | 2 << 28 | 1 << 30);
+    code.push_back(16 * further | 1 << 19);
+    code.push_back(0);
+    looks++;
+  }
   void lookClause() { clauses.push_back(list.size()); list.push_back(uint32_t(from / 2)); list.push_back((looks - 1) << 10 | 1 << 23 | 1u << 31); from = code.size(); looks = 0; }
   void step(uint32_t op, uint32_t pop = 0) { list.push_back(0); list.push_back(pop | op << 23 | 1u << 31); }
   void output(uint32_t type, uint32_t base, uint32_t reg, bool end, uint32_t order = 0x688, uint32_t count = 1) { list.push_back(base | type << 13 | reg << 15 | 3u << 30); list.push_back(order | (count - 1) << 17 | uint32_t(end) << 21 | 0x28 << 23 | 1u << 31); }

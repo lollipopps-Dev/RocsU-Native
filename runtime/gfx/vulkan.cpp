@@ -151,7 +151,7 @@ class Vulkan final : public VulkanRenderer {
   uint32_t uniformLimit_ = 65536;
   float slantedLimit_ = 1, movedLimit_ = 0;
   bool packed_ = false, mirrorsOnce_ = false;       // BC formats, and one way of reading outside of a texture
-  bool clampsDepth_ = false, limitsOffset_ = false, separateMixing_ = false;
+  bool clampsDepth_ = false, limitsOffset_ = false, largePoints_ = false, separateMixing_ = false;
   uint32_t mostColors_ = 4;
   std::map<uint64_t, Image> textures_;              // by Texture::id
   std::map<std::string, VkSampler> samplers_;
@@ -238,6 +238,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
     uniformLimit_ = std::min(65536u, p.limits.maxUniformBufferRange);
     packed_ = f.features.textureCompressionBC; mirrorsOnce_ = f12.samplerMirrorClampToEdge;
     clampsDepth_ = f.features.depthClamp; limitsOffset_ = f.features.depthBiasClamp; separateMixing_ = f.features.independentBlend; mostColors_ = p.limits.maxColorAttachments;
+    largePoints_ = f.features.largePoints;
     slantedLimit_ = f.features.samplerAnisotropy ? p.limits.maxSamplerAnisotropy : 1; movedLimit_ = p.limits.maxSamplerLodBias;
     if (!f13.dynamicRendering) { why = std::string(p.deviceName) + " cannot do dynamic rendering"; continue; }
     vk.GetPhysicalDeviceQueueFamilyProperties(c, &n, nullptr);
@@ -274,6 +275,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
   basic.robustBufferAccess = VK_TRUE;  // reading behind the end of a uniform block must not crash the chip. Every Vulkan device can do this
   basic.textureCompressionBC = packed_;
   basic.depthClamp = clampsDepth_; basic.depthBiasClamp = limitsOffset_; basic.independentBlend = separateMixing_;
+  basic.largePoints = largePoints_;
   basic.samplerAnisotropy = slantedLimit_ > 1;
   device.pEnabledFeatures = &basic;
   if (surface_) device.enabledExtensionCount = 1, device.ppEnabledExtensionNames = &swapchain;
@@ -506,7 +508,7 @@ std::string Vulkan::upload(const void* data, size_t size, VkBuffer& buffer, VkDe
     all.push_back(fresh);
     b = all.end() - 1;
   }
-  memcpy(static_cast<uint8_t*>(b->memory.at) + b->used, data, size);
+  if (data) memcpy(static_cast<uint8_t*>(b->memory.at) + b->used, data, size);  // without data: only room
   buffer = b->buffer;
   offset = b->used;
   b->used = (b->used + size + 255) & ~VkDeviceSize(255);  // no chip needs uniform numbers at a rounder place than this
@@ -675,8 +677,7 @@ std::string Vulkan::putTogether(const TextureUse& u, Image& all) {
       vk.CmdCopyImage(commands(), i->image, i->layout, all.image, all.layout, 1, &c);
     } else {  // depth and color cannot be copied to each other directly
       VkBuffer buffer; VkDeviceSize start;
-      const std::vector<uint8_t> room(size_t(i->width) * i->height * 4);
-      TRY(upload(room.data(), room.size(), buffer, start));
+      TRY(upload(nullptr, size_t(i->width) * i->height * 4, buffer, start));
       const VkBufferImageCopy out{start, 0, 0, from, {}, size}, in{start, 0, 0, into, at, size};
       vk.CmdCopyImageToBuffer(commands(), i->image, i->layout, buffer, 1, &out);
       VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT};
@@ -704,13 +705,13 @@ std::string Vulkan::prepareTexture(const TextureUse& u, VkDescriptorImageInfo& o
     if (i->layout != layout) { endRendering(); to(*i, layout); }
   }
   // Which part of a point goes where. A drawn picture can also be seen with and without sRGB.
-  const uint32_t key = u.order[0] | u.order[1] << 3 | u.order[2] << 6 | u.order[3] << 9 | uint32_t(u.srgb) << 12;
+  const uint32_t key = u.order[0] | u.order[1] << 3 | u.order[2] << 6 | u.order[3] << 9 | uint32_t(u.srgb) << 12 | uint32_t(u.list) << 13;
   VkImageView& view = i->views[key];
   if (!view) {
     static constexpr VkComponentSwizzle PARTS[] = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_A, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ONE};
     VkImageViewCreateInfo v{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     v.image = i->image;
-    const TextureKind::Shape shape = u.texture ? u.texture->shape : TextureKind::Flat;
+    const TextureKind::Shape shape = u.texture ? u.texture->shape : u.list ? TextureKind::Flats : TextureKind::Flat;
     v.viewType = shape == TextureKind::Solid ? VK_IMAGE_VIEW_TYPE_3D : shape == TextureKind::Cube ? VK_IMAGE_VIEW_TYPE_CUBE : shape == TextureKind::Flats ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
     v.format = u.srgb ? VK_FORMAT_R8G8B8A8_SRGB : i->format;
     v.components = {PARTS[u.order[0]], PARTS[u.order[1]], PARTS[u.order[2]], PARTS[u.order[3]]};
@@ -721,7 +722,13 @@ std::string Vulkan::prepareTexture(const TextureUse& u, VkDescriptorImageInfo& o
   if ((u.sampler.larger || u.sampler.smaller || u.sampler.levels == 2) && !whole) {
     VkFormatProperties can;
     vk.GetPhysicalDeviceFormatProperties(chip_, i->format, &can);
-    if (!(can.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) return "graphics: this chip cannot mix the points of a texture of Vulkan format " + std::to_string(i->format);
+    if (!(can.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) {
+      if (!rougher || !rougher("this chip takes the nearest point of a texture of Vulkan format " + std::to_string(i->format) + ", and does not mix")) return "graphics: this chip cannot mix the points of a texture of Vulkan format " + std::to_string(i->format);
+      Sampler simple = u.sampler;
+      simple.larger = simple.smaller = simple.slanted = 0; simple.levels = std::min<uint8_t>(simple.levels, 1);
+      out.imageView = view; out.imageLayout = i->layout;
+      return sampler(simple, whole, out.sampler);
+    }
   }
   out.imageView = view; out.imageLayout = i->layout;
   return sampler(u.sampler, whole, out.sampler);
@@ -789,7 +796,7 @@ std::string Vulkan::pipeline(const Draw& d, Way& out) {
   if (d.stride) bindings.push_back({0, d.stride, VK_VERTEX_INPUT_RATE_VERTEX});
   if (d.instanceStride) bindings.push_back({1, d.instanceStride, VK_VERTEX_INPUT_RATE_INSTANCE});
   VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, nullptr, 0, uint32_t(bindings.size()), bindings.data(), uint32_t(attributes.size()), attributes.data()};
-  VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, nullptr, 0, d.primitive == 6 ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : d.primitive == 3 ? VK_PRIMITIVE_TOPOLOGY_LINE_STRIP : d.primitive == 2 ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_FALSE};
+  VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, nullptr, 0, d.primitive == 1 ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST : d.primitive == 6 ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : d.primitive == 3 ? VK_PRIMITIVE_TOPOLOGY_LINE_STRIP : d.primitive == 2 ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_FALSE};
   VkPipelineViewportStateCreateInfo view{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
   view.viewportCount = view.scissorCount = 1;
   VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};

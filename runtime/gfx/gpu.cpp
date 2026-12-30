@@ -48,8 +48,7 @@ void Gpu::smoothed(Target& t) {
   if (!skips) { t.pixels = Pixels::None; return; }
   if (t.pixels == Pixels::None) return;
   t.kind = 0;
-  std::string e = "rough edges: pictures with smoothed edges (AA) are drawn without the smoothing";
-  leaveOut(e); leftOut--;  // only a line in the list
+  rougher("pictures with smoothed edges (AA) are drawn without the smoothing");
 }
 Target Gpu::color(int n) const {
   const uint32_t info = regs_[CB_COLOR0_INFO + n], size = regs_[OUR_COLOR0_EXTENT + n], number = info >> 12 & 7;
@@ -86,6 +85,12 @@ std::string Gpu::load(const uint32_t* a, size_t n, uint32_t base) {
   return "";
 }
 
+bool Gpu::rougher(const std::string& what) {
+  if (!skips) return false;
+  std::string e = ROUGHER + what;
+  if (leaveOut(e)) leftOut--;  // only a line in the list
+  return true;
+}
 bool Gpu::leaveOut(std::string& error) {
   if (!skips || error.empty()) return false;
   if (error.rfind("this program cannot draw yet", 0) != 0 && error.rfind("graphics: ", 0) == 0 && error.rfind("graphics: this chip cannot", 0) != 0) return false;  // a broken graphics driver is not something to go on with
@@ -357,7 +362,7 @@ std::string Gpu::drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use
   };
   auto size = [](uint32_t v, uint32_t level) { return std::max(1u, v >> level); };
   auto odd = [](Points p) { return p == Points::Rgb565 || p == Points::Rgb5A1 || p == Points::Rgba4; };  // Vulkan has these in another order
-  const bool one = i.levels == 1 && i.layers == 1 && i.shape == TextureKind::Flat;
+  const bool one = i.levels == 1 && i.layers == 1 && (i.shape == TextureKind::Flat || i.shape == TextureKind::Flats);
   const uint32_t last = i.firstLevel + i.levels, only = one ? partOf(i, i.firstLevel, i.firstLayer) : 0;
   for (const Drawn* x : all) {
     const Target& t = x->target;
@@ -365,7 +370,7 @@ std::string Gpu::drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use
     if (one && t.address == only && t.width == size(i.width, i.firstLevel) && t.height == size(i.height, i.firstLevel) && !paintedNow(only)) {
       const bool rgba8 = t.pixels == Pixels::Rgba8 || t.pixels == Pixels::Rgba8Srgb;  // these two may be read as each other
       const bool fits = rgba8 ? i.format == 0x1A && (i.numbers == Form::Unorm || i.numbers == Form::Srgb) : c ? i.format == (c->gx2 & 0x3F) && i.numbers == c->form : i.format == (t.pixels == Pixels::Depth16 ? 5u : t.pixels == Pixels::Depth24Stencil8 ? 0x11u : t.pixels == Pixels::Depth32 ? 0xEu : 0x1Cu) && i.numbers != Form::Uint && i.numbers != Form::Snorm;
-      if (fits) { use.drawn = t; use.srgb = i.numbers == Form::Srgb; use.parts.clear(); return ""; }
+      if (fits) { use.drawn = t; use.srgb = i.numbers == Form::Srgb; use.list = i.shape == TextureKind::Flats; use.parts.clear(); return ""; }
     }
     // Which part of it is this?
     bool found = false, seen = false;
@@ -413,13 +418,18 @@ std::string Gpu::texture(uint32_t stage, const Sampling& s, const Draw& d, Textu
 }
 
 std::string Gpu::shaders(Draw& d, VertexState& state) {
-  static_assert(sizeof(VertexState) == 32 * 5 + 36 && sizeof(PixelInput) == 5 && sizeof(PixelState) == 1 + 32 * 5 + 8 + 4 + 36, "they are compared byte by byte");
+  static_assert(sizeof(VertexState) == 32 * 5 + 36 + 1 && sizeof(PixelInput) == 5 && sizeof(PixelState) == 1 + 32 * 5 + 8 + 4 + 36, "they are compared byte by byte");
   const uint32_t outside = regs_[PA_CL_VS_OUT_CNTL], z = regs_[DB_SHADER_CONTROL], in0 = regs_[SPI_PS_IN_CONTROL_0], in1 = regs_[SPI_PS_IN_CONTROL_1], alpha = regs_[SX_ALPHA_TEST_CONTROL];
   if (regs_[PA_CL_VTE_CNTL] != 0x43F) return notYet("positions that are already points of the screen");
   if (outside & 0xFFFF) return notYet("planes that cut off a drawing");
   if (outside & 7 << 18) return notYet("vertices that choose their picture");
   if (z & 0x102) return notYet("a stencil value for every point");
   if (in0 >> 15 & 15) return notYet("points with a place inside of them");
+  if (d.primitive == 1) {  // points
+    const uint32_t size = regs_[PA_SU_POINT_SIZE] >> 16;  // the width, in eighths
+    state.points = outside >> 16 & 1 ? VertexState::OWN_SIZE : uint8_t(std::clamp((size + 4) / 8, 1u, 64u));
+    for (uint32_t n = 0; n < std::min(32u, in0 & 0x3F); n++) if (regs_[SPI_PS_INPUT_CNTL_0 + n] >> 17 & 1) return notYet("pictures on points");
+  }
   if (std::string e = shader(SQ_PGM_START_VS, "vertex", &state, nullptr, d.vertexShader); !e.empty()) return e;
 
   PixelState p;
@@ -516,7 +526,7 @@ bool Gpu::assemble(Draw& d, bool cuts) {  // cuts: ~0 in the indices starts a ne
   };
   std::vector<uint32_t>& to = d.indices;
   switch (d.primitive) {
-    case 2: case 3: case 4: case 6: if (!cuts) return true; break;
+    case 1: case 2: case 3: case 4: case 6: if (!cuts) return true; break;
     case 5: case 0x12: case 0x13: case 0x14: break;
     default: return false;
   }
@@ -558,7 +568,7 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
   if (regs_[VGT_STRMOUT_EN] & 1) return notYet("stream out");
   d.primitive = regs_[VGT_PRIMITIVE_TYPE];
   if (d.primitive == 2 || d.primitive == 3 || d.primitive == 0x12) { if ((regs_[PA_SU_LINE_CNTL] & 0xFFFF) > 8) return notYet("lines wider than a point"); }
-  else if ((d.primitive < 4 || d.primitive > 6) && d.primitive != 0x13 && d.primitive != 0x14) return notYet("primitive type " + std::to_string(d.primitive));
+  else if (d.primitive != 1 && (d.primitive < 4 || d.primitive > 6) && d.primitive != 0x13 && d.primitive != 0x14) return notYet("primitive type " + std::to_string(d.primitive));
 
   VertexState state;
   std::vector<Input> inputs;
@@ -629,9 +639,9 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
     d.back = z & 0x80 ? side(z >> 20, regs_[DB_STENCILREFMASK_BF]) : d.front;
   }
   if (mode & 0x3800 && d.depth.address) {  // Vulkan has one offset for both sides of a triangle
-    const bool lines = d.primitive == 2 || d.primitive == 3, front = mode & 0x800, back = mode & 0x1000;
+    const bool lines = d.primitive < 4, front = mode & 0x800, back = mode & 0x1000;
     const uint32_t* r = &regs_[PA_SU_POLY_OFFSET_FRONT_SCALE];
-    if (lines ? mode & 0x2000 : !(mode & 3) && (front != back || (front && (r[0] != r[2] || r[1] != r[3])))) return notYet(lines ? "lines with an offset" : "a polygon offset for one side only");
+    if (lines ? mode & 0x2000 : !(mode & 3) && (front != back || (front && (r[0] != r[2] || r[1] != r[3])))) return notYet(lines ? "points or lines with an offset" : "a polygon offset for one side only");
     if (!lines && mode & 1) r += 2;
     d.offset = !lines && (mode & 1 ? back : front);
     d.offsetSteep = asFloat(r[0]) / 16; d.offsetSteps = asFloat(r[1]); d.offsetMost = asFloat(regs_[PA_SU_POLY_OFFSET_CLAMP]);
@@ -678,7 +688,7 @@ class Recorder : public Renderer {
       const Sampler& a = u.sampler;
       s += std::string("\n  texture ") + (u.stage ? "p" : "v") + std::to_string(u.binding - TEXTURE_BINDING) + " ";
       if (u.texture) s += std::to_string(u.texture->shape) + " " + std::to_string(u.texture->width) + "x" + std::to_string(u.texture->height) + "x" + std::to_string(u.texture->depth * u.texture->layers) + " in " + std::to_string(u.texture->levels.size()) + " sizes, format " + std::to_string(int(u.texture->points)) + "/" + std::to_string(int(u.texture->numbers)) + " " + sha(u.texture->bytes.data(), u.texture->bytes.size()).substr(0, 16);
-      else s += "drawn " + text(u.drawn) + (u.srgb ? " as srgb" : "");
+      else s += "drawn " + text(u.drawn) + (u.srgb ? " as srgb" : "") + (u.list ? " as a list" : "");
       for (const TextureUse::Part& p : u.parts) s += ", size " + std::to_string(p.level) + " layer " + std::to_string(p.layer) + " drawn on " + text(p.target);
       s += ", order " + std::to_string(u.order[0]) + std::to_string(u.order[1]) + std::to_string(u.order[2]) + std::to_string(u.order[3]) + ", outside " + std::to_string(a.outside[0]) + std::to_string(a.outside[1]) + std::to_string(a.outside[2]) + "/" + std::to_string(a.border)
          + ", mixed " + std::to_string(a.larger) + std::to_string(a.smaller) + std::to_string(a.levels) + std::to_string(a.slanted) + (a.compares ? ", compares " + std::to_string(a.compare) : "") + numbers(&a.lowest, 3);

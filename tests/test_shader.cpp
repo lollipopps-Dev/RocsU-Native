@@ -296,6 +296,14 @@ static int damaged(const char* checker) {
     s.output(0, 0, 3, true);
     all.push_back(s.finish());
   }
+  for (int far : {0, 3}) {  // reads a uniform block at a calculated place
+    Asm s;
+    s.entry(1, 0, 1, 3, {0, 1, 2, 3}, far); s.entry(0, 1, 0, 4, {2, 5, 7, 4}, far); s.lookClause();
+    s.group({{false, ADD, 3, 0, R(3, 0), R(4, 0)}}); s.clause();
+    s.output(0, 0, 3, true);
+    all.push_back(s.finish());
+    CHECK_EQ(texturesOf(reinterpret_cast<const uint8_t*>(all.back().data()), 4 * all.back().size()), 0u);  // a table is not a picture
+  }
   auto valid = [&](const Shader& s) {
     if (!checker || judged >= 250) return;
     judged++;

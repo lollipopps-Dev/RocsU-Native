@@ -277,7 +277,7 @@ int command(int argc, char** argv, const Host& host) {
   console.showMessages(messages);
   if (!until.empty()) console.until(until, limit);
   console.skipDraws = skip;
-  console.firstSkip = [](const std::string& what) { fprintf(stderr, what.rfind("rough edges", 0) == 0 ? "NOTE: %s\n" : "LEFT OUT: %s\n", what.c_str()); };
+  console.firstSkip = [](const std::string& what) { fprintf(stderr, what.rfind(gfx::ROUGHER, 0) == 0 ? "NOTE: %s\n" : "LEFT OUT: %s\n", what.c_str()); };
   static std::atomic<Graphics*> drawing{nullptr};  // it lives until the end of the run
   static std::mutex reporting;
   drawing = nullptr;
