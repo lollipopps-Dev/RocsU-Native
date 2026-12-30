@@ -3,6 +3,7 @@
 //
 // Host registers while guest code runs:
 //   x19 State   x20 guest memory   x21 jump table   x22 code start   w23 text base   w24 text size
+//   w25 how many more jumps back until the others get a turn
 //   x0-x16, d0-d7, d16-d17: free for one instruction
 //
 // When a rare case needs exact care (NaN, unusual numbers), the code calls the interpreter for that
@@ -86,16 +87,16 @@ class Emitter : public CodeGenerator {
   // The way in: x0 = State. Comes back with the reason in w0, and s.pc set.
   void wayIn() {
     stp(x29, x30, pre_ptr(sp, -96));
-    stp(x19, x20, ptr(sp, 16)); stp(x21, x22, ptr(sp, 32)); stp(x23, x24, ptr(sp, 48));
+    stp(x19, x20, ptr(sp, 16)); stp(x21, x22, ptr(sp, 32)); stp(x23, x24, ptr(sp, 48)); str(x25, ptr(sp, 64));
     mov(x19, x0);
     ldr(x20, ptr(x19, FIELD(mem))); ldr(x21, ptr(x19, FIELD(jumpTable))); ldr(x22, ptr(x19, FIELD(codeBase)));
-    ls(w23, FIELD(textBase)); ls(w24, FIELD(textSize));
+    ls(w23, FIELD(textBase)); ls(w24, FIELD(textSize)); ls(w25, FIELD(turnLength));
     ls(w0, FIELD(pc));
     shared();
   }
   // Jumping to an address that is only known now, and going back to C++. Every register it needs is already set.
   void shared() {
-    jump_ = std::make_unique<Label>(); leaveJump_ = std::make_unique<Label>(); leave_ = std::make_unique<Label>();
+    jump_ = std::make_unique<Label>(); leaveJump_ = std::make_unique<Label>(); leaveTime_ = std::make_unique<Label>(); leave_ = std::make_unique<Label>();
     relayAt_ = getSize();
     L(*jump_);  // w0 = guest address to go to
     sub(w1, w0, w23);
@@ -103,6 +104,8 @@ class Emitter : public CodeGenerator {
     b(HS, *leaveJump_);
     tst(w1, 3);
     b(NE, *leaveJump_);
+    sub(w25, w25, 1);
+    cbz(w25, *leaveTime_);
     ldr(w1, ptr(x21, x1));
     cbz(w1, *leaveJump_);
     add(x1, x22, x1);
@@ -110,8 +113,12 @@ class Emitter : public CodeGenerator {
     L(*leaveJump_);
     ss(w0, FIELD(pc));
     mov(w0, uint32_t(Stop::Jump));
+    b(*leave_);
+    L(*leaveTime_);  // w0 = where to go on in the next turn
+    ss(w0, FIELD(pc));
+    mov(w0, uint32_t(Stop::Limit));
     L(*leave_);  // w0 = reason
-    ldp(x19, x20, ptr(sp, 16)); ldp(x21, x22, ptr(sp, 32)); ldp(x23, x24, ptr(sp, 48));
+    ldp(x19, x20, ptr(sp, 16)); ldp(x21, x22, ptr(sp, 32)); ldp(x23, x24, ptr(sp, 48)); ldr(x25, ptr(sp, 64));
     ldp(x29, x30, post_ptr(sp, 96));
     ret();
   }
@@ -342,8 +349,14 @@ class Emitter : public CodeGenerator {
   // Backwards we know the distance. Forwards we guess with room to spare: real code grows about 5 times.
   bool near(uint32_t to) const { return to <= pc_ ? getSize() - t_.jumpTable[(to - base_) / 4] < reach_ : uint64_t(to - pc_) * 16 < reach_; }
   void go(uint32_t to) {
-    if (auto it = labels_.find(to); it != labels_.end() && near(to)) b(*it->second);
-    else { imm(w0, to); b(*jump_); }
+    if (auto it = labels_.find(to); it != labels_.end() && near(to)) {
+      if (to > pc_ || i_.rc()) return b(*it->second);  // a call needs no counting: coming back from it counts
+      // Backwards: maybe a loop that waits for another thread. So every loop ends its turn at some time.
+      sub(w25, w25, 1);
+      if (getSize() - t_.jumpTable[(to - base_) / 4] < 1 << 19) cbnz(w25, *it->second);  // a conditional jump only reaches 1 MB
+      else { Label over; cbz(w25, over); b(*it->second); L(over); }
+      imm(w0, to); b(*leaveTime_);
+    } else { imm(w0, to); b(*jump_); }
   }
   void link() { imm(w1, pc_ + 4); ss(w1, FIELD(lr)); }
   void branch() {
@@ -379,7 +392,7 @@ class Emitter : public CodeGenerator {
   std::map<uint32_t, std::unique_ptr<Label>> labels_;
   std::vector<Rare> rare_;
   size_t rareSince_ = 0;
-  std::unique_ptr<Label> jump_, leaveJump_, leave_;  // the nearest copy
+  std::unique_ptr<Label> jump_, leaveJump_, leaveTime_, leave_;  // the nearest copy
   uint32_t pc_ = 0, word_ = 0;
   Insn i_{};
   Op op_ = Op::Unknown;

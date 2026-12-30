@@ -8,6 +8,7 @@ threads: ok
 locks: ok
 date 2024-01-30 14:47:14.500 day 2 of the week, 29 of the year
 timers: ok
+waiting without the system: ok
 files: ok
 rest: ok
 ALL PARTS OK

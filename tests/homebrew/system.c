@@ -125,6 +125,19 @@ static int leave(int n, void* p) { OSExitThread(n + 1); return 0; }
 static int sleeper(int n, void* p) { started++; OSSleepThread(&sleepers); counter++; return 0; }
 static int suspended(int n, void* p) { started = 1; OSSuspendThread(OSGetCurrentThread()); counter = 77; return 0; }
 static int exceptions; static void beginThread(void** g) { *g = (void*)0x1234; exceptions++; } static void endThread(void** g) { CHECK(*g == (void*)0x1234); exceptions += 100; }
+/* Waiting in a loop without calling the system. The others must get their turn anyway. */
+static volatile u32 turn, late;
+static int answers(int n, void* p) { for (u32 k = 1; k < 400; k += 2) { while (turn != k) {} turn = k + 1; } return 5; }
+static int spins(int n, void* p) { while (!late) {} return late; }
+static int sleeps(int n, void* p) { OSSleepTicks(TICKS_PER_MS); late = 6; return 7; }
+static void rings0(Alarm* a, void* c) { turn = 1000; }
+static void spinning(void) {
+  begin("waiting without the system"); static Alarm alarm; turn = 0;
+  run(1, answers, 0, 0, 16, 7); for (u32 k = 0; k < 400; k += 2) { while (turn != k) {} turn = k + 1; } CHECK(join(1) == 5 && turn == 400);
+  OSCreateAlarm(&alarm); OSSetAlarm(&alarm, TICKS_PER_MS, rings0); while (turn != 1000) {}
+  run(2, sleeps, 0, 0, 10, 2); run(3, spins, 0, 0, 20, 2); CHECK(join(3) == 6 && join(2) == 7);  /* one core: the more important thread takes over when it wakes up */
+  end();
+}
 static void threading(void) {
   begin("threads");
   for (int round = 0; round < 5; round++) {
@@ -241,4 +254,4 @@ static void rest(void) {
   end(); __atexit_cleanup = bye;
 }
 
-void start(void) { memory(); text(); threading(); locks(); timers(); files(); rest(); OSReport(failures ? "SOMETHING FAILED\n" : "ALL PARTS OK\n"); exit(failures ? 1 : 0); }
+void start(void) { memory(); text(); threading(); locks(); timers(); spinning(); files(); rest(); OSReport(failures ? "SOMETHING FAILED\n" : "ALL PARTS OK\n"); exit(failures ? 1 : 0); }
