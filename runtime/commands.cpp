@@ -234,14 +234,18 @@ int command(int argc, char** argv, const Host& host) {
   if ((compareAt || pictureAt) && !vulkan) return fail("comparing needs graphics=vulkan");
 
   auto system = [](uint32_t pc) { return pc >= IMPORT_BASE && pc < IMPORT_END; };
+  // A loop that waits for another thread never calls the system, so a turn also ends after this many jumps back. A few hundredths of a
+  // millisecond: long next to the work of changing turns, and short for the thread that something waits for.
+  constexpr uint32_t TURN = 10000;
   System console(rpx, mem, {});
   console.setRunner([&](State& s) {
     if (!fast) {
       HostRounding hr(s);
-      uint32_t left = shuffle ? 1 + console.chance(200) : 0;  // shuffled: the others may run after any instruction
-      while (!system(s.pc)) if (shuffle && !left--) return Stop::Limit; else if (Stop r = step(s, rd32(mem, s.pc)); r != Stop::None) return r;
+      uint32_t left = shuffle ? 1 + console.chance(200) : 10 * TURN;  // shuffled: the others may run after any instruction
+      while (!system(s.pc)) if (!left--) return Stop::Limit; else if (Stop r = step(s, rd32(mem, s.pc)); r != Stop::None) return r;
       return Stop::None;
     }
+    s.turnLength = shuffle ? 2 + console.chance(100) : TURN;  // going in counts as the first jump, so 1 would never get anywhere
     program.attach(s);
     const uint32_t before = s.pc;
     const uint64_t count = s.slowCount;
@@ -282,9 +286,12 @@ int command(int argc, char** argv, const Host& host) {
       host.leave(1);
     }
     uint32_t pictures = 0, still = 0, told = 0;
-    for (uint64_t last = 0, quiet = 0, time = 1; quiet < 10; last = console.turns(), time++) {
+    for (uint64_t last = 0, quiet = 0, time = 1;; time++) {
       std::this_thread::sleep_for(std::chrono::seconds(1));
-      quiet = console.turns() == last ? quiet + 1 : 0;
+      const uint64_t calls = console.calls();
+      quiet = calls == last ? quiet + 1 : 0;
+      last = calls;
+      if (quiet == 10) { fprintf(stderr, "NOTE: 10 seconds without a call to the system. It is busy, or it waits for something that does not happen.\n"); console.tellThreads(); }
       if (!skip) continue;
       // A game that stands still, but whose threads still do something.
       const uint32_t now = vulkan ? vulkan->swaps() : 0;
@@ -293,7 +300,6 @@ int command(int argc, char** argv, const Host& host) {
       if (still == 20 && told++ < 3) { fprintf(stderr, "NOTE: no new picture for 20 seconds.\n"); console.tellThreads(); }
       if (time == 5 || time == 15 || time % 30 == 0) report(time % 60 == 0);
     }
-    fprintf(stderr, "NOTE: 10 seconds without a call to the system. It is busy, or it waits for another thread in a way we do not support yet.\n");
   }).detach();
   std::string error = console.play();
   if (skip) report(true);

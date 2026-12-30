@@ -25,6 +25,7 @@ bad() { # program, limit, reason
 }
 bad boot-stuck 4 "gx2.GX2Init was not reached in 4 seconds. The threads:" &
 a=$!; bad boot-early 30 "the program ended with .* before it reached gx2.GX2Init" &
-b=$!; bad boot-busy 4 "gx2.GX2Init was not reached in 4 seconds. The program works, or waits, without calling the system." &
+b=$!; bad boot-busy 4 "gx2.GX2Init was not reached in 4 seconds. The threads:" &
 wait $a; wait $b; wait $!
+grep -q "ready to run, at 02.*, in a loop that reads [01]" $t/boot-busy0.err || say "boot-busy: it must say where it waits" $t/boot-busy0.err
 echo "10 of 10 starts reached GX2Init; 3 of 3 planted failures were explained"

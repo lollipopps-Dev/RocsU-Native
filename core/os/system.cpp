@@ -3,6 +3,8 @@
 #include <cstring>
 #include <ctime>
 #include <thread>
+#include "../ppc/decode.h"
+#include "../ppc/interpreter.h"
 
 namespace rocsu {
 
@@ -281,6 +283,36 @@ std::string System::used() const {
   for (auto& [name, times] : names) s += "\n  " + name + " x" + std::to_string(times);
   return s;
 }
+std::string System::place(const Thread& t) const {
+  char b[64];
+  const auto inCode = [&](uint32_t a) { for (const Section& c : program_.sections) if ((c.flags & SHF_EXEC) && a - c.addr < c.size) return true; return false; };
+  std::string s;
+  const uint32_t n = (t.s.pc - IMPORT_BASE) / IMPORT_STEP;
+  if (t.s.pc >= IMPORT_BASE && n < imports_.size()) s = ", in " + imports_[n].name;
+  else { snprintf(b, sizeof b, ", at %08X", t.s.pc); s = b; }
+  uint32_t top = t.s.gpr[1];  // the way there: every function leaves a chain on the stack
+  for (int k = 0; k < 6; k++) {
+    const uint32_t next = r32(top & ~3u);
+    if (next <= top || next - top > 1 << 20 || !inCode(r32((next & ~3u) + 4))) break;
+    snprintf(b, sizeof b, "%s%08X", k ? " " : ", called from ", r32((next & ~3u) + 4)); s += b;
+    top = next;
+  }
+  if (!t.ready() || !inCode(t.s.pc)) return s;
+  State copy = t.s;  // go on for a moment, without changing anything
+  std::set<uint32_t> reads;
+  for (int k = 0; k < 200 && inCode(copy.pc); k++) {
+    const Insn i{r32(copy.pc)};
+    const Op op = decode(i.w);
+    const Kind kind = info(op).kind;
+    if (op == Op::Unknown || op == Op::SC || op == Op::STWCX_RC || op == Op::DCBZ || kind == Kind::STORE || kind == Kind::FSTORE || kind == Kind::PSQ) return s;  // more than waiting
+    if (kind == Kind::LOAD) reads.insert((i.a() ? copy.gpr[i.a()] : 0) + (strchr(info(op).regs, 'B') ? copy.gpr[i.b()] : uint32_t(i.simm())));
+    if (step(copy, i.w) != Stop::None) return s;
+  }
+  if (!inCode(copy.pc) || reads.empty() || reads.size() > 8) return s;
+  s += ", in a loop that reads";
+  for (uint32_t a : reads) { snprintf(b, sizeof b, " %08X", a); s += b; }
+  return s;
+}
 std::string System::threadList() const {
   std::string s;
   for (auto& t : threads_) {
@@ -289,6 +321,7 @@ std::string System::threadList() const {
     snprintf(b, sizeof b, "\n  thread %08X, priority %d: %s", t->addr, t->priority, t->waiting ? t->waitsFor : t->suspended ? "suspended" : "ready to run");
     s += b;
     if (t->waitsOn) { snprintf(b, sizeof b, " %08X", t->waitsOn); s += b; }
+    s += place(*t);
   }
   return s;
 }
@@ -317,7 +350,6 @@ std::string System::play() {
   }
   while (error_.empty() && !exited_) {
     timers();
-    turns_++;
     if (tell_.exchange(false)) fprintf(stderr, "The threads:%s\n%s\n", threadList().c_str(), trail().c_str());
     if (!until_.empty() && seconds() > mostSeconds_) return until_ + " was not reached in " + std::to_string(mostSeconds_) + " seconds. The threads:" + threadList();
     bool any = false;

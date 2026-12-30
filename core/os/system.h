@@ -1,8 +1,8 @@
 // The Wii U's system, as far as a program can see it: threads on three processor cores, locks, timers, memory.
 //
-// One host thread runs everything. The three cores take turns, and a turn ends at a system function, so the same program
-// takes the same steps every time (only real time differs). That is slower than it could be, but a mistake can be repeated.
-// Known limit: translated code that waits for another thread in a loop without calling the system never ends its turn.
+// One host thread runs everything. The three cores take turns. A turn ends at a system function, or after a fixed number of jumps
+// back, so the same program takes the same steps every time (only real time differs). That is slower than it could be, but a mistake
+// can be repeated.
 #pragma once
 #include <atomic>
 #include <chrono>
@@ -47,7 +47,7 @@ class System {
     bool stub = false;          // does less than on a console, on purpose. The log says so
   };
   struct Library { const char* name; const Function* functions; };
-  // Runs a thread until it reaches a system function or stops.
+  // Runs a thread until it reaches a system function or stops. Stop::Limit: long enough, now the others.
   using Runner = std::function<Stop(State&)>;
 
   System(const Rpx& program, uint8_t* mem, Runner run);
@@ -69,7 +69,6 @@ class System {
   double seconds() const { return double(now() - TICKS_PER_SECOND) / double(TICKS_PER_SECOND); }
   std::string trail() const;                   // the last calls to the system: names and addresses, for the log
   std::string used() const;                    // every system function that was called, and how often
-  uint64_t turns() const { return turns_; }  // stands still while the program works without calling the system
   int exitCode() const { return exitCode_; }
   unsigned messageCount() const { return messageCount_; }
   const std::vector<std::string>& stubs() const { return stubs_; }
@@ -146,6 +145,7 @@ class System {
   Thread* pick(int core);
   void timers();
   std::string threadList() const;
+  std::string place(const Thread& t) const;  // where it is, and what a loop without system calls keeps reading. Only addresses
   std::string turn(Thread& t);
 
   const Rpx& program_;
@@ -163,7 +163,7 @@ class System {
   bool turnOver_ = false, exited_ = false, messages_ = false;
   int exitCode_ = 0;
   uint32_t shuffle_ = 0;
-  std::atomic<uint64_t> turns_{0}, calls_{0}, steps_{0};
+  std::atomic<uint64_t> calls_{0}, steps_{0};
   static constexpr size_t TRAIL = 48;
   struct Step { std::atomic<uint32_t> function{0}, from{0}, thread{0}, times{0}; };  // also read by the thread that watches for a freeze
   Step trail_[TRAIL];
