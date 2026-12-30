@@ -1,0 +1,214 @@
+// The Wii U's system, as far as a program can see it: threads on three processor cores, locks, timers, memory.
+//
+// One host thread runs everything. The three cores take turns. A turn ends at a system function, or after a fixed number of jumps
+// back, so the same program takes the same steps every time (only real time differs). That is slower than it could be, but a mistake
+// can be repeated.
+#pragma once
+#include <atomic>
+#include <chrono>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+#include "../loader/rpx.h"
+#include "../ppc/state.h"
+#include "files.h"
+#include "pad.h"
+
+namespace rocsu {
+
+namespace gfx { class Renderer; }
+struct Graphics;  // gx2.h
+struct Sound;     // sound.h
+
+struct Thread {
+  State s{};
+  uint32_t addr = 0;            // the program's own OSThread structure
+  uint32_t entry = 0, arg1 = 0, arg2 = 0, result = 0;
+  int priority = 16, suspended = 0, core = -1;  // core: where it runs right now, or -1. A low priority number goes first
+  uint32_t cores = 7;           // bit n: may run on core n
+  bool detached = false, waiting = false, done = false, timedOut = false;
+  uint32_t waitsOn = 0;         // the address of the lock, event, ... it waits for
+  const char* waitsFor = "";
+  uint64_t wakeAt = 0;          // or after this time. 0: never
+  uint64_t order = 0;           // who became ready first
+  bool ready() const { return !waiting && !done && suspended == 0; }
+};
+
+constexpr uint64_t TICKS_PER_SECOND = 62156250;  // a quarter of the bus clock
+
+class System {
+ public:
+  struct Function {
+    const char* name;
+    void (*run)(System&, Thread&);
+    bool stub = false;          // does less than on a console, on purpose. The log says so
+  };
+  struct Library { const char* name; const Function* functions; };
+  // Runs a thread until it reaches a system function or stops. Stop::Limit: long enough, now the others.
+  using Runner = std::function<Stop(State&)>;
+
+  System(const Rpx& program, uint8_t* mem, Runner run);
+  void setRunner(Runner run) { run_ = std::move(run); }
+  Files* files = nullptr;       // what /vol/content and /vol/save are
+  gfx::Renderer* renderer = nullptr;  // makes the pictures. Without one, a program that draws stops at GX2Init
+  Pad* pad = nullptr;           // the user's hands. Without them, nobody touches the GamePad
+  bool skipDraws = false;       // leave out what we cannot draw yet, and write it down, instead of stopping
+  std::function<void(const std::string&)> firstSkip;
+  std::function<void(Graphics&)> graphicsStarted;
+  void tellThreads() { tell_ = true; }  // writes down soon what every thread waits for. Any thread may call this
+  std::string play();           // runs the program to its end. Returns an error text, or ""
+  void showMessages(bool on) { messages_ = on; }  // the program's own messages can hold game text: not in a log by default
+  void shuffle(uint32_t seed) { shuffle_ = seed; }  // for tests: another order of threads for every number. 0: always the same
+  uint32_t chance(uint32_t n) { shuffle_ ^= shuffle_ << 13; shuffle_ ^= shuffle_ >> 17; shuffle_ ^= shuffle_ << 5; return shuffle_ % n; }
+  // Stops the run, with success, when the program calls this function, like "gx2.GX2Init". It is a mistake to end before that.
+  void until(const std::string& function, uint32_t mostSeconds) { until_ = function; mostSeconds_ = mostSeconds; }
+  bool reached() const { return reached_; }
+  uint64_t calls() const { return calls_; }
+  double seconds() const { return double(now() - TICKS_PER_SECOND) / double(TICKS_PER_SECOND); }
+  std::string trail() const;                   // the last calls to the system: names and addresses, for the log
+  std::string used() const;                    // every system function that was called, and how often
+  int exitCode() const { return exitCode_; }
+  unsigned messageCount() const { return messageCount_; }
+  const std::vector<std::string>& stubs() const { return stubs_; }
+
+  // --- for the system functions -----------------------------------------------------------------
+  uint8_t* const mem;
+  uint32_t r32(uint32_t a) const { return rd32(mem, a); }
+  void w32(uint32_t a, uint32_t v) { wr32(mem, a, v); }
+  void fail(const std::string& why) { if (error_.empty()) error_ = why; }
+  void exit(int code) { exited_ = true; exitCode_ = code; }
+  bool range(uint32_t a, uint64_t size) { if (a + size <= 1ull << 32) return true; fail("a memory function got a size that is too large"); return false; }
+  void message(const std::string& s);
+  std::string text(uint32_t a, size_t most = 4096) const;
+
+  uint64_t now() const;         // ticks since the console was switched on
+  uint64_t since2000() const { return now() + startOfTime_; }
+
+  // Waiting. After wait(), the thread sleeps until wake() on the same address, or a time. Then it either goes on after the
+  // call (`again` false: whoever woke it has done the work), or makes the same call once more.
+  void wait(Thread& t, uint32_t on, const char* what, bool again, uint64_t until = 0);
+  Thread* wakeOne(uint32_t on, const std::function<bool(const Thread&)>& only = {});
+  void wakeAll(uint32_t on);
+  bool anyWaiting(uint32_t on) const;
+  void yield(Thread& t) { t.order = ++order_; current_[t.core] = nullptr; turnOver_ = true; }
+
+  Thread* find(uint32_t addr);
+  Thread& create(uint32_t addr, uint32_t entry, uint32_t a, uint32_t b, uint32_t stackTop, uint32_t stackSize, int priority, uint32_t attributes);
+  void resumed() { turnOver_ = true; }
+  void finish(Thread& t);
+  void show(Thread& t);         // writes a thread's state where the program can see it
+  void call(Thread& t, uint32_t function, uint32_t a, uint32_t b, const char* then);  // then: one of our own functions
+
+  struct Alarm { uint64_t at, period; uint32_t callback; };
+  std::map<uint32_t, Alarm> alarms;
+  void cancelCallbacks(uint32_t alarm);
+  bool nextCallback();
+
+  uint32_t reserve(uint32_t size, uint32_t align = 16);  // memory of the system itself
+  uint32_t data(const char* name) const;                 // where a variable of the system is, or 0 if the program does not use it
+  uint32_t functionAddress(const std::string& module, const std::string& name);
+  struct Handle {
+    std::unique_ptr<OpenFile> file;       // or, for a folder:
+    std::vector<FolderEntry> entries;
+    uint64_t at = 0;
+    bool canRead = false, canWrite = false, append = false;
+  };
+  std::map<uint32_t, Handle> handles;
+  uint32_t lastHandle = 0;
+  FileError lastFileError = FileError::None;
+  std::string folder = "/";                              // where paths without a first "/" start
+  std::vector<std::string> libraries;                    // opened while running
+
+  // The smaller libraries (libraries.cpp)
+  struct ProcUiCall { uint32_t when, function, value; int32_t priority; };
+  std::vector<ProcUiCall> procUiCalls;
+  struct Chain { std::deque<std::pair<uint32_t, uint32_t>> left; uint32_t back = 0; };
+  std::map<uint32_t, Chain> chains;                      // for each thread: functions of the program that still have to run
+  bool procUi = false, saveReady = false, remotes = false;
+  uint32_t savePath = 0;
+  uint64_t nextPad = 0;
+  uint32_t lastButtons = 0;     // what the program saw at its last look
+  std::shared_ptr<Graphics> gx2;                         // after GX2Init
+  std::shared_ptr<Sound> sound;                          // after AXInit
+  bool homeSign = false;        // the "no HOME menu" sign is on
+  std::set<std::string> lookedUp;  // functions that the program asked for while running, and that we do not have
+  uint32_t effectMemory[2] = {};                         // the program's functions that give effects their memory
+
+  uint32_t baseHeap[3] = {};                             // MEM1, MEM2, foreground
+  uint32_t streamLocks = 0, streamMutexes = 0, systemInfo = 0;
+  Thread& main() { return *threads_[0]; }
+  uint32_t entry() const { return program_.entry; }
+
+ private:
+  void prepareMemory();
+  Thread* pick(int core);
+  void timers();
+  std::string threadList() const;
+  std::string place(const Thread& t) const;  // where it is, and what a loop without system calls keeps reading. Only addresses
+  std::string turn(Thread& t);
+
+  const Rpx& program_;
+  Runner run_;
+  std::vector<Import> imports_;                // the program's, and the ones we added
+  std::vector<const Function*> functions_;     // what each of them runs, or null
+  std::vector<bool> told_;
+  std::vector<std::string> stubs_;
+  std::vector<std::unique_ptr<Thread>> threads_;
+  Thread* current_[3] = {};
+  Thread* callbacks_ = nullptr;                // our own thread that runs the program's timer functions
+  struct Callback { uint32_t function, alarm; };
+  std::deque<Callback> due_;
+  uint64_t order_ = 0;
+  bool turnOver_ = false, exited_ = false, messages_ = false;
+  int exitCode_ = 0;
+  uint32_t shuffle_ = 0;
+  std::atomic<uint64_t> calls_{0}, steps_{0};
+  static constexpr size_t TRAIL = 48;
+  struct Step { std::atomic<uint32_t> function{0}, from{0}, thread{0}, times{0}; };  // also read by the thread that watches for a freeze
+  Step trail_[TRAIL];
+  std::vector<uint64_t> count_;                // calls of each function
+  std::string until_;
+  uint32_t mostSeconds_ = 0;
+  bool reached_ = false;
+  unsigned messageCount_ = 0;
+  std::string error_;
+  std::atomic<bool> tell_{false};
+  uint32_t reserved_ = SYSTEM_AREA;
+  uint64_t startOfTime_ = 0;
+  std::chrono::steady_clock::time_point start_;
+
+  static constexpr uint32_t SYSTEM_AREA = 0x01800000, SYSTEM_END = 0x02000000;  // below the program, free on a console too
+};
+
+inline uint64_t ticksFromNs(uint64_t ns) { return ns / 1000000000 * TICKS_PER_SECOND + ns % 1000000000 * TICKS_PER_SECOND / 1000000000; }
+
+// Does a function or variable exist here?
+bool systemHas(const Import& i);
+
+// The lists, by subject. Each ends with an empty name.
+extern const System::Function THREAD_FUNCTIONS[], LOCK_FUNCTIONS[], MEMORY_FUNCTIONS[], FILE_FUNCTIONS[], RUNTIME_FUNCTIONS[], GX2_FUNCTIONS[], SOUND_FUNCTIONS[], EFFECT_FUNCTIONS[], SOUND_HELPERS[];
+extern const System::Library LIBRARIES[];
+
+// What a handler reads and answers.
+inline uint32_t arg(const Thread& t, int n) { return t.s.gpr[3 + n]; }
+inline uint64_t arg64(const Thread& t, int n) { return uint64_t(t.s.gpr[3 + n]) << 32 | t.s.gpr[4 + n]; }  // n: 0, 2, 4, 6
+inline void answer(Thread& t, uint32_t v) { t.s.gpr[3] = v; }
+inline void answer64(Thread& t, uint64_t v) { t.s.gpr[3] = uint32_t(v >> 32); t.s.gpr[4] = uint32_t(v); }
+
+// memory.cpp
+void createBaseHeaps(System& o, uint32_t firstFree);
+uint32_t expAlloc(System& o, uint32_t heap, uint32_t size, int32_t align);
+void expFree(System& o, uint32_t heap, uint32_t block);
+// locks.cpp
+void initMutex(System& o, uint32_t m, uint32_t name);
+void lockMutex(System& o, Thread& t, uint32_t m);
+void unlockMutex(System& o, Thread& t, uint32_t m);
+// text.cpp: printf, with the program's own arguments
+std::string format(System& o, const Thread& t, uint32_t text, int firstArg);
+std::string formatList(System& o, uint32_t text, uint32_t list);
+
+}  // namespace rocsu

@@ -1,0 +1,165 @@
+// The graphics chip, seen from the program's side. It reads the command list, keeps the registers, and turns every draw
+// into a plain description. A Renderer makes the picture. There is one for Vulkan, and one that only writes down what it is told.
+#pragma once
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+#include "shader.h"
+#include "texture.h"
+
+namespace rocsu::gfx {
+
+// Colors in the order of the table in gpu.cpp, then depth.
+enum class Pixels : uint32_t { None, Rgba8, Rgba8Srgb, Rgba8Snorm, R8, R8Snorm, Rg8, Rg8Snorm, Rgb565, Rgb5A1, Rgb10A2, R16, Rg16, Rg16Snorm, Rgba16, Rgba16Snorm,
+  R16f, Rg16f, Rgba16f, R32f, Rg32f, Rgba32f, Rg11B10f, Depth16, Depth24Stencil8, Depth32, Depth32Stencil8 };
+
+struct Target {  // a picture that can be drawn on. The address in the program's memory is its name
+  uint32_t address = 0, width = 0, height = 0;
+  Pixels pixels = Pixels::None;
+  uint32_t kind = 0;                      // for None: the format in GX2's numbers, and PART or SMOOTH
+  bool operator==(const Target&) const = default;
+};
+
+struct Attribute {
+  enum Kind : uint8_t { Unorm, Snorm, Uint, Sint, Float };
+  uint32_t slot, offset;
+  uint8_t bits, parts, kind, perInstance;
+};
+struct Uniform { uint32_t stage, binding; const uint8_t* data; uint32_t size; };  // stage: 0 vertex, 1 pixel. Only valid during the draw
+
+struct TextureUse {  // one picture that a shader reads
+  uint32_t stage = 0, binding = 0;
+  const Texture* texture = nullptr;       // from the program's memory. It lives until Renderer::forget. Null: the program drew it itself, on `drawn`
+  Target drawn;
+  struct Part { Target target; uint32_t level = 0, layer = 0; uint64_t version = 0; };
+  std::vector<Part> parts;                // with `texture`: the program drew these parts of it. The same number: nothing was drawn on it since then
+  bool compares = false, srgb = false;    // for `drawn`
+  std::array<uint8_t, 4> order{0, 1, 2, 3};
+  Sampler sampler;
+};
+
+struct Canvas {  // one of the up to 8 pictures that a draw paints on
+  Target target;                          // without an address: the shader's output of this number goes nowhere
+  uint32_t channels = 15;                 // which of red, green, blue, alpha are written
+  bool blend = false;
+  uint32_t blendControl = 0;              // as in the chip's register
+};
+struct StencilSide {  // for triangles seen from the front, or from the back
+  uint32_t compare = 7, fail = 0, depthFail = 0, pass = 0;  // compare: as for depth. The others: keep, zero, replace, one more, one less, invert, one more and around, one less and around
+  uint32_t reference = 0, mask = 0, writeMask = 0;
+};
+
+struct Draw {
+  const Shader *vertexShader, *pixelShader;  // these live as long as the Gpu
+  std::vector<Uniform> uniforms;
+  std::vector<TextureUse> textures;
+  std::vector<Canvas> colors;             // by the number of the shader's output. None: only depth
+  Target depth;                           // depth.pixels may be None
+  uint32_t primitive = 4;                 // 2: lines, 3: a strip of lines, 4: triangles, 6: a strip of triangles. Everything else is made of these
+  std::vector<Attribute> attributes;
+  uint32_t stride = 0, instanceStride = 0;
+  std::vector<uint8_t> vertices, perInstance;  // already in this machine's byte order
+  uint32_t firstVertex = 0;               // the number of the first of these vertices, as the program counts
+  float alphaReference = 0;
+  std::vector<uint32_t> indices;          // empty: the vertices one after the other
+  uint32_t count = 0, instances = 1;
+  std::array<float, 6> viewport{};        // x, y, width, height (negative: up side down), nearest and farthest depth
+  std::array<int32_t, 4> scissor{};       // left, top, width, height
+  bool halfZ = false;                     // the program counts depth from 0 to 1 and not from -1 to 1
+  std::array<float, 4> blendColor{};
+  bool depthTest = false, depthWrite = false;
+  uint32_t depthCompare = 7;              // never, less, equal, less or equal, greater, not equal, greater or equal, always
+  bool stencil = false;
+  StencilSide front, back;
+  bool offset = false;                    // moves the depth a little: by a number of smallest steps, and by how steep it is
+  float offsetSteps = 0, offsetSteep = 0, offsetMost = 0;
+  bool anyDepth = false;                  // points nearer than the nearest and farther than the farthest depth stay
+  bool cullFront = false, cullBack = false, clockwise = false;
+};
+
+class Renderer {  // every function returns an error text, or ""
+ public:
+  virtual ~Renderer() = default;
+  virtual std::string clear(const Target& color, const float* rgba, const Target& depth, const float* depthValue, const uint32_t* stencilValue) = 0;
+  virtual std::string draw(const Draw& d) = 0;
+  virtual std::string show(const Target& color, bool gamepad, uint32_t width, uint32_t height) = 0;  // copies it to the TV's or the GamePad's picture
+  virtual std::string copy(const Target& from, const Target& to) = 0;  // the same size and kind of points
+  virtual void forget(uint64_t texture) = 0;  // it will not be used again
+  virtual std::string swap() = 0;    // the copied pictures become visible
+  virtual std::string finish() = 0;  // gives everything so far to the graphics chip
+};
+
+class Gpu {
+ public:
+  Gpu(uint8_t* mem, Renderer& r) : mem_(mem), renderer_(r), regs_(0x10000), kept_(0x10000) {}
+  std::string run(const uint32_t* words, size_t count, int depth = 0);
+  uint32_t reg(uint32_t n) const { return regs_[n & 0xFFFF]; }
+  uint32_t tvWidth = 1280, tvHeight = 720;
+
+  // What we cannot draw yet stops the program. With `skips`, it is left out and written down: a game then shows what works, and the list says what is missing.
+  bool skips = false;
+  std::function<void(const std::string&)> firstSkip;  // hears of everything once
+  std::string skipped() const;                        // the list. May be called by another thread
+  std::atomic<uint64_t> draws{0}, leftOut{0};
+
+ private:
+  bool leaveOut(std::string& error);
+  std::string draw(uint32_t count, bool indexed, uint32_t indices);
+  Target color(int n) const;
+  Target depth() const;
+  struct Input { Attribute to; uint32_t buffer, offset, stride, size, bytes, swap, every; };
+  std::string readFetchShader(VertexState& state, std::vector<Input>& inputs);
+  void collect(Draw& d, const std::vector<Input>& inputs, uint32_t lowest, uint32_t number);
+  std::string shaders(Draw& d, VertexState& state);
+  std::string shader(uint32_t start, const char* kind, VertexState* vertex, PixelState* pixel, const Shader*& out);
+  std::string texture(uint32_t stage, const Sampling& s, const Draw& d, TextureUse& out);
+  struct Drawn { Target target; uint64_t print = 0, lookedAt = 0, version = 0; };
+  uint64_t printOf(uint32_t address, uint32_t bytes);
+  void drawnOn(const Target& t);
+  std::vector<Drawn*> drawnIn(uint32_t address, uint32_t bytes);
+  std::string drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use);
+  void smoothed(Target& t);
+
+  std::string load(const uint32_t* a, size_t n, uint32_t base);
+  std::string copy(const uint32_t* a);
+  static bool assemble(Draw& d, bool cuts);
+
+  uint8_t* mem_;
+  Renderer& renderer_;
+  std::vector<uint32_t> regs_;
+  std::vector<uint32_t> kept_;   // for each register: where in memory it is kept as well. 0: nowhere
+  bool keeping_ = false;
+  uint32_t indexType_ = 0, instances_ = 1;
+  // Translated shaders. A program may put another shader in the same place, so the code itself is compared.
+  struct Program { std::vector<uint8_t> code; std::string name; uint32_t textures = 0; std::map<std::string, std::unique_ptr<Shader>> forms; std::map<std::string, std::string> errors; };
+  std::map<std::string, Program> programs_;  // by fingerprint
+  std::map<uint64_t, Program*> places_;      // by address and size
+  // Pictures from the program's memory, by their registers. Their memory is looked at again after every batch of commands.
+  struct Kept { std::unique_ptr<Texture> texture; uint64_t print = 0, smallerPrint = 0, lookedAt = 0, usedAt = 0; };
+  std::map<std::array<uint32_t, 8>, Kept> textures_;
+  // What the program drew on. The drawing is in the graphics chip's memory, not in the program's. As long as the program's memory there
+  // stays the same, the drawing counts. If it changes, the program has put something else there.
+  std::map<uint32_t, Drawn> drawn_;
+  uint64_t versions_ = 0;
+  uint64_t batch_ = 0, swaps_ = 0, nextTexture_ = 1;
+  mutable std::mutex skippedLock_;
+  std::map<std::string, uint64_t> skipped_;
+};
+
+// The pixel formats of GX2 that we can draw on. None: not yet.
+Pixels colorPixels(uint32_t gx2Format);
+Pixels depthPixels(uint32_t gx2Format);
+const char* name(Pixels p);
+struct ColorFormat { uint32_t gx2; Points points; Form form; uint32_t bytes; const char* name; };
+const ColorFormat* colorFormat(Pixels p);  // or null: a depth, or nothing
+
+// Writes down every command as a line of text. Runs anywhere, so ARM64 and PC can be compared without a graphics chip.
+std::unique_ptr<Renderer> makeRecorder(std::function<void(const std::string&)> line);
+
+}  // namespace rocsu::gfx

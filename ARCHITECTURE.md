@@ -30,7 +30,7 @@ checked in their source code on 2026-12-28 unless marked otherwise.
 | `core/loader` | Read RPX/RPL, unpack sections, link imports | Yes |
 | `core/ppc` | Decode PowerPC; the interpreter | Yes |
 | `core/translator` | Make ARM64 code, save it, load it | Yes (its output runs under QEMU) |
-| `runtime/os` | Our versions of the Cafe OS functions | Yes |
+| `core/os` | Our versions of the Cafe OS functions | Yes |
 | `runtime/gfx` | GX2, textures, shaders, Vulkan | Yes, with a software Vulkan driver |
 | `tools/` | Command-line versions, for tests | Yes |
 | `android/` | App: game picker, build screen, controls, logs | No |
@@ -68,12 +68,17 @@ The app (`android/`) is plain Java with no extra libraries. It starts `rocsu-cli
 so a crash or a cancel never takes the app down. It asks for access to all files, for two reasons: Android's folder picker
 cannot be finished with a gamepad, and the process that runs the game needs normal file paths.
 
-**Look:** lapis lazuli, a deep blue stone with flecks of gold. A game is a stone. Its shape and colour come from the hash of
-its program, so no game art is needed. Gold marks the likely next step. Peanuts Native inspired the idea of one strong theme;
+**Look:** lapis lazuli, a deep blue stone with flecks of gold. A game is a stone. Its shape comes from the hash of
+its program, so no game art is needed. Its colour is one of 16 gems (`Gem.java`), given when its build starts: one that no other
+built game has, as long as there are any left. Settings are cards (`Card.java`): a sign, a name and how it is now. A card is only
+there if it does something. The second screen explains the selected card. Gold marks the likely next step. Peanuts Native inspired the idea of one strong theme;
 no code or art was taken from it.
 
 **Movement:** one clock (`Motion.java`) moves everything, once per screen refresh. It stops when nobody presses anything for a
 minute, while a program runs, and when the app is not on screen, because battery use is part of our goal.
+
+**Large programs:** a PowerPC call reaches 32 MB and an ARM64 jump 128 MB. System functions sit in the lowest 32 MB, where an
+absolute PowerPC jump reaches them from anywhere. Long translations get relays: copies of the shared jump code.
 
 Generated code is stored in the app's private folder, never on the SD card, where other apps could change it.
 Its hash is checked, it is loaded into memory, and memory is never writable and executable in the same mapping.
@@ -90,19 +95,55 @@ own libraries, but needs a system dump and decrypted firmware. We will not requi
 The Wii U has three CPU cores with its own thread rules. We start with strict, predictable scheduling and loosen
 it only when measured.
 
+How it works now: one host thread plays all three cores. The cores take turns. A turn ends at a system function, or after
+10,000 jumps back in the translated code: a loop may wait for another thread without calling the system. The jumps are counted in a host register
+(one more instruction for each jump back), not with a clock, so a run can be repeated exactly. Tests pass `shuffle=<number>` to get another order. The program's files are two places, `/vol/content` (read only) and
+`/vol/save`; paths cannot leave them. Timer functions of the program run on a thread of their own.
+
 ### 7. Graphics
-- GX2 calls are recorded into a command list, then a separate thread replays it on Vulkan.
-- **Shaders:** adapt Cemu's Latte decompiler (MPL-2.0). It writes GLSL, which glslang turns into SPIR-V. decaf-emu
-  has a direct Latte → SPIR-V translator (GPL-3.0-or-later); it is our second choice and a useful cross-check.
+- `core/os/gx2.cpp`: GX2 functions write the same kind of command packets as the console into a list. `runtime/gfx/gpu.cpp` reads that
+  list, keeps the chip's registers and describes each draw; `runtime/gfx/vulkan.cpp` draws it. So display lists work by themselves, and a
+  second "renderer" that only writes down the draws lets ARM64 and PC be compared without a graphics chip.
+- Everything runs on one thread for now, and every step waits for the one before it. A separate thread and finer waiting are for speed, later.
+- Anything the renderer does not know stops the program with its name. It never draws something else instead.
+- Vulkan 1.3 is needed. A program that draws runs on its own screen (`GameActivity`), in its own Android process, so a crash cannot close the app.
+- **Shaders** are the small programs that run on the graphics chip. `runtime/gfx/shader.cpp` translates the console's (Latte, a relative of AMD's R700)
+  directly into SPIR-V, the form that Vulkan reads. The plan was to adapt Cemu's translator, which writes GLSL text that a second large library (glslang)
+  then turns into SPIR-V. We changed it in 0.0.8-a: one step instead of two is quicker on a handheld, needs no extra library, and is small enough to test
+  every calculation. Cemu's and decaf-emu's translators were read to learn how the chip behaves. The list of calculations is `shader_ops.def`.
+- An instruction the translator does not know stops the program with its name, never with a wrong picture.
+- The tests do not only trust our own reading of the chip: `scripts/make_test_shaders.py` lets LLVM, which has its own compiler for the R700, make shaders
+  from C, and the answers must be those of the same C code on the processor.
 - The final form of a shader depends on settings seen only during play. Shaders are therefore translated on
-  first use and saved. Expect stutter on a first play.
-- **Texture layout ("tiling"):** Wii U textures are shuffled in memory. Adapt Cemu's or decaf's unshuffling code.
+  first use (saving them for the next start comes later). Expect stutter on a first play.
+- **Texture layout ("tiling"):** Wii U textures are shuffled in memory. `runtime/gfx/tiling.cpp` (adapted from Cemu, MPL-2.0) knows where every point is;
+  `scripts/compare_tiling.sh` compares it with Cemu and decaf-emu. `texture.cpp` turns the chip's registers and the shuffled memory into plain pictures for Vulkan.
+- **When a texture changes:** after each batch of commands, a quick fingerprint of its memory says whether it must be read again. This is simple and safe, and
+  not fast yet: speed comes after correct pictures.
+- **Parts of pictures:** a game can paint on one size or one layer of a picture. Each of them is a picture of its own for us, named by its address (`partOf`). When a shader reads the whole
+  picture, the drawn parts are copied into it first, but only those that changed.
+- **Controls:** Android's buttons and sticks go into `core/os/pad.h` from the screen's thread. The game reads them there as the Wii U's GamePad. A press that is shorter than the game's checks still counts once.
+- **Graphics states:** a game keeps several sets of settings in its memory. While one is in use, `gpu.cpp` writes every changed register into it, as the console's chip does.
+- **What we cannot draw yet** ends the run with its name. For real games, the option `skip` leaves it out instead, counts it, and lists it at the end: nothing is hidden.
+- **Sound:** `core/os/sound.cpp` has its own thread of the console, which makes a piece of sound every 3 ms, moves voices on and calls the program. It does not mix or play yet.
+- **Reading what was drawn:** a drawing stays in the graphics chip's memory. If a program reads that place as a texture, it gets the drawing, as long as the
+  console's memory there has not changed. Reading it in another size or format is refused by name for now.
 
 ### 8. Game files
 Input is a decrypted dump folder with `code/`, `content/` and `meta/`, or a `.wua` file, Cemu's archive of such a folder.
+**Check game** (`core/loader/report.cpp`) follows the program from its known starts and lists the instructions and system
+functions we do not have. `core/os/system.cpp` is the one table of system functions that exist, so the report and Run always agree.
+The font RocsU Cut is our own, drawn by `design/font/make_font.py`.
+
 A `.wua` file is packed, not encrypted: `core/loader/wua.cpp` reads it and `zstd.cpp` unpacks it. Both are our own code.
 For now only the program and its name are taken out. Encrypted files and disc images are refused with a clear message.
 Keys are never needed or read.
+
+### Updates of the app itself
+
+The app asks GitHub for the newest release when it opens (at most once an hour) and compares build numbers. The release notes
+must therefore contain "(build N)"; `scripts/release.py` writes it. The download must match the size and SHA-256 that GitHub gives,
+and be this app with a higher build number. Android then asks the user, and only accepts our signature. This is the only use of the internet.
 
 ### 9. Target: AYN Thor Pro and up
 Both have a Snapdragon 8 Gen 2 (Adreno 740). The Pro has 12 GB of RAM and the Max 16 GB (from press listings;

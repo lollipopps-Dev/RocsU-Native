@@ -59,7 +59,7 @@ jobs:
         with: { gradle-version: 8.14.9 }
       - run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq cmake ninja-build zlib1g-dev gcc-powerpc-linux-gnu qemu-user
+          sudo apt-get install -y -qq cmake ninja-build zlib1g-dev gcc-powerpc-linux-gnu qemu-user libvulkan-dev
           (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;28.2.13676358" > /dev/null
       - name: Build
         env:
@@ -94,7 +94,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
         run: |
-          # Everything before 1.0 is marked as an early version.
-          early=(); case $VERSION in 0.*|*-*) early=(--prerelease) ;; esac
+          # Always a normal release and the latest one, never a pre-release (the user's choice, 2026-12-29).
           gh release create "v$VERSION" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "RocsU Native $VERSION" --notes-file notes.md "${early[@]}"
+            --title "RocsU Native $VERSION" --notes-file notes.md --latest

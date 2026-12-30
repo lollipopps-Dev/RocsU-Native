@@ -14,6 +14,7 @@ static uint32_t slowPath(State* s, uint32_t insn) {
 Program::~Program() { if (code_) munmap(code_, size_); }
 
 std::string Program::load(Translation t) {
+  if (!t.error.empty()) return t.error;
   if (code_) munmap(code_, size_);
   code_ = nullptr;
   const size_t page = size_t(sysconf(_SC_PAGESIZE));

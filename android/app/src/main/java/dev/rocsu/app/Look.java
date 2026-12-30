@@ -25,13 +25,20 @@ final class Look {
 
     static int dp(Context c, float v) { return Math.round(v * c.getResources().getDisplayMetrics().density); }
 
+    private static final Typeface[] FONTS = new Typeface[3];
+    /** RocsU Cut, our own font: design/font/make_font.py draws it. Letters it does not have come from Android's font. */
+    static Typeface font(Context c, int weight) {
+        int k = weight >= 700 ? 2 : weight >= 500 ? 1 : 0;
+        if (FONTS[k] == null) FONTS[k] = c.getResources().getFont(new int[] {R.font.rocsu_cut_regular, R.font.rocsu_cut_medium, R.font.rocsu_cut_bold}[k]);
+        return FONTS[k];
+    }
+
     static TextView text(Context c, String s, float size, int weight, int color) {
         TextView t = new TextView(c);
         t.setText(s);
         t.setTextSize(size);
         t.setTextColor(color);
-        t.setTypeface(Typeface.create(Typeface.SANS_SERIF, weight, false));
-        if (size >= 24) t.setLetterSpacing(-0.02f);
+        t.setTypeface(font(c, weight));
         t.setLineSpacing(0, size >= 24 ? 1.0f : 1.15f);
         return t;
     }
@@ -42,7 +49,7 @@ final class Look {
         b.setText(name);
         b.setAllCaps(false);
         b.setTextSize(gold ? 20 : 16);
-        b.setTypeface(Typeface.create(Typeface.SANS_SERIF, gold ? 700 : 500, false));
+        b.setTypeface(font(c, gold ? 700 : 500));
         b.setTextColor(gold ? INK : QUARTZ);
         b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         b.setStateListAnimator(null);
@@ -69,6 +76,43 @@ final class Look {
         return out;
     }
 
+    /** A tab: a gold line under the open one, and a quiet panel when the gamepad is on it. */
+    static final class Tab extends Drawable {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float inset, line;
+        private boolean open, on;
+        Tab(float inset, float line) { this.inset = inset; this.line = line; }
+        @Override public void draw(Canvas c) {
+            android.graphics.Rect b = getBounds();
+            paint.setColor(0x2EFFFFFF);
+            if (on) c.drawRect(b.left, b.top + inset / 2, b.right, b.bottom - line, paint);
+            paint.setColor(on ? QUARTZ : GOLD);
+            if (open || on) c.drawRect(b.left + inset, b.bottom - line, b.right - inset, b.bottom, paint);
+        }
+        @Override public boolean isStateful() { return true; }
+        @Override protected boolean onStateChange(int[] state) {
+            open = on = false;
+            for (int s : state) { open |= s == android.R.attr.state_selected; on |= s == android.R.attr.state_focused || s == android.R.attr.state_pressed; }
+            invalidateSelf();
+            return true;
+        }
+        @Override public void setAlpha(int a) {}
+        @Override public void setColorFilter(ColorFilter f) {}
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    static Path cut(float l, float t, float r, float b, float cut, Path shape) {
+        shape.reset();
+        shape.moveTo(l + cut, t);
+        shape.lineTo(r, t);
+        shape.lineTo(r, b - cut);
+        shape.lineTo(r - cut, b);
+        shape.lineTo(l, b);
+        shape.lineTo(l, t + cut);
+        shape.close();
+        return shape;
+    }
+
     /** A panel with two corners cut off, like a cut stone. It gets a bright edge when the gamepad is on it. */
     static final class Cut extends Drawable {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -83,14 +127,7 @@ final class Look {
 
         @Override public void draw(Canvas c) {
             float e = edge / 2, l = getBounds().left + e, t = getBounds().top + e, r = getBounds().right - e, b = getBounds().bottom - e;
-            shape.reset();
-            shape.moveTo(l + cut, t);
-            shape.lineTo(r, t);
-            shape.lineTo(r, b - cut);
-            shape.lineTo(r - cut, b);
-            shape.lineTo(l, b);
-            shape.lineTo(l, t + cut);
-            shape.close();
+            cut(l, t, r, b, cut, shape);
             float want = on || pressed ? 1 : 0;
             long now = SystemClock.uptimeMillis();
             float step = Motion.allowed() ? Math.min(40, now - last) / (want > lit ? 110f : 190f) : 1;

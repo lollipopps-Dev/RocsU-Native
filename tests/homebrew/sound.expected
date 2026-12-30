@@ -1,0 +1,11 @@
+pieces: ok
+960 samples: 9 whole pieces, then it stopped at 959
+961 samples: 10 whole pieces, then it stopped at 960
+a loop, twice as fast: 120 after 10 pieces, 2 rounds
+packed sound: 110 after one piece
+packed sound: 2 whole pieces
+a very short loop: 9
+voices: ok
+callbacks: ok
+calculations: ok
+ALL PARTS OK

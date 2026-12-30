@@ -61,7 +61,7 @@ static void singles(uint8_t* mem, uint32_t per, size_t part, size_t parts) {
 }
 
 // Random short programs: mixed instructions, forward jumps, calls and a counted loop.
-static void programs(uint8_t* mem, uint32_t count) {
+static void programs(uint8_t* mem, uint32_t count, size_t reach) {
   std::vector<Op> plain;
   for (size_t i = 1; i < size_t(Op::Count); i++) {
     Kind k = info(Op(i)).kind;
@@ -103,14 +103,15 @@ static void programs(uint8_t* mem, uint32_t count) {
   }
   for (size_t k = 0; k < text.size(); k++) wr32(mem, TEXT + uint32_t(k) * 4, text[k]);
   Program p;
-  Translation t = translate(mem, TEXT, uint32_t(text.size()) * 4);
+  Translation t = translate(mem, TEXT, uint32_t(text.size()) * 4, {}, reach);
+  CHECK_EQ(t.relays > 100, reach != REACH);
   // Also prove that saving and loading changes nothing.
   uint8_t id[32] = {1, 2, 3};
   Translation back;
   std::vector<uint8_t> file = save(t, id);
   CHECK(restore(file, id, back).empty()); CHECK(back.code == t.code); CHECK(back.jumpTable == t.jumpTable);
   if (std::string e = p.load(std::move(back)); !e.empty()) { printf("%s\n", e.c_str()); exit(1); }
-  uint64_t steps = 0, slow = 0;
+  uint64_t steps = 0, slow = 0, turns = 0;
   int failed = 0;
   for (uint32_t k = 0; k < count; k++) {
     State a{}, b{};
@@ -118,9 +119,11 @@ static void programs(uint8_t* mem, uint32_t count) {
     toState(start[k], a); toState(start[k], b);
     a.pc = b.pc = entry[k];
     p.attach(a);
+    if (k & 1) a.turnLength = 2 + k / 2 % 3;  // half of them in many short turns, which must not change anything
     uint8_t ma[DATA_SIZE];
     memcpy(mem + DATA, start[k].mem, DATA_SIZE);
     Stop ra = p.run(a);
+    for (int more = 0; ra == Stop::Limit && more < 1000; more++, turns++) ra = p.run(a);
     memcpy(ma, mem + DATA, DATA_SIZE);
     memcpy(mem + DATA, start[k].mem, DATA_SIZE);
     Stop rb = Stop::None;
@@ -164,7 +167,34 @@ static void programs(uint8_t* mem, uint32_t count) {
     }
   }
   g_failed += failed;
-  printf("%u programs, %llu instructions run, %llu of them by the interpreter\n", count, (unsigned long long)steps, (unsigned long long)slow);
+  CHECK(turns > count / 4);
+  printf("%u programs, %llu instructions run, %llu of them by the interpreter, %llu extra turns\n", count, (unsigned long long)steps, (unsigned long long)slow, (unsigned long long)turns);
+}
+
+// Every loop must end its turn at some time, and go on in the next one as if nothing had happened.
+static void turns(uint8_t* mem) {
+  const uint32_t BIG = 100000;  // so far back that a conditional jump does not reach
+  for (uint32_t length : {0u, 1u, BIG}) {
+    for (uint32_t k = 0; k < length; k++) wr32(mem, TEXT + 4 * k, info(Op::ADDI).match | 3 << 21 | 3 << 16 | 1);  // addi r3, r3, 1
+    const uint32_t last = TEXT + 4 * length;
+    wr32(mem, last, info(Op::BC).match | (length == BIG ? 16u << 21 : 20u << 21) | (0 - 4 * length & 0xFFFC));  // bdnz, or a jump back for ever
+    if (length == BIG) wr32(mem, last, info(Op::B).match | (0 - 4 * length & 0x3FFFFFC));
+    Program p;
+    CHECK(p.load(translate(mem, TEXT, 4 * length + 4)).empty());
+    State s{};
+    s.mem = mem; s.pc = TEXT;
+    p.attach(s);
+    s.turnLength = 6;  // going in is the first one
+    for (uint32_t n = 1; n <= 3; n++) { CHECK(p.run(s) == Stop::Limit); CHECK_EQ(s.pc, TEXT); CHECK_EQ(s.gpr[3], 5 * n * length); }
+  }
+  // A loop by way of a register
+  wr32(mem, TEXT, info(Op::ADDI).match | 3 << 21 | 3 << 16 | 1); wr32(mem, TEXT + 4, 0x4E800420);  // bctr
+  Program p;
+  CHECK(p.load(translate(mem, TEXT, 8)).empty());
+  State s{};
+  s.mem = mem; s.pc = s.ctr = TEXT; s.turnLength = 6;
+  p.attach(s);
+  CHECK(p.run(s) == Stop::Limit); CHECK_EQ(s.pc, TEXT); CHECK_EQ(s.gpr[3], 5u);
 }
 
 // Ordinary numbers must stay in translated code. (An early version was right but always used the interpreter.)
@@ -203,12 +233,13 @@ static void fastPath(uint8_t* mem) {
   printf("fast path: %d instructions\n", tested);
 }
 
-// Split in parts so they can run at the same time:  singles <part> <parts>  |  programs  |  fast
+// Split in parts so they can run at the same time:  singles <part> <parts>  |  programs  |  relays  |  fast
 int main(int argc, char** argv) {
   uint8_t* mem = guestMemory();
   if (argc == 4 && !strcmp(argv[1], "singles")) singles(mem, 1000, size_t(atoi(argv[2])), size_t(atoi(argv[3])));
-  else if (argc == 2 && !strcmp(argv[1], "fast")) fastPath(mem);
-  else if (argc == 2 && !strcmp(argv[1], "programs")) programs(mem, 10000);
+  else if (argc == 2 && !strcmp(argv[1], "programs")) programs(mem, 10000, REACH);
+  else if (argc == 2 && !strcmp(argv[1], "relays")) programs(mem, 3000, 256);  // as if jumps reached only 256 bytes
+  else if (argc == 2 && !strcmp(argv[1], "fast")) fastPath(mem), turns(mem);
   else return 2;
   return done("test_translator");
 }

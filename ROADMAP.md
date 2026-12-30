@@ -1,7 +1,7 @@
 # Roadmap
 
 Same goals and order as the [README](README.md#roadmap). README's 0.0.1 to 0.0.3 keep their meaning but are split
-into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). 0.0.2-a passed on a Thor Max (2026-12-28). So did 0.0.2-b. 0.0.2-c could not open the user's games on the Thor. 0.0.2-d fixes that for `.wua` files and needs a run on the Thor.** Steps without a mark are not started.
+into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). 0.0.2-a passed on a Thor Max (2026-12-28). So did 0.0.2-b. 0.0.2-c could not open the user's games on the Thor. 0.0.2-d fixes that for `.wua` files and needs a run on the Thor. The user's real game then built on the Thor with 0.0.2-e or later (2026-12-29), but cannot run: system functions are missing. 0.0.3-a is done on Linux. 0.0.3-b gave its report for Captain Toad on the Thor (2026-12-29). The user chose to go on (2026-12-29). 0.0.5 is done on Linux (2026-12-29), and its app passed all 13 tests on the Thor Max. 0.0.4 is only partly shown: see below. 0.0.6 passed on the Thor Max (2026-12-29). The user asked for updates from inside the app: 0.0.7-a. 0.0.7-b, the first graphics, passed on the Thor Max (2026-12-29), and so did updating from inside the app. The user asked for a new look of settings and updates: 0.0.7-c. It passed on the Thor Max too (2026-12-29). 0.0.8 is split: 0.0.8-a, shaders, drew the right pictures on the Thor Max (2026-12-29) but failed one test there; 0.0.8-b fixes that. 0.0.8-c, textures, passed on the Thor Max (2026-12-30), so 0.0.8 is done. 0.0.9 is split: 0.0.9-a lets Captain Toad go past its start, and on the Thor it came through `GX2Init` but stopped while it set up its threads (2026-12-30). 0.0.9-b fixed that, and came to the console's window for error messages (109,539 system calls). 0.0.9-c adds it.** Steps without a mark are not started.
 
 Rules: do one step at a time. **Pass** means every part of the test passes. If a step fails, fix it or change the plan
 together; do not skip it. 🐧 = tested on Linux. 📱 = you test it on the Thor.
@@ -60,6 +60,9 @@ Known gaps, on purpose for now:
 **Results of 0.0.2-c.** Failed on a Thor: the folder with games was refused as "disc image or archive". 0.0.2-d must pass the
 same test, and open a `.wua` file. The user also asked for a moving, smooth design; how smooth it is must be judged on the Thor.
 
+**Results of 0.0.2-d.** On the user's Thor a real `.wua` file opened. Building it failed with "a call is too far away", because
+the game has more than 16 MB of code. 0.0.2-e fixes that.
+
 How 0.0.2-b tests: the app starts the same test programs as Linux, each in its own process. A handheld has no QEMU, so the
 interpreter is compared with fingerprints of QEMU's answers, made when the app is built. The comparison with readrpl and
 the forbidden-file test stay on Linux.
@@ -71,6 +74,12 @@ the forbidden-file test stay on Linux.
 | **0.0.3-a** 🐧 | Report tool: file hashes, functions found, unknown instructions, Cafe OS functions needed and missing | Correct on homebrew with one unknown instruction and one missing function planted | A planted problem is missed |
 | **0.0.3-b** 📱 | The same report in the app, on your own dump | Finishes on Captain Toad and exports a log with no game data in it. An encrypted dump gives a clear message | Crash, or game data in the log |
 
+**Result on the Thor Max (2026-12-29, version 0.0.3):** Captain Toad has 15,408 functions and 1,395,234 instructions found, about 98% of
+its code section, and **no unknown instructions**. It uses 359 system functions: 1 ready, 358 missing. The biggest groups are coreinit (the
+basics) 123, gx2 (graphics) 122 and snd_core (sound) 61. The other 52 are controllers, saves, microphone, sound effects, app switching and
+accounts. Super Mario 3D World also builds, and misses 548. The numbers count places in the code, not how often a function runs. Not checked
+in this run: the message for an encrypted dump.
+
 **Decision point:** the report shows the real size of the remaining work. We review everything below before going on.
 
 ## Next: Boot the game and draw its first frame
@@ -79,16 +88,81 @@ the forbidden-file test stay on Linux.
 | --- | --- | --- | --- |
 | **0.0.4** 📱 | Translate all of Captain Toad (not run yet) | Build finishes on the Thor; every unknown instruction is listed; two builds are identical. Time, size and memory are recorded | Crash, out of memory, or an unlisted gap |
 | **0.0.5** 🐧 | Cafe OS basics: memory, threads, locks, timers, files | Homebrew tests for each pass 100 times in a row | One failure or freeze |
-| **0.0.6** 📱 | Start the game without graphics | The log shows the game reaching its first graphics setup call (`GX2Init`), 10 starts out of 10 | Crash or freeze before that |
-| **0.0.7** 🐧📱 | GX2 on Vulkan: clear the screen, draw a triangle | Homebrew image matches the reference on Linux and Thor; no Vulkan validation errors | Wrong image or any error |
-| **0.0.8** 🐧📱 | Textures and shader translation | Test textures match exactly; each homebrew shader gives valid SPIR-V and the expected image | Any mismatch or invalid shader |
+| ✅ **0.0.6** 📱 | Start the game without graphics | The log shows the game reaching its first graphics setup call (`GX2Init`), 10 starts out of 10 | Crash or freeze before that |
+| ✅ **0.0.7-a** 📱 | Updates from inside the app; the rock moves with the D-pad (asked for by the user) | On the Thor, the app finds the next release and installs it over itself; games and builds stay | It finds nothing, or the update fails |
+| ✅ **0.0.7** 🐧📱 | GX2 on Vulkan: clear the screen, draw a triangle (released as 0.0.7-b) | Homebrew image matches the reference on Linux and Thor; no Vulkan validation errors | Wrong image or any error |
+| ✅ **0.0.7-c** 📱 | The update as a card over almost the whole screen; a different rock color for each built game; settings and the game page as cards (asked for by the user) | On the Thor: the update opens by itself; no two of up to 16 built games have the same color; every card can be reached with the D-pad and is explained on the second screen | A repeat, or a card that cannot be reached |
+| ✅ **0.0.8-a** 🐧📱 | Shader translation | Each homebrew shader gives valid SPIR-V and the expected image, on Linux and the Thor | Any wrong image or invalid shader |
+| ✅ **0.0.8-c** 🐧📱 | Textures, with the console's shuffled layouts | Test textures match exactly; shaders that read them give the expected image | Any mismatch or invalid shader |
+| **0.0.9-a** 🐧📱 | The last 107 system functions of Captain Toad: sound without hearing it, graphics states, copies. What cannot be drawn yet is left out and listed | Homebrew tests pass on Linux; on the Thor the game goes past `GX2Init`, and the log lists what is missing in its pictures | It stops without a reason in the log |
 | **0.0.9** 📱 | **Captain Toad's first frame** | A recognizable picture that matches your console, 5 starts out of 5 | Black or garbage screen |
+
+**0.0.4, what is shown so far:** on the user's Thor Max the whole of Captain Toad builds, and Check game lists no unknown instructions.
+Still open: two identical builds of the real game (shown only for our own programs), and time, size and memory written down.
+
+**0.0.6, how it is tested:** the app's "Try to start" starts the game 10 times and stops at `GX2Init`. On Linux, `tests/homebrew/boot.c` does the
+same with our own program (10 of 10), and three programs that never get there must be explained in the log.
+**Result on the Thor Max (2026-12-29):** Captain Toad reached `GX2Init` 10 times out of 10, each time after 293 calls to 34 system functions in 0.03 seconds.
+No instruction was outside the build; 103 rare cases went to the interpreter. That covers only the first moments of the game.
+Sound (`snd_core`, 61 functions) is still missing. The game does not need it before the graphics.
+
+**Result of 0.0.7 on Linux (2026-12-29):** `tests/homebrew/triangle.c` draws 240 pictures: a cleared screen, a turning triangle, and a still picture with depth,
+a hidden back side, cut-off and mixed colors. The still picture matches `tests/make_triangle.py`, which calculates it without any of our C++ code, on two
+software Vulkan drivers (Mesa's lavapipe and SwiftShader): the largest difference is 1 of 255. Khronos' checker, with its test for missing waits switched on, had no complaint.
+A triangle that is one point too narrow and an unknown shader were both refused. Translated ARM64 code under QEMU gives exactly the same drawing commands as the interpreter.
+**Result on the Thor Max (2026-12-29):** "Test the graphics" says PASSED, and the triangle turned smoothly. The checker runs only on Linux.
+Known limits: only pictures laid out line by line (real games use a shuffled layout), no textures, no stencil, lines or points; the GamePad's picture is made but not shown.
+
+**Result of 0.0.7-c on the Thor Max (2026-12-29):** the user says that everything works.
+
+**Result of 0.0.8-a on Linux (2026-12-29):** 32,512 answers of translated shaders are all right, and the picture of three lit cubes matches the calculated one. The Android emulator (SwiftShader) gives the same. `test_shader` draws every calculation of the graphics chip that is
+supported, `tests/homebrew/cube.c` is a program with real, compiled shaders. Shaders that read textures or do rare things are refused by name.
+
+**Result of 0.0.8-a on the Thor Max (2026-12-29):** both pictures right, 19 of 20 tests passed. **Failed:** 8 of 32,512 shader answers. All 8 are
+1 / square root of minus zero, where Adreno's driver forgets the sign. 0.0.8-b works that case out itself. 610 more answers with endless numbers or
+"not a number" differ from what we expect of the console; 0.0.8-b lists which ones. Captain Toad now misses 122 system functions.
+Seen in the same log, for later: Minecraft: Story Mode cannot be opened ("relocation type 68").
+
+**Result of 0.0.8-c on Linux (2026-12-30):** where the points of shuffled pictures are was compared with Cemu and decaf-emu: 99,991 pictures, 137,660,416 points, no difference.
+`test_texture draw` reads every supported format, shape and way of reading with shaders: 86,627 answers, all right, no complaint of Vulkan's checker.
+`tests/homebrew/textured.c` shuffles its pictures with its own code, also reads a picture that it drew itself, and matches the calculated picture. All 12 mistakes
+planted on purpose were found. Damaged shaders found one real mistake (comparing with a 3D texture), now refused.
+Known limits, each refused by name: smoothed edges (AA), lists of 1D or cube textures, borders in other colors than black and white, reading a drawing in another size
+or format, reading its smaller sizes. Drawing is still only on 8-bit colors, and shapes made of four corners ("quads") are missing.
+
+**Result of 0.0.8-c on the Thor Max (2026-12-30):** the user says that everything passed. The log was not seen, so which of the answers with endless numbers
+or "not a number" differ from the console is still open.
+
+**Result of 0.0.9-a on Linux (2026-12-30):** `tests/homebrew/sound.c` checks when sound moves on, repeats, ends and calls the program, 10 of 10 runs. `tests/homebrew/states.c`
+draws with two graphics states, copies, strips, quads and lines, and matches the calculated picture, without a complaint of Vulkan's checker. 7 mistakes planted on purpose were all found.
+A real game now runs with `skip`: a draw that we cannot do yet is left out, counted and listed by name. Our own test programs stay strict.
+Known limits: nothing can be heard; geometry shaders, stream out, tessellation, whole-number colors,
+smoothed edges and drawing on a part of a picture are left out; time that the graphics chip measures is not real.
+
+**0.0.9-c on a Thor (2026-12-30):** Captain Toad made 5 or 6 pictures and about 522,000 system calls, then froze in a loop without system calls. All 14 things left out
+were in color format 19 (10 bits per color). 0.0.9-d ends turns inside of loops and draws on 22 color formats: on Linux each one is cleared, drawn on, mixed, read and shown, and compared with
+a calculation. 5 of them (with a sign) cannot be mixed by the software chip, so that part is not tested.
+
+**Result of 0.0.5 (2026-12-29, Linux):** `tests/homebrew/system.c` tests memory, threads, locks, timers and files. 100 of 100 runs passed with
+the interpreter on a PC, and 100 of 100 translated under QEMU. Every run lets the threads take turns in another order. Of 12 bugs planted on
+purpose, 11 were found; the test was extended for the last one. The same test is in the app, not run on a Thor yet. All 123 coreinit
+functions and variables that Captain Toad uses exist; none of them has been used by a real game yet.
+Known limits: a
+thread that holds a lock does not get the priority of the one waiting for it; file reads are never in the background.
 
 ## Next: Reach the title screen and menu
 
+**Done on Linux for 0.0.9-e (2026-12-30), not released yet:** several pictures at a time, stencil, polygon offset, depth only. Every size and layer of a picture is a drawing of its own,
+and is put together when a shader reads the whole picture; reading what is being painted on works the same way (`textures_drawn`, "drawn parts"). With `skip`, smoothed edges (AA) are drawn with one value
+for each point, as Cemu does, and the log says so. The controls: all buttons and both sticks (`tests/run_pad.sh`); leaving a game is now + and - held for a second, or "back".
+Not tested on a handheld. Still left out: geometry shaders, stream out, polygons drawn as lines or points, one color for several pictures, shaders that read a smoothed picture.
+
+**Decided by the user (2026-12-30):** 0.0.9-f is the last small version of 0.0.9. If the first frame is not there by then, all the rest goes into 0.0.10, and 0.0.10 is only
+released when the game can be seen and moves with the controls.
+
 | Step | Build | Pass if | Fail if |
 | --- | --- | --- | --- |
-| **0.0.10** 📱 | Buttons, sticks, and what the title screen needs | You reach the menu and move in it by gamepad, 5 out of 5; no freeze in 5 minutes | Freeze, crash or no input |
+| **0.0.10** 📱 | Everything still missing for: the game can be seen and moves with the controls | The game is on the screen, not black, and reacts to buttons and sticks. You reach the menu and move in it by gamepad, 5 out of 5; no freeze in 5 minutes | Black screen, freeze, crash or no input |
 
 ## Next: Play the first level with sound
 

@@ -1,0 +1,349 @@
+// The output goes into logs that people share: no game code or data here, only counts, names and addresses.
+//   rocsu-cli info  game.rpx              what is inside
+//   rocsu-cli build game.rpx out.rocsu    translate and save. With "progress" at the end: also says how far it is
+//   rocsu-cli check game.rpx in.rocsu     does this saved build fit? (says nothing if so)
+//   rocsu-cli play  game.rpx in.rocsu     run a saved build (ARM64 only)
+//   rocsu-cli open  game.wua folder        take the program, its name and its pictures out of an archive
+//   rocsu-cli ready in.rocsu              a quick look: is this build whole, and from this version?
+//   rocsu-cli report game.rpx            "Check game": what does it need that we do not have yet?
+//   rocsu-cli slow  game.rpx              run with the interpreter only
+// play and slow take: files=<game folder or .wua>  save=<folder>  messages (show the program's own messages; not for logs)
+//                      until=<library.function> (success is reaching that call)  limit=<seconds> (for until)  list (say which functions were called)
+//                      hands=<file> (for tests: what the user presses)
+//                      shuffle=<number> (for tests: threads take turns in another order)
+//                      skip (what we cannot draw yet is left out and listed, instead of ending the run. For games)
+//                      graphics=vulkan | checked (Vulkan's own checker looks at every call; any complaint is an error) | record:<file> (only write down what is drawn)
+//                      compare=<number>:<picture.ppm> (that finished picture must look like this one)  picture=<number>:<file.ppm> (save it; not for games)
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <atomic>
+#include <chrono>
+#include <mutex>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+#include "../core/loader/rpx.h"
+#include "../core/loader/report.h"
+#include "../core/loader/wua.h"
+#include "../core/os/gx2.h"
+#include "../core/os/system.h"
+#include "../core/ppc/interpreter.h"
+#include "../core/translator/run.h"
+#include "../core/translator/sha256.h"
+#include "commands.h"
+#include "gfx/vulkan.h"
+
+namespace rocsu {
+
+static bool readFile(const char* path, std::vector<uint8_t>& out) {
+  FILE* f = fopen(path, "rb");
+  if (!f) return false;
+  uint8_t buf[65536];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof buf, f))) out.insert(out.end(), buf, buf + n);
+  bool ok = !ferror(f);
+  fclose(f);
+  return ok;
+}
+static bool writeFile(const std::string& path, const std::vector<uint8_t>& in) {
+  FILE* f = fopen(path.c_str(), "wb");
+  if (!f) return false;
+  bool ok = fwrite(in.data(), 1, in.size(), f) == in.size();
+  return !fclose(f) && ok;
+}
+static int fail(const std::string& why) { fprintf(stderr, "ERROR: %s\n", why.c_str()); return 1; }
+
+// Is the TV's picture the one we expect? 2 of 255 steps are allowed: chips round colors in slightly different ways.
+static std::string compare(const std::vector<uint8_t>& got, uint32_t w, uint32_t h, const std::string& path, uint32_t number) {
+  std::vector<uint8_t> want;
+  const std::string head = "P6\n" + std::to_string(w) + " " + std::to_string(h) + "\n255\n";
+  if (!readFile(path.c_str(), want)) return "cannot read the picture to compare with";
+  if (want.size() != head.size() + size_t(3) * w * h || memcmp(want.data(), head.data(), head.size())) return "the picture has the wrong size: " + std::to_string(w) + "x" + std::to_string(h);
+  int most = 0;
+  uint32_t wrong = 0, x = 0, y = 0;
+  for (size_t k = 0; k < size_t(w) * h; k++) {
+    int here = 0;
+    for (int c = 0; c < 3; c++) here = std::max(here, abs(int(got[4 * k + c]) - int(want[head.size() + 3 * k + c])));
+    if (here > 2 && !wrong++) x = uint32_t(k % w), y = uint32_t(k / w);
+    most = std::max(most, here);
+  }
+  if (wrong) return "picture " + std::to_string(number) + " is wrong: " + std::to_string(wrong) + " of " + std::to_string(w * h) + " points, the first at " + std::to_string(x) + "," + std::to_string(y) + ", largest difference " + std::to_string(most) + " of 255";
+  printf("picture %u is right: %ux%u points, largest difference %d of 255\n", number, w, h, most);
+  return "";
+}
+
+int command(int argc, char** argv, const Host& host) {
+  if (argc < 3) return fail("usage: rocsu-cli open|ready|report|info|build|check|play|slow game.rpx [file]");
+  const std::string what = argv[1];
+  if (what == "open") {
+    if (argc < 4) return fail("where should the program go?");
+    WuaGame g;
+    if (std::string e = readWuaGame(argv[2], g); !e.empty()) return fail(e);
+    const std::string to = argv[3];
+    mkdir(to.c_str(), 0700), mkdir((to + "/code").c_str(), 0700), mkdir((to + "/meta").c_str(), 0700);
+    if (!writeFile(to + "/code/program.rpx", g.program) || !writeFile(to + "/meta/meta.xml", g.meta) || !writeFile(to + "/meta/iconTex.tga", g.icon) || !writeFile(to + "/meta/bootTvTex.tga", g.banner)) return fail("cannot write the program. Is the storage full?");
+    printf("archive: %s, %s%s\n", g.folder.c_str(), g.programName.c_str(), g.isUpdate ? " (from the update)" : "");
+    return 0;
+  }
+  if (what == "ready") {
+    uint8_t head[SAVE_HEAD];
+    FILE* f = fopen(argv[2], "rb");
+    if (!f) return 1;
+    const bool ok = fread(head, 1, sizeof head, f) == sizeof head && !fseeko(f, 0, SEEK_END) && looksReady(head, uint64_t(ftello(f)));
+    fclose(f);
+    return ok ? 0 : 1;
+  }
+  std::vector<uint8_t> file;
+  if (!readFile(argv[2], file)) return fail("cannot read the program file");
+  Rpx rpx;
+  if (std::string e = readRpx(file, rpx); !e.empty()) return fail(e);
+
+  if (what == "info") {
+    printf("entry %08X\n", rpx.entry);
+    for (size_t i = 0; i < rpx.sections.size(); i++) {
+      const Section& s = rpx.sections[i];
+      uint8_t h[32]; char hex[65];
+      sha256(s.data.data(), s.data.size(), h);
+      for (int k = 0; k < 32; k++) snprintf(hex + 2 * k, 3, "%02x", h[k]);
+      printf("section %zu %s type %08X addr %08X size %X sha256 %s\n", i, s.name.empty() ? "-" : s.name.c_str(), s.type, s.addr, s.size, hex);
+    }
+    for (const Import& i : rpx.imports) printf("import %s %s %s\n", i.isData ? "data" : "function", i.module.c_str(), i.name.c_str());
+    for (const Export& x : rpx.exports) printf("export %s %08X\n", x.name.c_str(), x.addr);
+    for (const Reloc& r : rpx.relocs) printf("reloc %08X type %u\n", r.offset, r.type);
+    return 0;
+  }
+
+  uint8_t hash[32];
+  sha256(file.data(), file.size(), hash);
+  if (what == "check") {
+    std::vector<uint8_t> saved;
+    if (argc < 4 || !readFile(argv[3], saved)) return fail("no build yet");
+    Translation t;
+    if (std::string e = restore(saved, hash, t); !e.empty()) return fail(e);
+    return 0;
+  }
+
+  uint8_t* mem = static_cast<uint8_t*>(mmap(nullptr, (1ull << 32) + 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
+  if (mem == MAP_FAILED) return fail("cannot reserve 4 GB of addresses");
+  if (std::string e = rpx.load(mem); !e.empty()) return fail(e);
+  if (what == "report") {
+    char hex[65];
+    for (int k = 0; k < 32; k++) snprintf(hex + 2 * k, 3, "%02x", hash[k]);
+    printf("%sProgram SHA-256: %s\n", inspect(rpx, mem, systemHas).text().c_str(), hex);
+    return 0;
+  }
+  uint32_t lo = ~0u, hi = 0;
+  for (const Section& s : rpx.sections)
+    if (s.type == SHT_PROGBITS && (s.flags & SHF_EXEC) && s.size) lo = std::min(lo, s.addr & ~3u), hi = std::max(hi, s.addr + s.size);
+  if (lo >= hi) return fail("the program has no code");
+
+  if (what == "build") {
+    if (argc < 4) return fail("where should the build go?");
+    auto t0 = std::chrono::steady_clock::now();
+    Translation t = translate(mem, lo, hi - lo, argc > 4 && std::string(argv[4]) == "progress" ? [](int p) { printf("progress %d\n", p); fflush(stdout); } : std::function<void(int)>());
+    if (!t.error.empty()) return fail(t.error);
+    std::vector<uint8_t> out = save(t, hash);
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    // Under another name first, so a cancelled or failed build never looks finished.
+    const std::string part = std::string(argv[3]) + ".part";
+    FILE* f = fopen(part.c_str(), "wb");
+    if (!f) return fail("cannot write the build");
+    bool ok = fwrite(out.data(), 1, out.size(), f) == out.size();
+    ok = !fclose(f) && ok;
+    if (!ok || rename(part.c_str(), argv[3])) { remove(part.c_str()); return fail("cannot write the build. Is the storage full?"); }
+    printf("instructions: %u, translated: %u\n", t.textSize / 4, t.native);
+    for (auto& [n, c] : t.viaHelper) printf("  uses the interpreter: %s x%u\n", n.c_str(), c);
+    uint64_t unknown = 0;
+    for (auto& [w, c] : t.unknown) unknown += c;
+    if (unknown) printf("  not instructions we know: %llu (often data between functions)\n", (unsigned long long)unknown);
+    printf("PowerPC %u bytes -> ARM64 %zu bytes in %.1f ms\n", t.textSize, t.code.size(), ms);
+    return 0;
+  }
+
+  Program program;
+  const bool fast = what == "play";
+  std::string game, saves, until;
+  bool messages = false, list = false, skip = false;
+  uint32_t limit = 60;
+  uint32_t shuffle = 0, compareAt = 0, pictureAt = 0;
+  std::string graphics, compareWith, pictureTo, hands;
+  auto numbered = [](const std::string& a, uint32_t& n, std::string& path) { char* end; n = uint32_t(strtoul(a.c_str(), &end, 10)); if (!n || *end != ':') return false; path = end + 1; return true; };
+  for (int k = fast ? 4 : 3; k < argc; k++) {
+    const std::string a = argv[k];
+    if (a.rfind("files=", 0) == 0) game = a.substr(6);
+    else if (a.rfind("save=", 0) == 0) saves = a.substr(5);
+    else if (a.rfind("hands=", 0) == 0) hands = a.substr(6);
+    else if (a == "messages") messages = true;
+    else if (a == "list") list = true;
+    else if (a == "skip") skip = true;
+    else if (a.rfind("until=", 0) == 0) until = a.substr(6);
+    else if (a.rfind("limit=", 0) == 0) limit = uint32_t(strtoul(a.c_str() + 6, nullptr, 10));
+    else if (a.rfind("shuffle=", 0) == 0) shuffle = uint32_t(strtoul(a.c_str() + 8, nullptr, 10));
+    else if (a.rfind("graphics=", 0) == 0) graphics = a.substr(9);
+    else if (a.rfind("compare=", 0) == 0 && numbered(a.substr(8), compareAt, compareWith)) continue;
+    else if (a.rfind("picture=", 0) == 0 && numbered(a.substr(8), pictureAt, pictureTo)) continue;
+    else return fail("unknown option");
+  }
+  uint64_t missed = 0, slow = 0;
+  if (fast) {
+    std::vector<uint8_t> saved;
+    if (argc < 4 || !readFile(argv[3], saved)) return fail("cannot read the build");
+    Translation t;
+    if (std::string e = restore(saved, hash, t); !e.empty()) return fail(e);
+    if (std::string e = program.load(std::move(t)); !e.empty()) return fail(e);
+  } else if (what != "slow") return fail("unknown command");
+  Files files;
+  if (!game.empty()) if (std::string e = openGameFiles(game, saves, files); !e.empty()) return fail(e);
+
+  std::unique_ptr<gfx::Renderer> renderer;
+  gfx::VulkanRenderer* vulkan = nullptr;
+  uint32_t compared = 0;
+  if (graphics == "vulkan" || graphics == "checked") {
+    gfx::VulkanOptions o;
+    o.validate = graphics == "checked";
+    o.windowExtension = host.windowExtension;
+    o.makeWindow = host.makeWindow;
+    std::string e;
+    auto v = gfx::makeVulkan(o, e);
+    if (!v) return fail(e);
+    printf("graphics: %s\n", v->about().c_str());
+    fflush(stdout);
+    v->afterSwap = [&](gfx::VulkanRenderer& r, uint32_t number) -> std::string {
+      if (number != compareAt && number != pictureAt) return "";
+      std::vector<uint8_t> rgba;
+      uint32_t w, h;
+      if (std::string e = r.read(rgba, w, h); !e.empty()) return e;
+      if (number == pictureAt) {
+        std::vector<uint8_t> out;
+        const std::string head = "P6\n" + std::to_string(w) + " " + std::to_string(h) + "\n255\n";
+        out.assign(head.begin(), head.end());
+        for (size_t k = 0; k < rgba.size(); k += 4) out.insert(out.end(), &rgba[k], &rgba[k] + 3);
+        if (!writeFile(pictureTo, out)) return "cannot save the picture";
+      }
+      if (number == compareAt) { compared++; return compare(rgba, w, h, compareWith, number); }
+      return "";
+    };
+    vulkan = v.get();
+    renderer = std::move(v);
+    if (host.started) host.started(vulkan);
+  } else if (graphics.rfind("record:", 0) == 0) {
+    std::shared_ptr<FILE> f(fopen(graphics.c_str() + 7, "w"), [](FILE* f) { if (f) fclose(f); });
+    if (!f) return fail("cannot write down what is drawn");
+    renderer = gfx::makeRecorder([f](const std::string& s) { fprintf(f.get(), "%s\n", s.c_str()); });
+  } else if (!graphics.empty()) return fail("unknown option");
+  if ((compareAt || pictureAt) && !vulkan) return fail("comparing needs graphics=vulkan");
+
+  auto system = [](uint32_t pc) { return pc >= IMPORT_BASE && pc < IMPORT_END; };
+  // A loop that waits for another thread never calls the system, so a turn also ends after this many jumps back. A few hundredths of a
+  // millisecond: long next to the work of changing turns, and short for the thread that something waits for.
+  constexpr uint32_t TURN = 10000;
+  System console(rpx, mem, {});
+  console.setRunner([&](State& s) {
+    if (!fast) {
+      HostRounding hr(s);
+      uint32_t left = shuffle ? 1 + console.chance(200) : 10 * TURN;  // shuffled: the others may run after any instruction
+      while (!system(s.pc)) if (!left--) return Stop::Limit; else if (Stop r = step(s, rd32(mem, s.pc)); r != Stop::None) return r;
+      return Stop::None;
+    }
+    s.turnLength = shuffle ? 2 + console.chance(100) : TURN;  // going in counts as the first jump, so 1 would never get anywhere
+    program.attach(s);
+    const uint32_t before = s.pc;
+    const uint64_t count = s.slowCount;
+    Stop r = program.run(s);
+    slow += s.slowCount - count;
+    if (r == Stop::Jump && s.pc == before) {  // no translated code there: interpreter, and say so
+      missed++;
+      r = interpret(s, 0xFFFFFFF0, 1);
+      if (r == Stop::Limit) r = Stop::None;
+    }
+    return r;
+  });
+  Pad scripted;
+  console.pad = host.pad;
+  if (!hands.empty()) {  // for tests: each line says after how many more milliseconds, which buttons, and where the sticks are
+    std::shared_ptr<FILE> f(fopen(hands.c_str(), "r"), [](FILE* f) { if (f) fclose(f); });
+    if (!f) return fail("cannot read what the hands do");
+    console.pad = &scripted;
+    std::thread([f, &scripted] {
+      unsigned after, buttons; float x, y, z, w;
+      while (fscanf(f.get(), "%u %x %f %f %f %f", &after, &buttons, &x, &y, &z, &w) == 6) { std::this_thread::sleep_for(std::chrono::milliseconds(after)); scripted.move({x, y}, {z, w}); scripted.press(buttons); }
+    }).detach();
+  }
+  console.files = &files;
+  console.renderer = renderer.get();
+  console.shuffle(shuffle);
+  console.showMessages(messages);
+  if (!until.empty()) console.until(until, limit);
+  console.skipDraws = skip;
+  console.firstSkip = [](const std::string& what) { fprintf(stderr, what.rfind("rough edges", 0) == 0 ? "NOTE: %s\n" : "LEFT OUT: %s\n", what.c_str()); };
+  static std::atomic<Graphics*> drawing{nullptr};  // it lives until the end of the run
+  static std::mutex reporting;
+  drawing = nullptr;
+  console.graphicsStarted = [](Graphics& g) { drawing = &g; };
+  const auto report = [&console, vulkan](bool all) {
+    std::lock_guard hold(reporting);
+    Graphics* g = drawing;
+    fprintf(stderr, "after %.0f seconds: %llu calls to the system", console.seconds(), (unsigned long long)console.calls());
+    if (g) fprintf(stderr, ", %u pictures, %llu draws, %llu left out", vulkan ? vulkan->swaps() : 0, (unsigned long long)g->gpu.draws, (unsigned long long)g->gpu.leftOut);
+    fprintf(stderr, "\n");
+    if (all && g && g->gpu.leftOut) fprintf(stderr, "Not drawn, because RocsU cannot do it yet:%s\n", g->gpu.skipped().c_str());
+  };
+  if (host.reporter) host.reporter([report] { report(true); });
+  std::thread([&console, &until, limit, &host, vulkan, skip, report] {  // a freeze must say something
+    if (!until.empty()) {  // the console itself stops when the time is up, but not while the program never calls it
+      std::this_thread::sleep_for(std::chrono::seconds(limit + 3));
+      fflush(stdout);
+      fprintf(stderr, "ERROR: %s was not reached in %u seconds. The program works, or waits, without calling the system.\n%s\n", until.c_str(), limit, console.trail().c_str());
+      host.leave(1);
+    }
+    uint32_t pictures = 0, still = 0, told = 0;
+    for (uint64_t last = 0, quiet = 0, time = 1;; time++) {
+      std::this_thread::sleep_for(std::chrono::seconds(1));
+      const uint64_t calls = console.calls();
+      quiet = calls == last ? quiet + 1 : 0;
+      last = calls;
+      if (quiet == 10) { fprintf(stderr, "NOTE: 10 seconds without a call to the system. It is busy, or it waits for something that does not happen.\n"); console.tellThreads(); }
+      if (!skip) continue;
+      // A game that stands still, but whose threads still do something.
+      const uint32_t now = vulkan ? vulkan->swaps() : 0;
+      still = now == pictures ? still + 1 : 0;
+      pictures = now;
+      if (still == 20 && told++ < 3) { fprintf(stderr, "NOTE: no new picture for 20 seconds.\n"); console.tellThreads(); }
+      if (time == 5 || time == 15 || time % 30 == 0) report(time % 60 == 0);
+    }
+  }).detach();
+  std::string error = console.play();
+  if (skip) report(true);
+  if (host.reporter) host.reporter({});
+  if (renderer && error.empty()) error = renderer->finish();
+  if (vulkan) printf(host.windowExtension ? "pictures: %u, shown in the window: %u\n" : "pictures: %u\n", vulkan->swaps(), vulkan->shown());
+  if (error.empty() && compareAt && !compared) error = "the program ended before picture " + std::to_string(compareAt);
+  if (vulkan && host.started) host.started(nullptr);
+  renderer.reset();
+  fflush(stdout);
+  if (!messages && console.messageCount()) printf("messages from the program (hidden): %u\n", console.messageCount());
+  if (!console.stubs().empty()) {
+    fprintf(stderr, "stubs used, they do less than on a console:");
+    for (const std::string& n : console.stubs()) fprintf(stderr, " %s", n.c_str());
+    fprintf(stderr, "\n");
+  }
+  if (!console.lookedUp.empty()) {
+    fprintf(stderr, "looked up while running, and missing:");
+    for (const std::string& n : console.lookedUp) fprintf(stderr, " %s", n.c_str());
+    fprintf(stderr, "\n");
+  }
+  if (list) fprintf(stderr, "%s\n", console.used().c_str());
+  if (!error.empty()) { fail(error); fprintf(stderr, "%s\n", console.trail().c_str()); host.leave(1); }
+  if (console.reached()) {
+    fprintf(stderr, "REACHED %s after %.2f seconds and %llu calls to the system; rare cases sent to the interpreter: %llu; instructions outside the build: %llu\n", until.c_str(), console.seconds(),
+            (unsigned long long)console.calls(), (unsigned long long)slow, (unsigned long long)missed);
+    host.leave(0);
+  }
+  fprintf(stderr, "finished with %d; rare cases sent to the interpreter: %llu; instructions outside the build: %llu\n", console.exitCode(), (unsigned long long)slow, (unsigned long long)missed);
+  host.leave(missed ? 3 : 0);  // at once: the watching thread still looks at our variables
+  return 1;
+}
+
+}  // namespace rocsu

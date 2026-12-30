@@ -5,6 +5,270 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.9-d (build 20)
+
+Captain Toad: Treasure Tracker made its first 5 or 6 pictures with 0.0.9-c on a Thor. We could not see them, because the game paints in a kind of color that RocsU did not know. After about 5 seconds, everything froze.
+
+**You must build your games again** after this update: open the game and press "Build". The translated code has changed.
+
+- **Fixed:** a freeze. A game does several things at the same time, and one of them may wait in a tight loop for another one. RocsU never gave the other one its turn. Now every loop does
+- **New:** 20 more kinds of colors to paint on, for example 10 bits for each color (the kind this game asked for) and numbers with a decimal point. Before, there were only 2
+- **Better:** if a game still stands still, the log says where each part of it waits, and for which address
+- **Fixed:** clearing a picture with sRGB colors gave colors that were too dark
+- **Fixed:** the second reason why the sound test in "Test this device" could fail by chance
+
+**Do not expect to play yet.** Press "Run", wait a minute, press B if it is still running, and share the log.
+
+**Tested:** on Linux, with our own test programs.
+**Not tested:** Captain Toad with this version, and this version on a handheld. The new way of taking turns costs a little speed; how much on a handheld is not measured.
+
+## 0.0.9-c (build 19)
+
+The next step with Captain Toad: Treasure Tracker. On a Thor, 0.0.9-b came more than 20 times further into the start of the game (109,539 calls to the system instead of 4,936), then asked for the Wii U's window for error messages.
+
+- **New:** the library for that window, all 23 functions. It stays hidden, as long as nothing is wrong. If the game really wants to show an error, RocsU stops and writes its number into the log
+- **Better:** the log now lists every function that a game looks up while it runs and that RocsU does not have, so several can be repaired at once
+- **Partly fixed:** the sound test in "Test this device" could fail by chance on a busy device. One of two reasons is repaired; the other one follows in the next version. If it fails, run it again
+
+**Do not expect to play yet.** Press "Run", wait a minute, press B if it is still running, and share the log.
+
+**Tested:** on Linux, with our own test programs.
+**Not tested:** Captain Toad with this version, and this version on a handheld.
+
+## 0.0.9-b (build 18)
+
+A repair, thanks to the first try with Captain Toad: Treasure Tracker on a Thor. It came through the setup of the graphics, then stopped with "a thread function got an address that is not a thread".
+
+- **Fixed:** a game may prepare a thread (a part of the program that runs at the same time as the others) before it creates it. RocsU refused that
+- **Better:** if a thread function still gets something wrong, the log now also says the address
+
+**Do not expect to play yet.** The next stop is likely. Press "Run", wait a minute, press B if it is still running, and share the log.
+
+**Tested:** on Linux, with our own test program doing the same as the game.
+**Not tested:** Captain Toad with this version, and this version on a handheld.
+
+## 0.0.9-a (build 17)
+
+The first real try to play. All system functions that Captain Toad: Treasure Tracker asks for now exist, so its gold button now says "Run".
+**Do not expect to play yet.** You will most likely see a black screen or wrong pictures, and there is no sound. This version is for finding out what is still missing.
+
+- **New:** the Wii U's sound library, 61 functions. You cannot hear anything yet, but the timing is right: the game waits for its sounds, so they must start, repeat and end at the right moment
+- **New:** the last 38 graphics functions of this game, for example whole sets of settings that a game switches between, and copies of pictures
+- **New:** shapes with four corners, fans, loops and lines
+- **New:** if a real game draws something RocsU does not know yet, that part is left out, and the game goes on. The log lists every left out thing by name, and how often
+- **New:** the log says every now and then how many pictures were drawn, and what the game waits for if it stands still
+- **New:** three more tests in "Test this device"
+
+**What helps most:** build Captain Toad again if RocsU asks for it, press "Run", let it run for about a minute, press B, and share the log.
+
+**Tested:** on Linux, with our own test programs. The new test picture matches the calculated one, and the sound test gave the same right result 10 times out of 10. 7 mistakes planted on purpose were all found.
+In an Android emulator, the app showed the right test picture, and leaving with B put the list of what is missing into the log.
+**Not tested:** Captain Toad itself, "Test this device" with the new tests, and this version on a handheld.
+
+## 0.0.8-c (build 16)
+
+RocsU Native can now show textures: the pictures that are glued onto shapes, like the bark on a tree or the face of a character.
+**Games cannot be played yet.** Next is 0.0.9: the first picture of a real game.
+
+- **New:** the Wii U shuffles its pictures in memory to read them faster. RocsU puts every point back in its place
+- **New:** 29 kinds of textures, also the packed ones that games use most (BC1 to BC5), with their smaller sizes for things far away
+- **New:** flat pictures, lists of pictures, 3D pictures, and cubes of six pictures, which games use for the sky and for reflections
+- **New:** all the usual ways a shader reads a picture: single points, mixed points, comparing with depth (for shadows), and more
+- **New:** a program can draw a picture and then use it as a texture, like a screen inside the game
+- **New:** 21 more graphics functions
+- **New:** "Test the graphics" now draws cubes with textures, and a small screen that shows its own drawing
+- **New:** four more tests in "Test this device". One reads textures in more than 86,000 ways and checks every answer
+
+A texture that RocsU cannot read yet stops the program, and the log says what it was. It never shows something wrong on purpose.
+
+**Tested:** on Linux and in an Android emulator, each with another graphics chip made in software: every answer is right, and "Test the graphics" passed in the app, in the emulator. The test picture matches the calculated one at every point (at most 1 of 255 color steps apart).
+The places of 137 million points were compared with two other projects, Cemu and decaf-emu: no difference. 12 mistakes planted on purpose were all found.
+**Not tested:** this version on a handheld. Please run "Test the graphics" and "Test this device", and tell me the results.
+
+## 0.0.8-b (build 15)
+
+A repair for the shader translator, found by the first run on a real graphics chip.
+**Games cannot be played yet.** Textures, the pictures that are glued onto shapes, move to 0.0.8-c.
+
+- **Fixed:** "1 divided by the square root of minus zero" lost its minus sign on the Thor's graphics chip (Adreno 740). RocsU now works out this case itself
+- **New:** "Test this device" lists which answers with endless numbers or "not a number" differ from the console, and says if the graphics driver can keep such numbers
+
+**Tested:** on Linux, also with a pretended driver that makes the same mistake: all 32,512 shader answers are right. With 0.0.8-a, on a Thor Max: "Test the graphics" passed, and 19 of 20 tests in "Test this device".
+**Not tested:** this version on a handheld. Please run "Test this device" again.
+
+## 0.0.8-a (build 14)
+
+RocsU Native can now translate shaders: the small programs a game brings along to tell the graphics chip how things look.
+**Games cannot be played yet.** Next is 0.0.8-b: textures, the pictures that are glued onto shapes.
+
+- **New:** a shader translator, from the Wii U's graphics chip to Vulkan. It runs on your device, in one step
+- **New:** 97 kinds of calculations and conditions, loops, "if", and leaving out points
+- **New:** the numbers that a game hands to its shaders (called uniforms), in both ways the Wii U has
+- **New:** drawing many copies of a shape at once, and more kinds of shape data
+- **New:** "Test the graphics" now draws three turning, lit cubes. All their shaders are translated
+- **New:** four more tests in "Test this device". One lets your graphics chip do 32,512 calculations and checks every answer
+- **Changed:** the hand-made shaders of the last versions are gone. "Check game" counts four more graphics functions as ready
+
+A shader that reads a texture, or does something rare, stops the program and the log says what it was. It never draws something wrong on purpose.
+
+**Tested:** on Linux and in an Android emulator, each with another graphics chip made in software. All 32,512 shader answers are right, not counting 17 with endless numbers or "not a number" that the emulator's chip does differently.
+The pictures of the cubes and the triangle match the ones we calculated at every point (at most 1 of 255 color steps apart). 15 of the test shaders and those of the cubes were made by LLVM, a compiler that knows nothing about RocsU.
+30,000 damaged shaders did not crash it. Of 12 mistakes planted on purpose, 11 were found; the software chip hides the last one. "Test the graphics" passed in the app, in the emulator.
+**Not tested:** this version on a handheld. Please run "Test the graphics" and "Test this device", and tell me the results.
+
+## 0.0.7-c (build 13)
+
+A new look for settings, game pages and updates, as asked for after the first tests.
+**Games cannot be played yet.** Next is 0.0.8: textures, and translating a game's own shaders.
+
+- **New:** when a newer version is out, a card over almost the whole screen tells you, with everything that is new. "Update now" downloads it right there; B or "Not now" closes it
+- **New:** every game gets its own rock color when it is built. There are 16, from ruby to onyx, and none is used twice until all are taken. Small gems under the covers have the same color
+- **New:** "Rock color" on the game page gives a game the next free color
+- **New:** the game page and the settings are now cards with a picture, a name and how it is right now
+- **New:** the second screen explains the selected card. Without a second screen, the explanation is at the bottom
+- **New:** "Files" shows where a game and its build are, how large they are, and can delete the build
+- **New:** "About" with the credits. The two tests remember their last result
+- **Changed:** a rebuilt or updated game keeps its color
+
+Graphics settings, controls and mods will get cards too, once they really do something.
+
+**Tested:** in an Android emulator on a PC: the update card by itself, with a damaged download and with a real install; 9 built games with 9 different colors, also after the update;
+all cards by gamepad and by touch; wide and tall screens; a second screen. The color choice was also tried with 20,000 made-up shelves. From 0.0.7-b, on a Thor Max: "Test the graphics" passed, and the update from inside the app worked.
+**Not tested:** this version on a handheld. You will see the update card for the first time when the version after this one comes out.
+
+## 0.0.7-b (build 12)
+
+The first picture: RocsU Native can draw.
+**Games cannot be played yet.** The two test shaders in this version are made by hand. A real game brings its own, and translating those comes with 0.0.8.
+
+- **New:** the first part of the Wii U's graphics library (GX2) runs on Vulkan, the graphics system of your handheld: clearing the screen, triangles, depth, mixing colors, and lists of drawing commands
+- **New:** "Test the graphics" under "More". You see a turning triangle for 3 seconds, then a still picture that the app compares point by point with the one we calculated
+- **New:** programs that draw get their own full screen. B goes back
+- **New:** a third test program, "RocsU Triangle", and two more tests in "Test this device"
+- **Changed:** "Check game" now counts these graphics functions as ready
+
+Vulkan 1.3 is needed. If your device does not have it, the test says so.
+
+**Tested:** on Linux with two software graphics drivers: the still picture is right on every point (largest difference 1 of 255), with no complaint from
+Vulkan's own checker, and planted mistakes are noticed. Translated ARM64 code asks for exactly the same drawing. In an Android emulator on a PC: the button,
+the screen, the comparison, and leaving halfway. The emulator misses one Vulkan function, so there one step of the drawing was done in an older way.
+**Not tested:** this version on a handheld, so please run "Test the graphics" there. The picture for the second screen is made, but not shown yet.
+
+## 0.0.7-a (build 11)
+
+RocsU Native now finds its own updates, and the rock moves with the D-pad.
+**Games cannot be played yet.** The first graphics come with the next version.
+
+- **New:** when the app opens, it asks GitHub whether a newer version is out. If so, the home page shows it in gold. Press Start (or the arrow at the top) to read what is new and to update from inside the app
+- **New:** the app checks that the download is whole and is exactly the released file. Then Android asks you before it installs anything. Your games and saves stay
+- **New:** "Look for an update" under "More". You can also turn off the automatic checks there
+- **Fixed:** the rock did not move with the D-pad on handhelds whose D-pad works like a stick. The left stick should move it now too
+- **Fixed:** the first press of A on a page could get lost right after opening the app
+
+The app now needs internet access, only for this. It sends nothing about you, your device or your games.
+
+**Tested:** Captain Toad reached its first graphics call 10 times out of 10 on an AYN Thor, with version 0.0.6. This version: a whole update
+from inside the app with a gamepad, a damaged download (refused) and a D-pad that works like a stick, in an Android emulator on a PC.
+The download code was also tested with the real GitHub.
+**Not tested:** this version on a handheld, and the rock with the left stick. The next release will be the first real update from inside the app.
+
+## 0.0.6 (build 10)
+
+"Try to start": the first version that really starts your game.
+**Games cannot be played yet.** There is no picture, no sound and no buttons. This version finds out how far a game gets.
+
+- **New:** a "Try to start" button for a game that is built. It starts the game 10 times and stops at its first call for graphics. If the game stops earlier, the log says where and why
+- **New:** 44 more system functions: switching between apps, the user account, saves, the GamePad, Wii Remotes and the microphone. For now the game sees a GamePad that nobody touches, no Wii Remotes and no microphone
+- **New:** when a program stops with an error, the log shows its last calls to the system: only names, addresses and counts, no game data
+- **New:** "Test this device" has one more test. All 14 must pass
+
+**Tested:** the 0.0.5 version of this app passed all 13 tests on an AYN Thor. The new parts are tested on Linux, as PC and as ARM64 code
+(in the QEMU emulator): our own test program starts like a game and reached the graphics 10 times out of 10.
+**Not tested:** this version on a handheld, and whether a real game gets as far as the graphics. That is what the new button is for.
+Six of the new functions are only stand-ins that do less than on a console. The log names each one a program uses.
+
+What these functions must do was learned from Cemu and from the headers of wut. The code is our own.
+
+## 0.0.5 (build 9)
+
+The basics of the Wii U's system: memory, threads, locks, timers and files.
+**Games cannot run yet.** Graphics, sound and buttons are still missing. Our own small test programs can run.
+
+- **New:** 148 system functions and variables. Before, there was one. All 123 "coreinit" basics that Captain Toad asked for in "Check game" are among them
+- **New:** a program can read its own game files, from a dump folder or straight from a `.wua` file, and has its own save folder. It cannot change the game's files or reach anything else on your device
+- **New:** "Test this device" also runs our new system test 100 times, each time with the threads in another order. It takes a little longer now
+- **New:** if a program's threads all wait for each other, it stops and says so. If a program is silent for 10 seconds, the log says that too
+- **Changed:** a real game's own messages are not shown, only how many there were, so a log never holds game text
+- **Changed:** games must be built again, because the build format changed
+
+**Tested:** on Linux, as PC and as ARM64 code (in the QEMU emulator): 100 runs out of 100 with the interpreter and 100 out of 100 translated.
+**Not tested:** this version on a handheld, and these functions with a real game.
+Five of the functions are only stand-ins that do less than on a console. The log names each one a program uses.
+
+What these functions must do was learned from Cemu and from the headers of wut. The code is our own.
+
+## 0.0.3-b (build 8)
+
+A new home page, floating rocks, and the lower screen of the AYN Thor.
+**Games cannot run yet.** Our own small test programs can.
+
+- **New:** the background is now rocks that float in different directions and slowly tumble. Every button nudges them
+- **New:** handhelds with two screens show a card for the chosen game on the second screen, with buttons to touch. You can turn it off under "More"
+- **Changed:** the home page: a large cover on the left with its name and state beside it, smaller covers after it, tabs under the app's name, and one bar of buttons
+- **Changed:** buttons on the home page: A does the next step (Build, Run or Check game), Y opens the game's page, X opens More. Grid or shelf is now in the bar at the top, or the Select button
+- **Fixed:** the chosen game was read twice when the app started
+
+**Tested:** the new pages in an Android emulator on a PC, with a pretend second screen, buttons, touch, and made-up games and pictures.
+**Not tested:** this version on a handheld, the real lower screen of the Thor, and how smooth it feels there.
+
+How the home page is arranged, and the card on the second screen, follow ideas from Peanuts Native. The code is our own.
+
+## 0.0.3 (build 7)
+
+"Check game", a new home page, and our own font.
+**Games cannot run yet.** Our own small test programs can.
+
+- **New:** "Check game" lists everything a game needs that RocsU Native does not have yet: system functions of the Wii U, and unknown instructions. You can save or share the list. It holds names, addresses, counts and a fingerprint of the program, no game data
+- **Changed:** a built game that cannot run yet now says so, and offers "Check game". Before, "Run" stopped with "ERROR: The program needs coreinit.OSGetCurrentThread, which does not exist yet"
+- **New:** show your games as a grid or as a shelf (Y button). The app remembers your choice
+- **New:** tabs with counts: All, Ready, Build needed, Cannot run yet (L and R buttons)
+- **New:** the background takes on the color of the chosen game
+- **New:** our own font, RocsU Cut, with cut corners like the stones. Letters it does not have, such as Japanese, use Android's font
+- **Fixed:** the page now fits again when you turn the screen while the app is open
+
+**Tested:** all tests on Linux; the new pages in an Android emulator on a PC, with buttons, touch, and made-up games and pictures.
+**Not tested:** this version on a handheld, how smooth it feels there, and "Check game" on a real game.
+
+The tabs, the change of view and the button bar follow the idea of Peanuts Native's home page. The code and the font are our own.
+
+## 0.0.2-f (build 6)
+
+Your games on a shelf.
+**Games cannot run yet.** Our own small test programs can.
+
+- **New:** the start page shows all your games as large covers. Flick through them with the D-pad or a finger
+- **New:** covers and names come from your own game files. Nothing is downloaded. A game without a picture gets a cut stone as its cover
+- **New:** "Add games": pick one game, and all games in the same folder come along. "More", then "Game folders" takes a folder off the shelf
+- **New:** Build or Run right from the shelf. The stone waits next to the app's name, and grows into place when you open a game
+- **Changed:** the app remembers what it read from a `.wua` file, so the shelf opens faster next time
+
+**Tested:** all tests on Linux; the new pages in an Android emulator on a PC, with buttons, touch, and made-up games and pictures.
+**Not tested:** this version on a handheld, how smooth it feels there, and covers from a real game.
+
+The idea of a shelf of large covers comes from Peanuts Native. This one is written from scratch.
+
+## 0.0.2-e (build 5)
+
+Fixes building large games.
+**Games cannot run yet.** Our own small test programs can.
+
+- **Fixed:** "ERROR: a call is too far away" when building a game with more than 16 MB of code
+- **Fixed:** a second limit behind it, when the translated code grows past 128 MB
+- Games built with an older version must be built again
+
+**Tested:** all tests on Linux, now also with programs of 18 and 31 MB of code, built and run as ARM64 code on a PC.
+**Not tested:** this version on a handheld, and any real game.
+
 ## 0.0.2-d (build 4)
 
 Opens `.wua` games, and everything on the screen now moves.

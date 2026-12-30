@@ -15,6 +15,8 @@ class Wua {
   Entry root() const { return entry(0); }
   const Entry* find(std::vector<Entry>& in, const std::string& name) const;  // capital letters do not matter
   std::string read(const Entry& e, std::vector<uint8_t>& out);               // "" or what is wrong
+  bool read(const Entry& e, uint64_t from, uint8_t* to, size_t n);           // a part. False if damaged
+  std::vector<Entry> gameFolders() const;                                    // the game and its updates, the newest first
 
  private:
   FILE* file = nullptr;
@@ -22,9 +24,12 @@ class Wua {
   std::vector<uint8_t> records, names, tree;
   Entry entry(uint32_t n) const;
   bool at(uint64_t offset, void* to, size_t n);
+  struct Block { uint64_t number = ~0ull; std::vector<uint8_t> data; };
+  std::vector<Block> recent;  // unpacked blocks, because programs read small parts
+  const uint8_t* block(uint64_t number);
 };
 
 // Finds the game's program in the archive. An update's program replaces the game's own.
-struct WuaGame { std::string folder, programName; bool isUpdate = false; std::vector<uint8_t> program, meta; };
+struct WuaGame { std::string folder, programName; bool isUpdate = false; std::vector<uint8_t> program, meta, icon, banner; };  // icon and banner: TGA pictures, or empty
 std::string readWuaGame(const char* path, WuaGame& out);
 }

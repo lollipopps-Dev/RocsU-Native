@@ -12,11 +12,16 @@ class Motion implements Choreographer.FrameCallback {
     private static final long REST_AFTER = 60_000_000_000L;
     private final BackdropView backdrop;
     private final StoneView stone;
+    private BackdropView second;  // on the lower screen, or null
+    private StoneView front;      // on the card in front of everything, or null
     private boolean on, calm;
     private long last, touched;
     private float pace = 1, time;  // pace: 1 moving, 0 at rest
 
     Motion(BackdropView backdrop, StoneView stone) { this.backdrop = backdrop; this.stone = stone; }
+
+    void second(BackdropView b) { second = b; }
+    void front(StoneView s) { front = s; wake(); }
 
     /** The user can turn animations off in Android's settings. */
     static boolean allowed() { return ValueAnimator.areAnimatorsEnabled(); }
@@ -54,7 +59,9 @@ class Motion implements Choreographer.FrameCallback {
         touched = System.nanoTime();
         if (!allowed()) return;
         stone.push(x * force, y * force, in * force, turn * force);
+        if (front != null) front.push(x * force, y * force, in * force, turn * force);
         backdrop.push(-x * force, -y * force);
+        if (second != null) second.push(-x * force, -y * force);
         wake();
     }
     void celebrate() {
@@ -74,7 +81,9 @@ class Motion implements Choreographer.FrameCallback {
         if (!move && pace < 0.01f) pace = 0;
         time += dt * pace;
         backdrop.tick(time, dt);
+        if (second != null) second.tick(time, dt);
         boolean busy = stone.tick(time, dt, pace);
+        if (front != null) busy |= front.tick(time, dt, pace);
         if (!move && pace == 0 && !busy && !backdrop.busy()) { on = false; return; }
         Choreographer.getInstance().postFrameCallback(this);
     }

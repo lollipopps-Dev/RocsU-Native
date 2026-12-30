@@ -3,6 +3,7 @@
 //
 // Host registers while guest code runs:
 //   x19 State   x20 guest memory   x21 jump table   x22 code start   w23 text base   w24 text size
+//   w25 how many more jumps back until the others get a turn
 //   x0-x16, d0-d7, d16-d17: free for one instruction
 //
 // When a rare case needs exact care (NaN, unusual numbers), the code calls the interpreter for that
@@ -23,8 +24,8 @@ constexpr uint32_t fprAt(uint32_t r, uint32_t half) { return FIELD(fpr) + r * 16
 
 class Emitter : public CodeGenerator {
  public:
-  Emitter(const uint8_t* mem, uint32_t base, uint32_t size, Translation& t)
-      : CodeGenerator(4096, AutoGrow), mem_(mem), base_(base), size_(size), t_(t) {}
+  Emitter(const uint8_t* mem, uint32_t base, uint32_t size, Translation& t, size_t reach)
+      : CodeGenerator(4096, AutoGrow), mem_(mem), base_(base), size_(size), t_(t), reach_(reach) {}
 
   void all(const std::function<void(int)>& progress) {
     wayIn();
@@ -47,10 +48,11 @@ class Emitter : public CodeGenerator {
       one();
       // Rare-case code goes out of the way, but near enough for a conditional jump (1 MB) to reach.
       if (!rare_.empty() && getSize() - rareSince_ > 256 * 1024) flushRare(true);
+      if (getSize() - relayAt_ > reach_ / 2) { Label over; b(over); shared(); L(over); t_.relays++; }
     }
     // Running past the end of the code.
     mov(w0, base_ + size_);
-    b(leaveJump_);
+    b(*leaveJump_);
     flushRare(false);
     ready();
     t_.code.assign(getCode(), getCode() + getSize());
@@ -85,26 +87,38 @@ class Emitter : public CodeGenerator {
   // The way in: x0 = State. Comes back with the reason in w0, and s.pc set.
   void wayIn() {
     stp(x29, x30, pre_ptr(sp, -96));
-    stp(x19, x20, ptr(sp, 16)); stp(x21, x22, ptr(sp, 32)); stp(x23, x24, ptr(sp, 48));
+    stp(x19, x20, ptr(sp, 16)); stp(x21, x22, ptr(sp, 32)); stp(x23, x24, ptr(sp, 48)); str(x25, ptr(sp, 64));
     mov(x19, x0);
     ldr(x20, ptr(x19, FIELD(mem))); ldr(x21, ptr(x19, FIELD(jumpTable))); ldr(x22, ptr(x19, FIELD(codeBase)));
-    ls(w23, FIELD(textBase)); ls(w24, FIELD(textSize));
+    ls(w23, FIELD(textBase)); ls(w24, FIELD(textSize)); ls(w25, FIELD(turnLength));
     ls(w0, FIELD(pc));
-    L(jump_);  // w0 = guest address to go to
+    shared();
+  }
+  // Jumping to an address that is only known now, and going back to C++. Every register it needs is already set.
+  void shared() {
+    jump_ = std::make_unique<Label>(); leaveJump_ = std::make_unique<Label>(); leaveTime_ = std::make_unique<Label>(); leave_ = std::make_unique<Label>();
+    relayAt_ = getSize();
+    L(*jump_);  // w0 = guest address to go to
     sub(w1, w0, w23);
     cmp(w1, w24);
-    b(HS, leaveJump_);
+    b(HS, *leaveJump_);
     tst(w1, 3);
-    b(NE, leaveJump_);
+    b(NE, *leaveJump_);
+    sub(w25, w25, 1);
+    cbz(w25, *leaveTime_);
     ldr(w1, ptr(x21, x1));
-    cbz(w1, leaveJump_);
+    cbz(w1, *leaveJump_);
     add(x1, x22, x1);
     br(x1);
-    L(leaveJump_);
+    L(*leaveJump_);
     ss(w0, FIELD(pc));
     mov(w0, uint32_t(Stop::Jump));
-    L(leave_);  // w0 = reason
-    ldp(x19, x20, ptr(sp, 16)); ldp(x21, x22, ptr(sp, 32)); ldp(x23, x24, ptr(sp, 48));
+    b(*leave_);
+    L(*leaveTime_);  // w0 = where to go on in the next turn
+    ss(w0, FIELD(pc));
+    mov(w0, uint32_t(Stop::Limit));
+    L(*leave_);  // w0 = reason
+    ldp(x19, x20, ptr(sp, 16)); ldp(x21, x22, ptr(sp, 32)); ldp(x23, x24, ptr(sp, 48)); ldr(x25, ptr(sp, 64));
     ldp(x29, x30, post_ptr(sp, 96));
     ret();
   }
@@ -119,7 +133,7 @@ class Emitter : public CodeGenerator {
     blr(x16);
     Label fine;
     cbz(w0, fine);
-    b(leave_);  // a conditional jump only reaches 1 MB; this one reaches 128 MB
+    b(*leave_);  // a conditional jump only reaches 1 MB; this one reaches 128 MB
     L(fine);
   }
   void helper() { callHelper(pc_, word_); t_.viaHelper[info(op_).name]++; helped_ = true; }
@@ -332,9 +346,17 @@ class Emitter : public CodeGenerator {
   }
 
   // --- jumps -------------------------------------------------------------------------------------
+  // Backwards we know the distance. Forwards we guess with room to spare: real code grows about 5 times.
+  bool near(uint32_t to) const { return to <= pc_ ? getSize() - t_.jumpTable[(to - base_) / 4] < reach_ : uint64_t(to - pc_) * 16 < reach_; }
   void go(uint32_t to) {
-    if (auto it = labels_.find(to); it != labels_.end()) b(*it->second);
-    else { imm(w0, to); b(jump_); }
+    if (auto it = labels_.find(to); it != labels_.end() && near(to)) {
+      if (to > pc_ || i_.rc()) return b(*it->second);  // a call needs no counting: coming back from it counts
+      // Backwards: maybe a loop that waits for another thread. So every loop ends its turn at some time.
+      sub(w25, w25, 1);
+      if (getSize() - t_.jumpTable[(to - base_) / 4] < 1 << 19) cbnz(w25, *it->second);  // a conditional jump only reaches 1 MB
+      else { Label over; cbz(w25, over); b(*it->second); L(over); }
+      imm(w0, to); b(*leaveTime_);
+    } else { imm(w0, to); b(*jump_); }
   }
   void link() { imm(w1, pc_ + 4); ss(w1, FIELD(lr)); }
   void branch() {
@@ -356,7 +378,7 @@ class Emitter : public CodeGenerator {
       b(bo & 8 ? EQ : NE, skip);
     }
     if (op_ == Op::BC) go((word_ & 2 ? 0 : pc_) + i_.bd());
-    else { and_(w0, w0, ~3u); b(jump_); }
+    else { and_(w0, w0, ~3u); b(*jump_); }
     L(skip);
   }
 
@@ -365,10 +387,12 @@ class Emitter : public CodeGenerator {
   const uint8_t* mem_;
   uint32_t base_, size_;
   Translation& t_;
+  const size_t reach_;
+  size_t relayAt_ = 0;
   std::map<uint32_t, std::unique_ptr<Label>> labels_;
   std::vector<Rare> rare_;
   size_t rareSince_ = 0;
-  Label jump_, leaveJump_, leave_;
+  std::unique_ptr<Label> jump_, leaveJump_, leaveTime_, leave_;  // the nearest copy
   uint32_t pc_ = 0, word_ = 0;
   Insn i_{};
   Op op_ = Op::Unknown;
@@ -381,7 +405,7 @@ void Emitter::one() {
   switch (op_) {
     case Op::Unknown: case Op::Count:
       t_.unknown[word_]++;
-      imm(w1, pc_); ss(w1, FIELD(pc)); mov(w0, uint32_t(Stop::Unknown)); b(leave_);
+      imm(w1, pc_); ss(w1, FIELD(pc)); mov(w0, uint32_t(Stop::Unknown)); b(*leave_);
       return;
 
     case Op::ADDI: eaD(i_.simm()); sg(w0, D); break;
@@ -613,11 +637,12 @@ void Emitter::one() {
 
 }  // namespace
 
-Translation translate(const uint8_t* mem, uint32_t textBase, uint32_t textSize, const std::function<void(int)>& progress) {
+Translation translate(const uint8_t* mem, uint32_t textBase, uint32_t textSize, const std::function<void(int)>& progress, size_t reach) {
   Translation t;
   t.textBase = textBase;
   t.textSize = textSize & ~3u;
-  Emitter(mem, t.textBase, t.textSize, t).all(progress);
+  try { Emitter(mem, t.textBase, t.textSize, t, reach).all(progress); }
+  catch (const std::exception& e) { t.error = std::string("translating failed: ") + e.what(); }
   return t;
 }
 

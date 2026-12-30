@@ -4,29 +4,44 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.drawable.GradientDrawable;
 import android.view.View;
 import android.widget.FrameLayout;
 import java.util.Random;
 
-/**
- * The background: layers of lapis with flecks of gold along the seams. The layers slide past each other like slow
- * water, near ones more than far ones, and gold dust floats over them. A layer is drawn once and then only moved.
- */
+/** The background: dark lapis, rocks that float and tumble in it, and gold dust in front of them. */
 class BackdropView extends FrameLayout {
-    private static final int[] LAYERS = {0xFF24358A, 0xFF1F2E7B, 0xFF1A2769, 0xFF162158, 0xFF121B49};
-    private final Layer[] layers = new Layer[LAYERS.length - 1];
+    private final RocksView rocks;
     private final Dust dust;
-    private float x, y, speedX, speedY;  // where the last pushes moved the layers to
+    private final View tint;  // the chosen game's colour, very soft
+    private int tinted;
+    private float x, y, speedX, speedY;  // where the last pushes moved everything to
 
-    BackdropView(Context c) {
+    BackdropView(Context c, int count) {
         super(c);
-        setBackgroundColor(LAYERS[0]);
+        setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[] {0xFF23337F, 0xFF18245F, 0xFF0F1640}));
         setClipChildren(false);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        for (int n = 1; n < LAYERS.length; n++) addView(layers[n - 1] = new Layer(c, n));
+        addView(rocks = new RocksView(c, count));
+        addView(tint = new View(c));
+        tint.setAlpha(0.42f);
         addView(dust = new Dust(c));
     }
 
+    /** 0: none. Dark enough to read on, whatever the picture is. */
+    void tint(int color) {
+        float[] hsv = new float[3];
+        android.graphics.Color.colorToHSV(color, hsv);
+        hsv[1] = Math.min(0.85f, hsv[1] * 1.5f);
+        hsv[2] = 0.30f;
+        int to = color == 0 ? 0 : android.graphics.Color.HSVToColor(hsv);
+        if (to == tinted) return;
+        android.animation.ValueAnimator a = android.animation.ValueAnimator.ofArgb(tinted, to);
+        tinted = to;
+        a.setDuration(Motion.allowed() ? 500 : 0);
+        a.addUpdateListener(v -> { if (tinted == to) tint.setBackgroundColor((int) v.getAnimatedValue()); });
+        a.start();
+    }
     void push(float px, float py) { speedX += px * 5; speedY += py * 5; }
     void burst(float px, float py, float size) { dust.burst(px, py, size); }
     boolean busy() { return Math.abs(speedX) + Math.abs(speedY) + Math.abs(x) + Math.abs(y) > 0.01f || dust.sparks > 0; }
@@ -36,52 +51,8 @@ class BackdropView extends FrameLayout {
         speedY += (-26 * y - 7 * speedY) * dt;
         x += speedX * dt;
         y += speedY * dt;
-        float w = getWidth(), h = getHeight();
-        for (int n = 0; n < layers.length; n++) {
-            float near = (n + 1f) / layers.length;
-            double slow = time * (0.24 + 0.06 * n);
-            layers[n].setTranslationX(w * ((float) Math.sin(slow + n * 1.7) * 0.055f * (0.5f + near) + x * 0.022f * near));
-            layers[n].setTranslationY(h * ((float) Math.sin(slow * 1.31 + n * 2.3) * 0.042f * (0.5f + near) + y * 0.030f * near));
-        }
+        rocks.tick(time, x, y);
         dust.tick(time, dt, x, y);
-    }
-
-    private static class Layer extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final int n;
-        Layer(Context c, int n) { super(c); this.n = n; }
-        @Override public boolean hasOverlappingRendering() { return false; }
-
-        @Override protected void onDraw(Canvas c) {
-            // Wider and higher than the screen, so that moving it never shows an end.
-            float w = getWidth(), h = getHeight(), unit = Math.max(w, h);
-            Random r = new Random(11 + 97 * n);  // always the same stone
-            final int steps = 9, extra = 2, points = steps + 2 * extra + 1;
-            float[] seam = new float[points];
-            for (int k = 0; k < points; k++) seam[k] = h * (0.27f * n - 0.12f) + (0.5f - (k - extra) / (float) steps) * h * 0.55f + (r.nextFloat() - 0.5f) * h * 0.09f;
-            Path layer = new Path();
-            layer.moveTo(-w * extra / steps, h * 1.3f);
-            for (int k = 0; k < points; k++) layer.lineTo(w * (k - extra) / steps, seam[k]);
-            layer.lineTo(w * (steps + extra) / steps, h * 1.3f);
-            layer.close();
-            paint.setColor(LAYERS[n]);
-            c.drawPath(layer, paint);
-            for (int k = 0; k < 32; k++) {
-                float x = r.nextFloat() * (points - 1);
-                int at = Math.min(points - 2, (int) x);
-                float y = seam[at] + (seam[at + 1] - seam[at]) * (x - at) + (float) r.nextGaussian() * h * 0.022f, size = unit * (0.0008f + r.nextFloat() * r.nextFloat() * 0.0030f);
-                float px = w * (x - extra) / steps;
-                paint.setColor(Look.GOLD);
-                paint.setAlpha((60 + r.nextInt(130)) / (px > w * 0.42f ? 3 : 1));  // quieter behind the words
-                Path fleck = new Path();
-                fleck.moveTo(px - size, y);
-                fleck.lineTo(px + size * 0.3f, y - size * (0.6f + r.nextFloat()));
-                fleck.lineTo(px + size * 1.4f, y + size * 0.4f);
-                fleck.lineTo(px, y + size);
-                fleck.close();
-                c.drawPath(fleck, paint);
-            }
-        }
     }
 
     /** Specks that float up and glitter, and the sparks when a stone is finished. */

@@ -12,7 +12,7 @@ enum class Stop : uint32_t {
   Jump,         // the next address is in `pc`, but there is no translated code for it
   Unknown,      // an instruction we do not support (see pc)
   Trap,         // the program asked to stop (tw/twi), or a system call
-  Limit,        // instruction limit reached (interpreter only)
+  Limit,        // the turn is over: too many instructions (interpreter) or jumps back (translated code). It can go on from pc
 };
 
 struct State {
@@ -34,6 +34,9 @@ struct State {
   uint32_t textBase, textSize;
   uint32_t (*slow)(State*, uint32_t insn);  // interpreter, for one instruction
   uint64_t slowCount;         // how often that happened
+  uint32_t turnLength = 0;    // after this many jumps back, translated code stops with Limit, so that others get a turn. 0: 4 billion
+  uint64_t (*clock)(const void*) = nullptr;  // where "read the time" gets it from; without it, from timeBase
+  const void* clockOwner = nullptr;
 };
 static_assert(std::is_standard_layout_v<State>);
 

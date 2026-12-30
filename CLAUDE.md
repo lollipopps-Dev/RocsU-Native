@@ -64,7 +64,7 @@ Never put an AI model name in the repository's code or documents.
 
 The user wants every update released to the public by itself (2026-12-28). `.github/workflows/release.yml` does it: a push
 whose newest version in `CHANGELOG.md` is not released yet is tested, built, tagged and published.
-So **adding a version there publishes it**. Give it a higher build number and an honest "what's new" in simple words, with
+So **adding a version there publishes it**. Every release is the latest one, never a pre-release (2026-12-29). Give it a higher build number and an honest "what's new" in simple words, with
 what is Tested and Not tested. Never commit the signing key: it is in the GitHub secrets, and a release stops if it
 is missing or wrong. The version after 0.0.2-a must say: uninstall 0.0.2-a first, because its signature was temporary. Always credit Lollipopps-Dev as the creator.
 
@@ -74,9 +74,11 @@ is missing or wrong. The version after 0.0.2-a must say: uninstall 0.0.2-a first
 - Android app, into `build/rocsu.apk`: `scripts/build_app.sh` (needs `ANDROID_HOME`; versions are in the script)
 - One test: `ctest --test-dir build/arm64 -R translator_fast_path --output-on-failure` (or `build/pc`)
 - Look inside a program: `build/pc/rocsu-cli info file.rpx`
-- Paired singles against Cemu: `scripts/compare_with_cemu.sh`
+- Paired singles against Cemu: `scripts/compare_with_cemu.sh`. Picture layouts against Cemu and decaf-emu: `scripts/compare_tiling.sh` (after every change of `tiling.cpp`)
+- After changing `tests/shaders/*.h`: `scripts/make_test_shaders.py` (needs clang, opt and llc 18; the results are committed)
 - Before every commit: `scripts/check_forbidden.sh`
 
 Tests that must stay strict: a new instruction goes in `core/ppc/opcodes.def`, the interpreter and the translator;
 the random tests then pick it up by themselves. If the generated code changes, raise `TRANSLATOR_VERSION`.
 After changing the translator, plant a bug once and see a test fail.
+A new shader calculation goes in `runtime/gfx/shader_ops.def`, `shader.cpp` and the rules in `tests/test_shader.cpp`.

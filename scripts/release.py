@@ -19,7 +19,7 @@ if sys.argv[1:] == ["version"]:
     print(version)
 elif sys.argv[1:] == ["notes"]:
     repo = "https://github.com/lollipopps-Dev/RocsU-Native"
-    print(f"""**RocsU Native {version}**, made by **Lollipopps-Dev**
+    print(f"""**RocsU Native {version}** (build {builds[0]}), made by **Lollipopps-Dev**
 
 RocsU Native is a free, open-source Android app in development for ARM64 handhelds. Its goal is to take a Wii U game \
 you dumped from your own console, translate its code once on your device, and run it directly on your handheld's processor.
