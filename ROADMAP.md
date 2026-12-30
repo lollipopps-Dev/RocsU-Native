@@ -136,21 +136,28 @@ or "not a number" differ from the console is still open.
 **Result of 0.0.9-a on Linux (2026-12-30):** `tests/homebrew/sound.c` checks when sound moves on, repeats, ends and calls the program, 10 of 10 runs. `tests/homebrew/states.c`
 draws with two graphics states, copies, strips, quads and lines, and matches the calculated picture, without a complaint of Vulkan's checker. 7 mistakes planted on purpose were all found.
 A real game now runs with `skip`: a draw that we cannot do yet is left out, counted and listed by name. Our own test programs stay strict.
-Known limits: nothing can be heard; geometry shaders, stream out, tessellation, stencil, several color buffers, colors other than 8-bit,
+Known limits: nothing can be heard; geometry shaders, stream out, tessellation, stencil, several color buffers, whole-number colors,
 smoothed edges and drawing on a part of a picture are left out; time that the graphics chip measures is not real.
+
+**0.0.9-c on a Thor (2026-12-30):** Captain Toad made 5 or 6 pictures and about 522,000 system calls, then froze in a loop without system calls. All 14 things left out
+were in color format 19 (10 bits per color). 0.0.9-d ends turns inside of loops and draws on 22 color formats: on Linux each one is cleared, drawn on, mixed, read and shown, and compared with
+a calculation. 5 of them (with a sign) cannot be mixed by the software chip, so that part is not tested.
 
 **Result of 0.0.5 (2026-12-29, Linux):** `tests/homebrew/system.c` tests memory, threads, locks, timers and files. 100 of 100 runs passed with
 the interpreter on a PC, and 100 of 100 translated under QEMU. Every run lets the threads take turns in another order. Of 12 bugs planted on
 purpose, 11 were found; the test was extended for the last one. The same test is in the app, not run on a Thor yet. All 123 coreinit
 functions and variables that Captain Toad uses exist; none of them has been used by a real game yet.
-Known limits: a program that waits for another thread in a loop without calling the system freezes (the log says so after 10 seconds);
-a thread that holds a lock does not get the priority of the one waiting for it; file reads are never in the background.
+Known limits: a
+thread that holds a lock does not get the priority of the one waiting for it; file reads are never in the background.
 
 ## Next: Reach the title screen and menu
 
+**Decided by the user (2026-12-30):** 0.0.9-f is the last small version of 0.0.9. If the first frame is not there by then, all the rest goes into 0.0.10, and 0.0.10 is only
+released when the game can be seen and moves with the controls.
+
 | Step | Build | Pass if | Fail if |
 | --- | --- | --- | --- |
-| **0.0.10** 📱 | Buttons, sticks, and what the title screen needs | You reach the menu and move in it by gamepad, 5 out of 5; no freeze in 5 minutes | Freeze, crash or no input |
+| **0.0.10** 📱 | Everything still missing for: the game can be seen and moves with the controls | The game is on the screen, not black, and reacts to buttons and sticks. You reach the menu and move in it by gamepad, 5 out of 5; no freeze in 5 minutes | Black screen, freeze, crash or no input |
 
 ## Next: Play the first level with sound
 

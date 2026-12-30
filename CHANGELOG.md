@@ -5,6 +5,23 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.9-d (build 20)
+
+Captain Toad: Treasure Tracker made its first 5 or 6 pictures with 0.0.9-c on a Thor. We could not see them, because the game paints in a kind of color that RocsU did not know. After about 5 seconds, everything froze.
+
+**You must build your games again** after this update: open the game and press "Build". The translated code has changed.
+
+- **Fixed:** a freeze. A game does several things at the same time, and one of them may wait in a tight loop for another one. RocsU never gave the other one its turn. Now every loop does
+- **New:** 20 more kinds of colors to paint on, for example 10 bits for each color (the kind this game asked for) and numbers with a decimal point. Before, there were only 2
+- **Better:** if a game still stands still, the log says where each part of it waits, and for which address
+- **Fixed:** clearing a picture with sRGB colors gave colors that were too dark
+- **Fixed:** the second reason why the sound test in "Test this device" could fail by chance
+
+**Do not expect to play yet.** Press "Run", wait a minute, press B if it is still running, and share the log.
+
+**Tested:** on Linux, with our own test programs.
+**Not tested:** Captain Toad with this version, and this version on a handheld. The new way of taking turns costs a little speed; how much on a handheld is not measured.
+
 ## 0.0.9-c (build 19)
 
 The next step with Captain Toad: Treasure Tracker. On a Thor, 0.0.9-b came more than 20 times further into the start of the game (109,539 calls to the system instead of 4,936), then asked for the Wii U's window for error messages.

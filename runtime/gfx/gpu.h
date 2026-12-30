@@ -15,7 +15,9 @@
 
 namespace rocsu::gfx {
 
-enum class Pixels : uint32_t { None, Rgba8, Rgba8Srgb, Depth16, Depth24Stencil8, Depth32, Depth32Stencil8 };
+// Colors in the order of the table in gpu.cpp, then depth.
+enum class Pixels : uint32_t { None, Rgba8, Rgba8Srgb, Rgba8Snorm, R8, R8Snorm, Rg8, Rg8Snorm, Rgb565, Rgb5A1, Rgb10A2, R16, Rg16, Rg16Snorm, Rgba16, Rgba16Snorm,
+  R16f, Rg16f, Rgba16f, R32f, Rg32f, Rgba32f, Rg11B10f, Depth16, Depth24Stencil8, Depth32, Depth32Stencil8 };
 
 struct Target {  // a picture that can be drawn on. The address in the program's memory is its name
   uint32_t address = 0, width = 0, height = 0;
@@ -135,6 +137,8 @@ class Gpu {
 Pixels colorPixels(uint32_t gx2Format);
 Pixels depthPixels(uint32_t gx2Format);
 const char* name(Pixels p);
+struct ColorFormat { uint32_t gx2; Points points; Form form; uint32_t bytes; const char* name; };
+const ColorFormat* colorFormat(Pixels p);  // or null: a depth, or nothing
 
 // Writes down every command as a line of text. Runs anywhere, so ARM64 and PC can be compared without a graphics chip.
 std::unique_ptr<Renderer> makeRecorder(std::function<void(const std::string&)> line);

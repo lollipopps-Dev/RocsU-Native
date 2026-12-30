@@ -2,6 +2,7 @@
 #include <dlfcn.h>
 #include <algorithm>
 #include <cstdio>
+#include <cmath>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -54,16 +55,6 @@ struct Frame {
   std::vector<Image> old;       // pictures replaced while the chip may still read them
 };
 
-VkFormat formatOf(Pixels p) {
-  switch (p) {
-    case Pixels::Rgba8: case Pixels::Rgba8Srgb: return VK_FORMAT_R8G8B8A8_UNORM;
-    case Pixels::Depth16: return VK_FORMAT_D16_UNORM;
-    case Pixels::Depth24Stencil8: case Pixels::Depth32Stencil8: return VK_FORMAT_D32_SFLOAT_S8_UINT;  // not every chip has 24 bits
-    case Pixels::Depth32: return VK_FORMAT_D32_SFLOAT;
-    case Pixels::None: break;
-  }
-  return VK_FORMAT_UNDEFINED;
-}
 VkFormat formatOf(Points p, Form n) {
   static constexpr VkFormat NO = VK_FORMAT_UNDEFINED;
 #define ALL(size) {VK_FORMAT_##size##_UNORM, VK_FORMAT_##size##_SNORM, VK_FORMAT_##size##_UINT, VK_FORMAT_##size##_SINT, VK_FORMAT_##size##_SFLOAT, NO}
@@ -80,6 +71,16 @@ VkFormat formatOf(Points p, Form n) {
 #undef ALL
 #undef BIG
   return TABLE[int(p)][int(n)];
+}
+VkFormat formatOf(Pixels p) {
+  if (p == Pixels::Rgba8Srgb) return VK_FORMAT_R8G8B8A8_UNORM;  // sRGB is another way of looking at it
+  if (const ColorFormat* c = colorFormat(p)) return formatOf(c->points, c->form);
+  switch (p) {
+    case Pixels::Depth16: return VK_FORMAT_D16_UNORM;
+    case Pixels::Depth24Stencil8: case Pixels::Depth32Stencil8: return VK_FORMAT_D32_SFLOAT_S8_UINT;  // not every chip has 24 bits
+    case Pixels::Depth32: return VK_FORMAT_D32_SFLOAT;
+    default: return VK_FORMAT_UNDEFINED;
+  }
 }
 VkFormat viewOf(Pixels p) { return p == Pixels::Rgba8Srgb ? VK_FORMAT_R8G8B8A8_SRGB : formatOf(p); }
 
@@ -340,11 +341,11 @@ std::string Vulkan::makeBuffer(VkDeviceSize size, VkBufferUsageFlags use, Buffer
 std::string Vulkan::makeImage(uint32_t width, uint32_t height, Pixels pixels, Image& out) {
   out.width = width; out.height = height; out.pixels = pixels;
   out.format = formatOf(pixels);
-  const bool color = pixels == Pixels::Rgba8 || pixels == Pixels::Rgba8Srgb;
+  const bool color = colorFormat(pixels);
   out.aspect = color ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_DEPTH_BIT | (out.format == VK_FORMAT_D32_SFLOAT_S8_UINT ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
   VkFormatProperties can;
   vk.GetPhysicalDeviceFormatProperties(chip_, out.format, &can);
-  if (!(can.optimalTilingFeatures & (color ? VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT : VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))) return std::string("graphics: this chip cannot draw on ") + name(pixels);
+  if (!(can.optimalTilingFeatures & (color ? VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT : VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))) return std::string("graphics: this chip cannot draw on ") + name(pixels);
   VkImageCreateInfo i{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
   i.flags = color ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0;
   i.imageType = VK_IMAGE_TYPE_2D;
@@ -451,6 +452,10 @@ std::string Vulkan::clear(const Target& color, const float* rgba, const Target& 
     to(*i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkClearColorValue v;
     memcpy(v.float32, rgba, sizeof v.float32);
+    if (color.pixels == Pixels::Rgba8Srgb) for (int k = 0; k < 3; k++) {  // as when drawing. Our picture itself does not know that it is sRGB
+      const float x = std::clamp(rgba[k], 0.0f, 1.0f);
+      v.float32[k] = x <= 0.0031308f ? 12.92f * x : 1.055f * std::pow(x, 1 / 2.4f) - 0.055f;
+    }
     const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     vk.CmdClearColorImage(commands(), i->image, i->layout, &v, 1, &all);
   }
@@ -755,6 +760,9 @@ std::string Vulkan::pipeline(const Draw& d, Way& out) {
   VkPipelineColorBlendAttachmentState mix{};
   mix.colorWriteMask = d.channels;
   if (d.blend) {
+    VkFormatProperties can;
+    vk.GetPhysicalDeviceFormatProperties(chip_, viewOf(d.color.pixels), &can);
+    if (!(can.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT)) return std::string("graphics: this chip cannot mix colors on ") + name(d.color.pixels);
     static constexpr VkBlendOp OPS[] = {VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX, VK_BLEND_OP_REVERSE_SUBTRACT};
     const uint32_t c = d.blendControl, a = c >> 29 & 1 ? c >> 16 : c;  // alpha has its own rule only if the program says so
     bool known = (c >> 5 & 7) < 5 && (a >> 5 & 7) < 5;
@@ -859,10 +867,14 @@ std::string Vulkan::show(const Target& color, bool gamepad, uint32_t width, uint
   Image& screen = gamepad ? gamepad_ : tv_;
   if (screen.image && (screen.width != width || screen.height != height)) { frames_[frame_].old.push_back(screen); screen = {}; }
   if (!screen.image) TRY(makeImage(width, height, Pixels::Rgba8, screen));
+  VkFormatProperties can;
+  vk.GetPhysicalDeviceFormatProperties(chip_, from->format, &can);
+  if (!(can.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT)) return std::string("graphics: this chip cannot show ") + name(color.pixels);
+  const bool smooth = (from->width != width || from->height != height) && can.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
   to(*from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
   to(screen, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
   const VkImageBlit b = whole(from->width, from->height, {0, 0}, width, height);
-  vk.CmdBlitImage(commands(), from->image, from->layout, screen.image, screen.layout, 1, &b, from->width == width && from->height == height ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+  vk.CmdBlitImage(commands(), from->image, from->layout, screen.image, screen.layout, 1, &b, smooth ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
   return "";
 }
 

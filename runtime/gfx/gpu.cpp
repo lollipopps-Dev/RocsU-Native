@@ -19,12 +19,21 @@ static std::string sha(const void* p, size_t n) {
   return s;
 }
 
-Pixels colorPixels(uint32_t f) { return f == 0x1A ? Pixels::Rgba8 : f == 0x41A ? Pixels::Rgba8Srgb : Pixels::None; }
+static constexpr ColorFormat COLORS[] = {{}, {0x1A, Points::Rgba8, Form::Unorm, 4, "rgba8"}, {0x41A, Points::Rgba8, Form::Srgb, 4, "rgba8-srgb"}, {0x21A, Points::Rgba8, Form::Snorm, 4, "rgba8-signed"},
+  {0x01, Points::R8, Form::Unorm, 1, "r8"}, {0x201, Points::R8, Form::Snorm, 1, "r8-signed"}, {0x07, Points::Rg8, Form::Unorm, 2, "rg8"}, {0x207, Points::Rg8, Form::Snorm, 2, "rg8-signed"},
+  {0x08, Points::Rgb565, Form::Unorm, 2, "rgb565"}, {0x0A, Points::Rgb5A1, Form::Unorm, 2, "rgb5a1"}, {0x19, Points::Rgb10A2, Form::Unorm, 4, "rgb10a2"},
+  {0x05, Points::R16, Form::Unorm, 2, "r16"}, {0x0F, Points::Rg16, Form::Unorm, 4, "rg16"}, {0x20F, Points::Rg16, Form::Snorm, 4, "rg16-signed"}, {0x1F, Points::Rgba16, Form::Unorm, 8, "rgba16"}, {0x21F, Points::Rgba16, Form::Snorm, 8, "rgba16-signed"},
+  {0x806, Points::R16, Form::Float, 2, "r16-float"}, {0x810, Points::Rg16, Form::Float, 4, "rg16-float"}, {0x820, Points::Rgba16, Form::Float, 8, "rgba16-float"},
+  {0x80E, Points::R32, Form::Float, 4, "r32-float"}, {0x81E, Points::Rg32, Form::Float, 8, "rg32-float"}, {0x823, Points::Rgba32, Form::Float, 16, "rgba32-float"}, {0x816, Points::Rg11B10, Form::Float, 4, "rg11b10-float"}};
+static_assert(std::size(COLORS) == size_t(Pixels::Depth16));
+const ColorFormat* colorFormat(Pixels p) { return p > Pixels::None && p < Pixels::Depth16 ? &COLORS[size_t(p)] : nullptr; }
+Pixels colorPixels(uint32_t f) { for (size_t n = 1; n < std::size(COLORS); n++) if (COLORS[n].gx2 == f) return Pixels(n); return Pixels::None; }
 Pixels depthPixels(uint32_t f) { return f == 0x5 ? Pixels::Depth16 : f == 0x11 ? Pixels::Depth24Stencil8 : f == 0x80E ? Pixels::Depth32 : f == 0x81C ? Pixels::Depth32Stencil8 : Pixels::None; }
 const char* name(Pixels p) {
+  if (const ColorFormat* c = colorFormat(p)) return c->name;
   switch (p) {
-    case Pixels::None: return "none"; case Pixels::Rgba8: return "rgba8"; case Pixels::Rgba8Srgb: return "rgba8-srgb"; case Pixels::Depth16: return "d16";
-    case Pixels::Depth24Stencil8: return "d24s8"; case Pixels::Depth32: return "d32"; case Pixels::Depth32Stencil8: return "d32s8";
+    case Pixels::None: return "none"; case Pixels::Depth16: return "d16";
+    case Pixels::Depth24Stencil8: return "d24s8"; case Pixels::Depth32: return "d32"; case Pixels::Depth32Stencil8: return "d32s8"; default: break;
   }
   return "?";
 }
@@ -305,7 +314,7 @@ uint64_t Gpu::printOf(uint32_t address, uint32_t bytes) {
   mix(h[0], h[1]); mix(h[2], h[3]); mix(h[0], h[2]);
   return h[0];
 }
-static uint32_t bytesOf(const Target& t) { return uint32_t(std::min<uint64_t>(uint64_t(t.width) * t.height * (t.pixels == Pixels::Depth16 ? 2 : t.pixels == Pixels::Depth32Stencil8 ? 8 : 4), (1ull << 32) - t.address)); }
+static uint32_t bytesOf(const Target& t) { const ColorFormat* c = colorFormat(t.pixels); return uint32_t(std::min<uint64_t>(uint64_t(t.width) * t.height * (c ? c->bytes : t.pixels == Pixels::Depth16 ? 2 : t.pixels == Pixels::Depth32Stencil8 ? 8 : 4), (1ull << 32) - t.address)); }
 void Gpu::drawnOn(const Target& t) {
   Drawn& d = drawn_[t.address];
   if (d.target == t && d.lookedAt == batch_) return;
@@ -322,8 +331,9 @@ const Target* Gpu::drawnAt(const TextureInfo& i, std::string& error) {
       d.lookedAt = batch_;
     }
     const Target& t = d.target;
-    const bool color = t.pixels == Pixels::Rgba8 || t.pixels == Pixels::Rgba8Srgb;
-    const bool fits = color ? i.format == 0x1A && (i.numbers == Form::Unorm || i.numbers == Form::Srgb) : i.format == (t.pixels == Pixels::Depth16 ? 5u : t.pixels == Pixels::Depth24Stencil8 ? 0x11u : t.pixels == Pixels::Depth32 ? 0xEu : 0x1Cu) && i.numbers != Form::Uint && i.numbers != Form::Snorm;
+    const ColorFormat* c = colorFormat(t.pixels);
+    const bool rgba8 = t.pixels == Pixels::Rgba8 || t.pixels == Pixels::Rgba8Srgb;  // these two may be read as each other
+    const bool fits = rgba8 ? i.format == 0x1A && (i.numbers == Form::Unorm || i.numbers == Form::Srgb) : c ? i.format == (c->gx2 & 0x3F) && i.numbers == c->form : i.format == (t.pixels == Pixels::Depth16 ? 5u : t.pixels == Pixels::Depth24Stencil8 ? 0x11u : t.pixels == Pixels::Depth32 ? 0xEu : 0x1Cu) && i.numbers != Form::Uint && i.numbers != Form::Snorm;
     if (t.address != i.address || t.width != i.width || t.height != i.height || i.shape != TextureKind::Flat || i.firstLevel || !fits) error = notYet("reading a picture of " + std::to_string(t.width) + "x" + std::to_string(t.height) + " " + name(t.pixels) + " that it drew as a texture of " + std::to_string(i.width) + "x" + std::to_string(i.height) + ", format " + hex(i.format));
     else if (i.levels > 1) error = notYet("reading the smaller sizes of a picture that it drew");
     return &t;

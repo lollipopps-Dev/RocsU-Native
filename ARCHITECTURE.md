@@ -95,8 +95,9 @@ own libraries, but needs a system dump and decrypted firmware. We will not requi
 The Wii U has three CPU cores with its own thread rules. We start with strict, predictable scheduling and loosen
 it only when measured.
 
-How it works now: one host thread plays all three cores. The cores take turns, and a turn ends at a system function, so a run can be
-repeated exactly. Tests pass `shuffle=<number>` to get another order. The program's files are two places, `/vol/content` (read only) and
+How it works now: one host thread plays all three cores. The cores take turns. A turn ends at a system function, or after
+10,000 jumps back in the translated code: a loop may wait for another thread without calling the system. The jumps are counted in a host register
+(one more instruction for each jump back), not with a clock, so a run can be repeated exactly. Tests pass `shuffle=<number>` to get another order. The program's files are two places, `/vol/content` (read only) and
 `/vol/save`; paths cannot leave them. Timer functions of the program run on a thread of their own.
 
 ### 7. Graphics
