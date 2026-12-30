@@ -1,10 +1,11 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 // If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
-// The sound library. Nothing can be heard yet, but the time is right: every 3 ms there is a new piece of sound, voices move on, end or start again,
-// and the program's own sound functions are called. A game that waits for the end of a sound goes on at the right moment.
+// The sound library. Every 3 ms there is a new piece of sound: voices move on, end or start again, they are mixed, and the program's own sound functions
+// (for example for echo) are called. A game that waits for the end of a sound goes on at the right moment. What the TV would get goes to the speaker.
 // Adapted from Cemu, src/Cafe/OS/libs/snd_core (ax_voice.cpp, ax_ist.cpp, ax_aux.cpp, ax_mix.cpp) and snd_user, commit f1e764eabd1c14e367659ba1fae3b03383105ed2.
-// Changed by RocsU Native: written anew for our threads, without mixing; a voice is kept apart from what the program sees.
+// Changed by RocsU Native: written anew for our threads; a voice is kept apart from what the program sees; a loop in packed sound also sets the two samples
+// before it, unless it is a stream; the low pass filter adds the sample before; effects for the GamePad, too.
 #include "sound.h"
 #include <algorithm>
 #include <cmath>
@@ -62,9 +63,122 @@ void moveOn(Sound::Play& p) {
   if (steps) p.at = placeOf(p, samplesBefore(p, p.at) + steps);
 }
 
+// The next sample of a voice. `on` becomes false after the last one.
+int16_t next(const uint8_t* mem, Sound::Play& p, Sound::Tone& t, bool& on) {
+  int32_t v;
+  if (p.format == ADPCM) {  // a guess from the two samples before, and a small correction
+    if (p.at % 16 < 2) t.scale = mem[p.start + p.at / 16 * 8], p.at = p.at / 16 * 16 + 2;
+    const uint8_t two = mem[p.start + p.at / 2];
+    const int32_t half = int8_t(p.at & 1 ? two << 4 : two & 0xF0) >> 4;
+    const int16_t* guess = &t.guess[2 * (t.scale >> 4 & 7)];
+    const int64_t sum = int64_t(guess[0]) * t.one + int64_t(guess[1]) * t.two + int64_t(half) * (1 << (t.scale & 15)) * 2048;
+    v = int32_t(std::clamp<int64_t>((sum + 1024) >> 11, -32768, 32767));
+    t.two = t.one; t.one = int16_t(v);
+  } else if (p.format == PCM16) v = int16_t(rd16(mem, p.start + 2 * p.at));
+  else v = int8_t(mem[p.start + p.at]) * 256;
+  const uint32_t after = p.at + (p.format == ADPCM && p.at % 16 == 15 ? 3 : 1);
+  if (p.at > p.end || after <= p.end) {
+    p.at = after;
+    if (p.format == ADPCM && after % 16 == 2) t.scale = mem[p.start + after / 16 * 8];  // a new block
+  } else if (p.loops) {
+    p.at = p.loop;
+    if (p.format == ADPCM) { t.scale = t.loopScale; if (!t.stream) t.one = t.loopOne, t.two = t.loopTwo; }
+  } else on = false;
+  return int16_t(v);
+}
+void louder(Sound::Level& l, float* x, const float* from, bool add) {
+  float v = float(l.now) / 32768;
+  const float step = float(l.step) / 32768;
+  for (uint32_t k = 0; k < SAMPLES; k++) { v += step; if (add) x[k] += from[k] * v; else x[k] = from[k] * v; }
+  l.now = uint16_t(int32_t(l.now) + l.step * int32_t(SAMPLES));
+}
+void mix(System& o, const Sound::Play& from, Sound::Tone& t) {
+  Sound& s = *o.sound;
+  Sound::Play p = from;
+  float x[SAMPLES];
+  bool on = true;
+  uint64_t part = p.part;
+  for (float& v : x) {
+    for (part += p.plain ? 0x10000 : p.ratio; part >= 0x10000; part -= 0x10000) { t.before = t.last; t.last = on ? next(o.mem, p, t, on) : 0; }
+    v = p.plain ? t.last * 256.0f : (float(t.before) * float(0x10000 - part) + float(t.last) * float(part)) / 256;  // everything is 256 times larger until the end
+  }
+  louder(t.volume, x, x, false);
+  if (t.filter.on) for (float& v : x) {
+    auto& f = t.filter;
+    const float in = v, out = f.b0 * in + f.b1 * f.x1 + f.b2 * f.x2 + f.a1 * f.y1 + f.a2 * f.y2;
+    v = out;
+    f.x2 = f.x1; f.x1 = in; f.y2 = f.y1; f.y1 = std::clamp(out, -8388608.0f, 8388352.0f);
+  }
+  if (t.low.on) for (float& v : x) v = t.low.before = t.low.a * v + t.low.b * t.low.before;
+  for (uint32_t c = 0; c < 6; c++) for (uint32_t b = 0; b < 4; b++) {
+    if (Sound::Level& l = t.tv[c][b]; l.now || l.step) louder(l, s.main[0][b][c], x, true);
+    if (c < 4) if (Sound::Level& l = t.pad[c][b]; l.now || l.step) louder(l, s.main[1][b][c], x, true);
+  }
+}
+void takeOver(Sound::Voice& v) {  // what the program has changed since the last piece
+  const Sound::Tone& w = v.wantedTone;
+  Sound::Tone& t = v.tone;
+  const uint32_t n = v.newTone;
+  if (n & Sound::VOLUME) t.volume = w.volume;
+  if (n & Sound::PACKED) { std::copy(w.guess, w.guess + 16, t.guess); t.scale = w.scale; t.one = w.one; t.two = w.two; }
+  if (n & Sound::PACKED_LOOP) t.loopScale = w.loopScale, t.loopOne = w.loopOne, t.loopTwo = w.loopTwo;
+  if (n & Sound::KIND) t.stream = w.stream;
+  if (n & Sound::LAST) t.last = w.last, t.before = w.before;
+  if (n & Sound::LOW) t.low = w.low; else if (n & Sound::LOW_NUMBERS) t.low.a = w.low.a, t.low.b = w.low.b;
+  if (n & Sound::FILTER) t.filter = w.filter; else if (n & Sound::FILTER_NUMBERS) t.filter.b0 = w.filter.b0, t.filter.b1 = w.filter.b1, t.filter.b2 = w.filter.b2, t.filter.a1 = w.filter.a1, t.filter.a2 = w.filter.a2;
+  if (n & Sound::TV) std::copy(&w.tv[0][0], &w.tv[0][0] + 24, &t.tv[0][0]);
+  if (n & Sound::PAD) std::copy(&w.pad[0][0], &w.pad[0][0] + 16, &t.pad[0][0]);
+  v.newTone = 0;
+}
+
+// Memory where the program's effects find the sound and leave theirs. They work on the piece before this one, as on the console.
+constexpr uint32_t CHANNELS[] = {6, 4}, EFFECT = 6 * SAMPLES * 4, LOUD = 144;
+constexpr uint32_t MERGE = 1, FINISH = 2;
+uint32_t effect(const Sound& s, uint32_t device, uint32_t turn, uint32_t bus) { return s.effects + EFFECT * (6 * device + 3 * turn + bus); }
+uint32_t whole(float v) { return uint32_t(int32_t(std::clamp(v, -2147483000.0f, 2147483000.0f))); }
+// After the program's effects: puts everything together, 48000 times in a second instead of 32000.
+void merge(System& o) {
+  Sound& s = *o.sound;
+  for (uint32_t d = 0; d < 2; d++) {
+    for (uint32_t b = 0; b < 3; b++) {
+      const uint32_t done = effect(s, d, 1 - s.turn, b), fresh = effect(s, d, s.turn, b);
+      const float level = float(s.busLevel[d][b]) / 32768;
+      for (uint32_t c = 0; c < CHANNELS[d]; c++) for (uint32_t k = 0; k < SAMPLES; k++) {
+        const uint32_t at = 4 * (SAMPLES * c + k);
+        if (s.bus[d][b]) s.main[d][0][c][k] += float(int32_t(o.r32(done + at))) * 256 * level;
+        o.w32(fresh + at, s.bus[d][b] ? uint32_t(int32_t(whole(s.main[d][1 + b][c][k])) >> 8) : 0);
+      }
+    }
+    for (uint32_t c = 0; c < CHANNELS[d]; c++) {
+      float before = float(s.history[d][c]);
+      for (uint32_t k = 0; k < SAMPLES / 2; k++) {
+        const float a = s.main[d][0][c][2 * k], b = s.main[d][0][c][2 * k + 1], three[] = {(before * 2 + a) / 3, a, (b * 2 + a) / 3};
+        for (uint32_t n = 0; n < 3; n++) o.w32(s.ready + 4 * (LOUD * (6 * d + c) + 3 * k + n), uint32_t(int32_t(whole(three[n])) >> 8));
+        before = b;
+      }
+      s.history[d][c] = int32_t(whole(before));
+    }
+  }
+  s.turn = 1 - s.turn;
+}
+void finish(System& o) {
+  int16_t out[2 * LOUD];
+  for (uint32_t d = 0; d < 2; d++) {
+    int32_t most = 0;
+    for (uint32_t k = 0; k < 2 * LOUD; k++) {
+      const int32_t v = std::clamp(int32_t(o.r32(o.sound->ready + 4 * (LOUD * (6 * d + (k & 1)) + k / 2))), -32768, 32767);
+      most = std::max(most, std::abs(v));
+      if (!d) out[k] = int16_t(v);
+    }
+    if (uint32_t(most) > o.loudest[d]) o.loudest[d] = uint32_t(most);
+  }
+  if (o.speaker) o.speaker(out, LOUD);
+}
+
 void startPiece(System& o) {
   Sound& s = *o.sound;
   s.pieces++;
+  memset(s.main, 0, sizeof s.main);
   for (uint32_t n = 0; n < Sound::VOICES; n++) {
     Sound::Voice& v = s.voices[n];
     const uint32_t at = s.at + VOICE_SIZE * n;
@@ -75,22 +189,24 @@ void startPiece(System& o) {
       if (v.newSpeed) v.playing.ratio = v.asked.ratio, v.playing.plain = v.asked.plain;
       if (v.newPart) v.playing.part = v.asked.part;
       v.newState = v.newPlace = v.newSpeed = v.newPart = false;
+      takeOver(v);
     }
-    if (v.playing.state == 1) moveOn(v.playing);
+    if (v.playing.state == 1) mix(o, v.playing, v.tone), moveOn(v.playing);
     if (v.protectedBy) continue;
     v.asked = v.playing;
     o.w32(at + STATE, v.playing.state);
     o.w32(at + PLACE + 12, v.playing.at);
   }
-  // Effects of the program get silence, and what they make of it is not used.
-  static constexpr uint32_t CHANNELS[] = {6, 4, 4};
+  // The second GamePad does not exist: its effects get silence.
   memset(o.mem + s.silence, 0, 8 * 144 * 4);
   for (uint32_t d = 0; d < 3; d++) for (uint32_t b = 0; b < 3; b++) {
     if (!s.bus[d][b]) continue;
-    s.calls.push_back({s.bus[d][b], s.pointers, s.busValue[d][b], s.busInfo[CHANNELS[d] == 4]});
+    s.calls.push_back({s.bus[d][b], s.pointers, s.busValue[d][b], s.busInfo[d > 0], d < 2 ? effect(s, d, 1 - s.turn, b) : s.silence});
   }
   for (uint32_t f : s.everyPiece) s.calls.push_back({f, 0, 0, 0});
-  for (uint32_t d = 0; d < 2; d++) if (s.lastMix[d]) s.calls.push_back({s.lastMix[d], s.finalMix[d], 0, 0});
+  s.calls.push_back({0, MERGE, 0, 0});
+  for (uint32_t d = 0; d < 2; d++) if (s.lastMix[d]) s.calls.push_back({s.lastMix[d], s.finalMix[d], 0, 0, s.ready + 4 * LOUD * 6 * d});
+  s.calls.push_back({0, FINISH, 0, 0});
 }
 // Our own thread is always in here, or in a function of the program that comes back here.
 void nextPiece(System& o, Thread& t) {
@@ -103,12 +219,13 @@ void nextPiece(System& o, Thread& t) {
     s.working = true;
     startPiece(o);
   }
+  while (!s.calls.empty() && !s.calls.front().function) { if (s.calls.front().a == MERGE) merge(o); else finish(o); s.calls.pop_front(); }
   if (s.calls.empty()) { s.working = false; return o.wait(t, s.at, "the next piece of sound", true, s.next); }
   const Sound::Call c = s.calls.front();
   s.calls.pop_front();
-  if (c.a == s.pointers || c.a == s.finalMix[0] || c.a == s.finalMix[1]) {  // a function before may have changed them
+  if (c.data) {  // a function before may have changed them
     const uint32_t samples = c.a == s.pointers ? SAMPLES : 144;
-    for (uint32_t k = 0; k < 8; k++) o.w32(s.pointers + 4 * k, s.silence + 4 * samples * k);
+    for (uint32_t k = 0; k < 8; k++) o.w32(s.pointers + 4 * k, c.data == s.ready + 4 * LOUD * 6 && k >= 4 ? s.silence : c.data + 4 * samples * k);  // the second GamePad
     for (uint32_t d = 0; d < 2; d++) {
       o.w32(s.finalMix[d], s.pointers);
       wr16(o.mem, s.finalMix[d] + 4, d ? 4 : 6); wr16(o.mem, s.finalMix[d] + 6, 144); wr16(o.mem, s.finalMix[d] + 8, d ? 2 : 1); wr16(o.mem, s.finalMix[d] + 10, d ? 4 : 6);
@@ -124,6 +241,7 @@ void clean(System& o, uint32_t n) {
   const uint32_t at = s.at + VOICE_SIZE * n;
   s.voices[n] = {};
   s.voices[n].newState = s.voices[n].newSpeed = s.voices[n].newPart = true;
+  s.voices[n].newTone = ~0u;
   o.w32(at + STATE, 0); o.w32(at + MIXER, s.mixer); o.w32(at + CALLBACK, 0); o.w32(at + CALLBACK_EX, 0);
 }
 void init(System& o, Thread& t) {
@@ -136,11 +254,16 @@ void init(System& o, Thread& t) {
     const uint32_t itd = o.reserve(0x40 * Sound::VOICES, 64);
     for (uint32_t n = 0; n < Sound::VOICES; n++) o.w32(s.at + VOICE_SIZE * n + ITD, itd + 0x40 * n);
     s.silence = o.reserve(8 * 144 * 4, 64);
+    s.effects = o.reserve(EFFECT * 12, 64);
+    s.ready = o.reserve(4 * LOUD * 12, 64);
     s.pointers = o.reserve(8 * 4, 64);
     for (uint32_t d = 0; d < 2; d++) s.finalMix[d] = o.reserve(16), s.busInfo[d] = o.reserve(16);
   }
   s.on = true;
   s.next = o.now() + PIECE;
+  for (auto& d : s.busLevel) for (uint32_t& level : d) level = 0x8000;
+  memset(s.history, 0, sizeof s.history);
+  if (!first) memset(o.mem + s.effects, 0, EFFECT * 12);
   for (uint32_t n = 0; n < Sound::VOICES; n++) {
     o.w32(s.at + VOICE_SIZE * n, n);
     o.w32(s.at + VOICE_SIZE * n + PRIORITY, 0);
@@ -285,13 +408,58 @@ void setSource(System& o, Thread& t) {
   Sound::Voice* v = voice(o, arg(t, 0));
   if (!v) return;
   v->asked.ratio = o.r32(arg(t, 1)); v->asked.part = rd16(o.mem, arg(t, 1) + 4);
+  v->wantedTone.last = int16_t(rd16(o.mem, arg(t, 1) + 6)); v->wantedTone.before = int16_t(rd16(o.mem, arg(t, 1) + 12)); v->newTone |= Sound::LAST;
   v->newSpeed = v->newPart = true;
   changed(o, t, *v);
 }
 void setSourceType(System& o, Thread& t) { if (Sound::Voice* v = voice(o, arg(t, 0))) { v->asked.plain = !arg(t, 1); v->newSpeed = true; changed(o, t, *v); } }
-void setVolume(System& o, Thread& t) { if (voice(o, arg(t, 0))) o.w32(arg(t, 0) + VOLUME, o.r32(arg(t, 1))); }
+// How it sounds. `what` says which part of the tone is new.
+Sound::Tone* tone(System& o, Thread& t, uint32_t what) {
+  Sound::Voice* v = voice(o, arg(t, 0));
+  if (!v) return nullptr;
+  v->newTone |= what;
+  changed(o, t, *v);
+  return &v->wantedTone;
+}
+int16_t small(System& o, uint32_t at) { return int16_t(rd16(o.mem, at)); }
+void setVolume(System& o, Thread& t) {
+  Sound::Tone* n = tone(o, t, Sound::VOLUME);
+  if (!n) return;
+  o.w32(arg(t, 0) + VOLUME, o.r32(arg(t, 1)));
+  n->volume = {rd16(o.mem, arg(t, 1)), small(o, arg(t, 1) + 2)};
+}
+void setKind(System& o, Thread& t) { if (Sound::Tone* n = tone(o, t, Sound::KIND)) n->stream = arg(t, 1) & 0xFFFF; }
+void setPacked(System& o, Thread& t) {
+  Sound::Tone* n = tone(o, t, Sound::PACKED);
+  if (!n) return;
+  const uint32_t from = arg(t, 1);
+  for (uint32_t k = 0; k < 16; k++) n->guess[k] = small(o, from + 2 * k);
+  n->scale = uint8_t(rd16(o.mem, from + 0x22)); n->one = small(o, from + 0x24); n->two = small(o, from + 0x26);
+}
+void setPackedLoop(System& o, Thread& t) { if (Sound::Tone* n = tone(o, t, Sound::PACKED_LOOP)) n->loopScale = uint8_t(rd16(o.mem, arg(t, 1))), n->loopOne = small(o, arg(t, 1) + 2), n->loopTwo = small(o, arg(t, 1) + 4); }
+void lowNumbers(Sound::Tone& n, uint32_t a, uint32_t b) { n.low.a = float(int16_t(a)) / 32767; n.low.b = float(int16_t(b)) / 32767; }
+void setLow(System& o, Thread& t) {
+  Sound::Tone* n = tone(o, t, Sound::LOW);
+  if (!n) return;
+  const uint32_t from = arg(t, 1);
+  n->low.on = rd16(o.mem, from); n->low.before = small(o, from + 2) * 256.0f;
+  lowNumbers(*n, rd16(o.mem, from + 4), rd16(o.mem, from + 6));
+}
+void setLowNumbers(System& o, Thread& t) { if (Sound::Tone* n = tone(o, t, Sound::LOW_NUMBERS)) lowNumbers(*n, arg(t, 1), arg(t, 2)); }
+void filterNumbers(Sound::Tone& n, const uint32_t* v) { float* const to[] = {&n.filter.b0, &n.filter.b1, &n.filter.b2, &n.filter.a1, &n.filter.a2}; for (int k = 0; k < 5; k++) *to[k] = float(int16_t(v[k])) / 16384; }
+void setFilter(System& o, Thread& t) {
+  Sound::Tone* n = tone(o, t, Sound::FILTER);
+  if (!n) return;
+  const uint32_t from = arg(t, 1);
+  uint32_t v[5];
+  for (uint32_t k = 0; k < 5; k++) v[k] = rd16(o.mem, from + 10 + 2 * k);
+  n->filter.on = rd16(o.mem, from);
+  n->filter.x1 = small(o, from + 2) * 256.0f; n->filter.x2 = small(o, from + 4) * 256.0f; n->filter.y1 = small(o, from + 6) * 256.0f; n->filter.y2 = small(o, from + 8) * 256.0f;
+  filterNumbers(*n, v);
+}
+void setFilterNumbers(System& o, Thread& t) { if (Sound::Tone* n = tone(o, t, Sound::FILTER_NUMBERS)) { uint32_t v[5]; for (int k = 0; k < 5; k++) v[k] = arg(t, 1 + k); filterNumbers(*n, v); } }
 void setMixer(System& o, Thread& t) { if (voice(o, arg(t, 0))) o.w32(arg(t, 0) + MIXER, arg(t, 1)); }
-void onlyHeard(System& o, Thread& t) { voice(o, arg(t, 0)); }  // would change how it sounds. There is no sound yet
+void onlyHeard(System& o, Thread& t) { voice(o, arg(t, 0)); }  // for Wii Remotes: there are none
 
 // --- several changes together ----------------------------------------------------------------------
 
@@ -318,7 +486,13 @@ uint32_t badDevice(uint32_t device, uint32_t index) { return device > 2 ? uint32
 void deviceMix(System& o, Thread& t) {
   if (!arg(t, 0)) return answer(t, uint32_t(-4));
   if (!arg(t, 3)) return answer(t, uint32_t(-3));
-  if (voice(o, arg(t, 0))) answer(t, badDevice(arg(t, 1), arg(t, 2)));
+  if (!voice(o, arg(t, 0))) return;
+  const uint32_t device = arg(t, 1), bad = badDevice(device, arg(t, 2));
+  if (bad || device == 2 || arg(t, 2)) return answer(t, bad);  // Wii Remotes and the second GamePad do not exist
+  const uint32_t from = arg(t, 3);
+  if (Sound::Tone* n = tone(o, t, device ? Sound::PAD : Sound::TV)) for (uint32_t c = 0; c < CHANNELS[device]; c++) for (uint32_t b = 0; b < 4; b++)
+    (device ? n->pad : n->tv)[c][b] = Sound::Level{rd16(o.mem, from + 16 * c + 4 * b), small(o, from + 16 * c + 4 * b + 2)};
+  answer(t, 0);
 }
 void deviceMode(System& o, Thread& t) { if (const uint32_t e = badDevice(arg(t, 0), 0)) return answer(t, e); o.w32(arg(t, 1), 0); answer(t, 0); }  // two channels
 void setLastMix(System& o, Thread& t) { if (!sound(o)) return; if (arg(t, 0) > 1) return answer(t, uint32_t(-1)); o.sound->lastMix[arg(t, 0)] = arg(t, 1); answer(t, 0); }
@@ -337,7 +511,7 @@ void getBus(System& o, Thread& t) {
   if (arg(t, 4)) o.w32(arg(t, 4), o.sound->busValue[arg(t, 0) + arg(t, 1)][arg(t, 2)]);
   answer(t, 0);
 }
-void busVolume(System&, Thread& t) { answer(t, badBus(t)); }
+void busVolume(System& o, Thread& t) { if (!sound(o)) return; const uint32_t bad = badBus(t); if (!bad) o.sound->busLevel[arg(t, 0) == 1 ? 1 + arg(t, 1) : 0][arg(t, 2)] = arg(t, 3) & 0xFFFF; answer(t, bad); }  // how loud an effect comes back
 void addFunction(System& o, Thread& t) {
   if (!sound(o)) return;
   if (!arg(t, 0)) return answer(t, uint32_t(-17));
@@ -390,12 +564,12 @@ void unpack(System& o, Thread& t) {
 }  // namespace
 
 const System::Function SOUND_FUNCTIONS[] = {
-  {"AXInit", init, true}, {"AXQuit", quit},
+  {"AXInit", init}, {"AXQuit", quit},
   {"AXAcquireVoiceEx", acquire}, {"AXFreeVoice", release}, {"AXSetVoicePriority", setPriority}, {"AXSetVoiceState", setState},
   {"AXSetVoiceOffsets", setOffsets}, {"AXGetVoiceOffsets", getOffsets}, {"AXSetVoiceLoop", setLoop}, {"AXSetVoiceLoopOffsetEx", setOffset<&Sound::Play::loop>}, {"AXSetVoiceEndOffsetEx", setOffset<&Sound::Play::end>},
   {"AXGetVoiceCurrentOffsetEx", currentOffset}, {"AXGetVoiceLoopCount", loopCount}, {"AXSetVoiceSrc", setSource}, {"AXSetVoiceSrcType", setSourceType}, {"AXSetVoiceSrcRatio", setRatio},
-  {"AXSetVoiceMixerSelect", setMixer}, {"AXSetVoiceVe", setVolume}, {"AXSetVoiceType", onlyHeard}, {"AXSetVoiceAdpcm", onlyHeard}, {"AXSetVoiceAdpcmLoop", onlyHeard}, {"AXSetVoiceDeviceMix", deviceMix},
-  {"AXSetVoiceBiquad", onlyHeard}, {"AXSetVoiceBiquadCoefs", onlyHeard}, {"AXSetVoiceLpf", onlyHeard}, {"AXSetVoiceLpfCoefs", onlyHeard}, {"AXSetVoiceRmtOn", onlyHeard}, {"AXSetVoiceRmtIIR", onlyHeard}, {"AXSetVoiceRmtIIRCoefs", onlyHeard},
+  {"AXSetVoiceMixerSelect", setMixer}, {"AXSetVoiceVe", setVolume}, {"AXSetVoiceType", setKind}, {"AXSetVoiceAdpcm", setPacked}, {"AXSetVoiceAdpcmLoop", setPackedLoop}, {"AXSetVoiceDeviceMix", deviceMix},
+  {"AXSetVoiceBiquad", setFilter}, {"AXSetVoiceBiquadCoefs", setFilterNumbers}, {"AXSetVoiceLpf", setLow}, {"AXSetVoiceLpfCoefs", setLowNumbers}, {"AXSetVoiceRmtOn", onlyHeard}, {"AXSetVoiceRmtIIR", onlyHeard}, {"AXSetVoiceRmtIIRCoefs", onlyHeard},
   {"AXUserBegin", userBegin}, {"AXUserEnd", userEnd}, {"AXUserIsProtected", userProtected},
   {"AXGetDeviceMode", deviceMode}, {"AXRegisterDeviceFinalMixCallback", setLastMix}, {"AXGetDeviceFinalMixCallback", getLastMix}, {"AXRegisterAuxCallback", setBus}, {"AXGetAuxCallback", getBus}, {"AXSetAuxReturnVolume", busVolume},
   {"AXRegisterAppFrameCallback", addFunction}, {"AXDeregisterAppFrameCallback", removeFunction},

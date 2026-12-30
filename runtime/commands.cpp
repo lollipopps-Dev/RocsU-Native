@@ -14,6 +14,8 @@
 //                      shuffle=<number> (for tests: threads take turns in another order)
 //                      skip (what we cannot draw yet is left out and listed, instead of ending the run. For games)
 //                      graphics=vulkan | checked (Vulkan's own checker looks at every call; any complaint is an error) | record:<file> (only write down what is drawn)
+//                      late=<milliseconds> (for tests: the graphics need this much longer for every list of commands)
+//                      sound=<file> (for tests: save what the speaker would get; not for games)
 //                      compare=<number>:<picture.ppm> (that finished picture must look like this one)  picture=<number>:<file.ppm> (save it; not for games)
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -29,6 +31,8 @@
 #include "../core/loader/report.h"
 #include "../core/loader/wua.h"
 #include "../core/os/gx2.h"
+#include "../core/os/sound.h"
+#include "../core/os/speaker.h"
 #include "../core/os/system.h"
 #include "../core/ppc/interpreter.h"
 #include "../core/translator/run.h"
@@ -169,15 +173,17 @@ int command(int argc, char** argv, const Host& host) {
   std::string game, saves, until;
   bool messages = false, list = false, skip = false;
   uint32_t limit = 60;
-  uint32_t shuffle = 0, disturb = 0, compareAt = 0, pictureAt = 0;
-  std::string graphics, compareWith, pictureTo, hands;
+  uint32_t shuffle = 0, disturb = 0, late = 0, compareAt = 0, pictureAt = 0;
+  std::string graphics, compareWith, pictureTo, hands, soundTo;
   auto numbered = [](const std::string& a, uint32_t& n, std::string& path) { char* end; n = uint32_t(strtoul(a.c_str(), &end, 10)); if (!n || *end != ':') return false; path = end + 1; return true; };
   for (int k = fast ? 4 : 3; k < argc; k++) {
     const std::string a = argv[k];
     if (a.rfind("files=", 0) == 0) game = a.substr(6);
     else if (a.rfind("save=", 0) == 0) saves = a.substr(5);
     else if (a.rfind("hands=", 0) == 0) hands = a.substr(6);
+    else if (a.rfind("sound=", 0) == 0) soundTo = a.substr(6);
     else if (a.rfind("disturb=", 0) == 0) disturb = uint32_t(strtoul(a.c_str() + 8, nullptr, 10));
+    else if (a.rfind("late=", 0) == 0) late = uint32_t(strtoul(a.c_str() + 5, nullptr, 10));
     else if (a == "messages") messages = true;
     else if (a == "list") list = true;
     else if (a == "skip") skip = true;
@@ -274,6 +280,11 @@ int command(int argc, char** argv, const Host& host) {
       while (fscanf(f.get(), "%u %x %f %f %f %f", &after, &buttons, &x, &y, &z, &w) == 6) { std::this_thread::sleep_for(std::chrono::milliseconds(after)); scripted.move({x, y}, {z, w}); if (buttons >= 0xFFFFFFFE) console.pause(buttons & 1); else scripted.press(buttons); }
     }).detach();
   }
+  if (!soundTo.empty()) {  // for tests: left and right, 16 bits each, 48000 times in a second
+    std::shared_ptr<FILE> f(fopen(soundTo.c_str(), "wb"), [](FILE* f) { if (f) fclose(f); });
+    if (!f) return fail("cannot save the sound");
+    console.speaker = [f](const int16_t* two, uint32_t count) { fwrite(two, 4, count, f.get()); fflush(f.get()); };
+  } else if (host.speaker) console.speaker = [&host](const int16_t* two, uint32_t count) { host.speaker->put(two, count); };
   console.files = &files;
   console.renderer = renderer.get();
   console.shuffle(shuffle);
@@ -284,30 +295,39 @@ int command(int argc, char** argv, const Host& host) {
   static std::atomic<Graphics*> drawing{nullptr};  // it lives until the end of the run
   static std::mutex reporting;
   drawing = nullptr;
-  console.graphicsStarted = [](Graphics& g) { drawing = &g; };
-  const auto report = [&console, vulkan](bool all) {
+  console.graphicsStarted = [late](Graphics& g) { g.late = late; drawing = &g; };
+  const auto report = [&console, vulkan, &host](bool all) {
     std::lock_guard hold(reporting);
     Graphics* g = drawing;
     fprintf(stderr, "after %.0f seconds: %llu calls to the system", console.seconds(), (unsigned long long)console.calls());
     if (g) fprintf(stderr, ", %u pictures, %llu draws, %llu left out", vulkan ? vulkan->swaps() : 0, (unsigned long long)g->gpu.draws, (unsigned long long)g->gpu.leftOut);
     fprintf(stderr, "\n");
     // Where the time went since the last report.
-    static uint64_t spentBefore[int(Work::Count)], lookedBefore; static uint32_t picturesBefore;
+    static uint64_t spentBefore[2][int(Work::Count)], lookedBefore; static uint32_t picturesBefore;
     const uint32_t pictures = vulkan ? vulkan->swaps() : 0;
     if (g && pictures > picturesBefore) {
       const uint32_t n = pictures - picturesBefore;
-      double sum = 0;
-      std::string each;
-      for (int k = 0; k < int(Work::Count); k++) {
-        const uint64_t spent = Timing::spent[k];
-        const double ms = Timing::milliseconds(spent - spentBefore[k]) / n;
+      double sum[2] = {};
+      std::string each[2];
+      for (int lane = 0; lane < 2; lane++) for (int k = 0; k < int(Work::Count); k++) {
+        const uint64_t spent = Timing::spent[lane][k];
+        const double ms = Timing::milliseconds(spent - spentBefore[lane][k]) / n;
+        spentBefore[lane][k] = spent; sum[lane] += ms;
+        if (ms < 0.05) continue;
         char b[96];
-        snprintf(b, sizeof b, "%s%s %.1f", k ? ", " : "", WORK_NAMES[k], ms);
-        each += b; sum += ms; spentBefore[k] = spent;
+        snprintf(b, sizeof b, "%s%s %.1f", each[lane].empty() ? "" : ", ", WORK_NAMES[k], ms);
+        each[lane] += b;
       }
       const uint64_t looked = g->gpu.looked;
-      fprintf(stderr, "  since then, one picture took %.1f ms: %s. Memory looked at: %.1f MB. The picture for the TV is %s, the TV gets %s colors\n", sum, each.c_str(), double(looked - lookedBefore) / n / 1e6, gfx::name(gfx::Pixels(g->gpu.shown.load())), g->gpu.tvSrgb ? "sRGB" : "plain");
+      fprintf(stderr, "  since then, one picture took %.1f ms. The game: %s. At the same time, graphics: %s. Memory looked at: %.1f MB. The picture for the TV is %s, the TV gets %s colors\n", sum[0], each[0].c_str(), each[1].c_str(), double(looked - lookedBefore) / n / 1e6, gfx::name(gfx::Pixels(g->gpu.shown.load())), g->gpu.tvSrgb ? "sRGB" : "plain");
       lookedBefore = looked; picturesBefore = pictures;
+    }
+    if (console.sound) {
+      const auto percent = [&](int device) { return double(console.loudest[device].exchange(0)) / 327.68; };
+      const double tv = percent(0), gamepad = percent(1);
+      fprintf(stderr, "  sound since then: the loudest for the TV was %.0f%%, for the GamePad %.0f%%", tv, gamepad);
+      if (host.speaker) fprintf(stderr, ". Holes so far, because sound came too late: %u", host.speaker->gaps.load());
+      fprintf(stderr, "\n");
     }
     if (all && g && g->gpu.leftOut) fprintf(stderr, "Not drawn, because RocsU cannot do it yet:%s\n", g->gpu.skipped().c_str());
   };
@@ -353,6 +373,7 @@ int command(int argc, char** argv, const Host& host) {
     }
   }).detach();
   std::string error = console.play();
+  if (console.gx2) if (std::string e = console.gx2->stop(); error.empty()) error = e;  // what it has not drawn yet
   if (skip) report(true);
   if (host.controls) host.controls({});
   if (renderer && error.empty()) error = renderer->finish();

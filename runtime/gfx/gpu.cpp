@@ -78,10 +78,12 @@ std::string Gpu::load(const uint32_t* a, size_t n, uint32_t base) {
   for (size_t k = 2; k + 2 <= n; k += 2) {
     const uint32_t first = a[k], count = a[k + 1];
     if (base + uint64_t(first) + count > regs_.size() || a[0] + 4 * (uint64_t(first) + count) > 1ull << 32) return "a graphics register that does not exist";
-    for (uint32_t r = first; r < first + count; r++) {
-      kept_[base + r] = a[0] + 4 * r;
-      regs_[base + r] = rd32(mem_, a[0] + 4 * r);
-    }
+    // Two simple loops, so that the compiler can take several at a time: programs load thousands of registers for every picture.
+    uint32_t *keep = &kept_[base + first], *to = &regs_[base + first];
+    const uint32_t at = a[0] + 4 * first;
+    for (uint32_t r = 0; r < count; r++) keep[r] = at + 4 * r;
+    memcpy(to, mem_ + at, 4 * size_t(count));
+    for (uint32_t r = 0; r < count; r++) to[r] = __builtin_bswap32(to[r]);
   }
   return "";
 }
@@ -134,6 +136,7 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
       case INDIRECT_BUFFER: need = 3; break;
       case CONTEXT_CONTROL: case LOAD_CONFIG_REG: case LOAD_CONTEXT_REG: case LOAD_ALU_CONST: case LOAD_LOOP_CONST: case LOAD_RESOURCE: case LOAD_SAMPLER: need = 2; break;
       case OUR_SHOW: need = 6; break;
+      case OUR_TOUCH: need = 2; break;
       case OUR_CLEAR: need = 17; break;
       case OUR_COPY: need = 26; break;
     }
@@ -195,6 +198,8 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
         break;
       }
       case OUR_COPY: e = copy(a); leaveOut(e); break;
+      case OUR_TOUCH: touched(a[0], a[1]); break;
+      case OUR_FINISH: e = renderer_.finish(); break;
       default: return notYet("graphics command " + hex(command));
     }
     if (!e.empty()) return e;
@@ -270,19 +275,42 @@ std::string Gpu::readFetchShader(VertexState& state, std::vector<Input>& inputs)
 }
 void Gpu::collect(Draw& d, const std::vector<Input>& inputs, uint32_t lowest, uint32_t number) {
   const Doing doing(Work::Vertices);
+  bool whole = true;  // are all bytes written?
   for (const Input& in : inputs) {
+    whole &= !(in.bytes & 3) && !in.to.perInstance;
     uint32_t& stride = in.to.perInstance ? d.instanceStride : d.stride;
     d.attributes.push_back(in.to);
     d.attributes.back().offset = stride;
     stride += (in.bytes + 3) & ~3u;
   }
-  d.vertices.assign(size_t(d.stride) * number, 0);
+  for (const Input& in : inputs) whole &= uint64_t(lowest + uint64_t(number) - 1) * in.stride + in.offset + in.bytes <= in.size && in.buffer + uint64_t(in.size) <= 1ull << 32 && lowest + uint64_t(number) <= 1ull << 32;
+  if (whole) d.vertices.resize(size_t(d.stride) * number);
+  else d.vertices.assign(size_t(d.stride) * number, 0);
   d.perInstance.assign(size_t(d.instanceStride) * d.instances, 0);
   for (size_t n = 0; n < inputs.size(); n++) {
     const Input& in = inputs[n];
     const Attribute& a = d.attributes[n];
     const uint32_t unit = in.swap == 1 ? 2 : in.swap == 2 ? 4 : 1, stride = a.perInstance ? d.instanceStride : d.stride;
     std::vector<uint8_t>& all = a.perInstance ? d.perInstance : d.vertices;
+    if (whole && (in.swap == 1 || in.swap == 2)) {  // the usual kind, without questions for every single one
+      const uint8_t* from = mem_ + in.buffer + uint64_t(lowest) * in.stride + in.offset;
+      uint8_t* to = all.data() + a.offset;
+      auto each = [&](auto words) {
+        const bool halves = in.swap == 1;
+        for (uint32_t v = 0; v < number; v++, from += in.stride, to += stride) for (uint32_t k = 0; k < words(); k++) {
+          uint32_t w;
+          memcpy(&w, from + 4 * k, 4);
+          w = halves ? (w & 0xFF00FF) << 8 | (w >> 8 & 0xFF00FF) : __builtin_bswap32(w);
+          memcpy(to + 4 * k, &w, 4);
+        }
+      };
+      switch (in.bytes) {
+        case 4: each(std::integral_constant<uint32_t, 1>()); continue;
+        case 8: each(std::integral_constant<uint32_t, 2>()); continue;
+        case 12: each(std::integral_constant<uint32_t, 3>()); continue;
+        case 16: each(std::integral_constant<uint32_t, 4>()); continue;
+      }
+    }
     for (uint32_t v = 0, count = a.perInstance ? d.instances : number; v < count; v++) {
       const uint64_t from = uint64_t(a.perInstance ? v / in.every : lowest + v) * in.stride + in.offset;
       if (from + in.bytes > in.size || in.buffer + from + in.bytes > 1ull << 32) continue;  // outside of the buffer: zero
@@ -304,6 +332,7 @@ std::string Gpu::shader(uint32_t start, const char* kind, VertexState* vertex, P
     p = &programs_[print];
     if (p->code.empty()) p->code.assign(mem_ + at, mem_ + at + size), p->name = print.substr(0, 16), p->textures = texturesOf(p->code.data(), size);
   }
+  const Doing doing(Work::FindShaders);
   // The translation depends on what kind of texture the program has set, but only for those that this shader reads.
   for (uint32_t n = 0; n < TEXTURES; n++) {
     if (!(p->textures >> n & 1)) continue;
@@ -314,7 +343,7 @@ std::string Gpu::shader(uint32_t start, const char* kind, VertexState* vertex, P
   std::string key(vertex ? "v" : "p");
   if (vertex) key.append(reinterpret_cast<const char*>(vertex), sizeof *vertex); else key.append(reinterpret_cast<const char*>(pixel), sizeof *pixel);
   std::unique_ptr<Shader>& s = p->forms[key];
-  if (const auto known = p->errors.find(key); known != p->errors.end()) return known->second;
+  if (const auto known = p->errors.empty() ? p->errors.end() : p->errors.find(key); known != p->errors.end()) return known->second;
   if (!s) {
     const Doing doing(Work::Shaders);
     s = std::make_unique<Shader>();
@@ -371,6 +400,7 @@ static uint32_t bytesOf(const Target& t) { const ColorFormat* c = colorFormat(t.
 void Gpu::drawnOn(const Target& t) {
   auto at = drawn_.find(t.address);
   if (at == drawn_.end() || !(at->second.target == t)) {
+    drawnPlaces_++;
     // Games use the same memory for several pictures, one after the other. The newest one counts, and what it covers is gone.
     // So two entries never cover each other, except for layers whose points are mixed: their names are only a few bytes apart.
     const uint64_t end = uint64_t(t.address) + bytesOf(t);
@@ -396,10 +426,10 @@ std::vector<Gpu::Drawn*> Gpu::drawnIn(uint32_t address, uint32_t bytes) {
   return all;
 }
 // Did the program draw the picture that it wants to read now, or parts of it?
-std::string Gpu::drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use) {
+std::string Gpu::drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use, Kept& kept) {
   std::vector<Drawn*> all = drawnIn(i.address, i.bytes);
   for (Drawn* x : drawnIn(i.smaller, i.smallerBytes)) if (std::find(all.begin(), all.end(), x) == all.end()) all.push_back(x);
-  if (all.empty()) return "";
+  if (all.empty()) { kept.notDrawn = drawnPlaces_; return ""; }
   auto paintedNow = [&](uint32_t address) {
     if (address == d.depth.address && (regs_[DB_DEPTH_CONTROL] & 3 || d.colors.empty())) return true;
     return std::any_of(d.colors.begin(), d.colors.end(), [&](const Canvas& c) { return c.target.address == address; });
@@ -407,7 +437,7 @@ std::string Gpu::drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use
   auto size = [](uint32_t v, uint32_t level) { return std::max(1u, v >> level); };
   auto odd = [](Points p) { return p == Points::Rgb565 || p == Points::Rgb5A1 || p == Points::Rgba4; };  // Vulkan has these in another order
   const bool one = i.levels == 1 && i.layers == 1 && (i.shape == TextureKind::Flat || i.shape == TextureKind::Flats);
-  std::string stranger;
+  const Target* stranger = nullptr;
   const uint32_t last = i.firstLevel + i.levels, only = one ? partOf(i, i.firstLevel, i.firstLayer) : 0;
   for (const Drawn* x : all) {
     const Target& t = x->target;
@@ -420,23 +450,27 @@ std::string Gpu::drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use
     // Which part of it is this?
     bool found = false, seen = false;
     uint32_t level = 0, layer = 0;
-    for (uint32_t n = 0; n < last && !found; n++) for (uint32_t z = 0, deep = i.shape == TextureKind::Solid ? size(i.depth, n) : i.depth; z < deep; z++) if (partOf(i, n, z) == t.address) {
-      found = true; level = n; layer = z;
-      seen = n >= i.firstLevel && (i.shape == TextureKind::Solid || (z >= i.firstLayer && z < i.firstLayer + i.layers));
-      break;
+    if (kept.places.empty()) for (uint32_t n = 0; n < last; n++) for (uint32_t z = 0, deep = i.shape == TextureKind::Solid ? size(i.depth, n) : i.depth; z < deep; z++) kept.places.try_emplace(partOf(i, n, z), n, z);
+    if (const auto place = kept.places.find(t.address); place != kept.places.end()) {
+      found = true; level = place->second.first; layer = place->second.second;
+      seen = level >= i.firstLevel && (i.shape == TextureKind::Solid || (layer >= i.firstLayer && layer < i.firstLayer + i.layers));
     }
     const bool fits = c ? c->points == i.points || (c->bytes == bitsOf(i.format) / 8 && !odd(c->points) && !odd(i.points)) : t.pixels == Pixels::Depth16 ? i.format == 5 : i.format == (t.pixels == Pixels::Depth24Stencil8 ? 0x11u : t.pixels == Pixels::Depth32 ? 0xEu : 0x1Cu);
     if (found && !seen) continue;
     // Not a part of it, but in the same memory: something from before, or its neighbour. If the program drew nothing else here, we do not know what it wants to see.
-    if (!found) { if (stranger.empty()) stranger = notYet("reading memory where it drew something else: " + std::to_string(t.width) + "x" + std::to_string(t.height) + " " + name(t.pixels) + " at " + hex(t.address) + ", now read as " + std::to_string(i.width) + "x" + std::to_string(i.height) + "x" + std::to_string(i.depth) + ", format " + hex(i.format) + ", " + std::to_string(last) + " sizes, layout " + std::to_string(i.mode) + ", at " + hex(i.address) + " and " + hex(i.smaller)); continue; }
+    if (!found) { if (!stranger) stranger = &t; continue; }
     if (!fits || t.width != size(i.width, level) || t.height != size(i.height, level)) return notYet("reading a picture of " + std::to_string(t.width) + "x" + std::to_string(t.height) + " " + name(t.pixels) + " that it drew as a texture of " + std::to_string(i.width) + "x" + std::to_string(i.height) + ", format " + hex(i.format) + ", size " + std::to_string(level) + ", layer " + std::to_string(layer));
     use.parts.push_back({t, level - i.firstLevel, i.shape == TextureKind::Solid ? layer : layer - i.firstLayer, x->version});
   }
-  if (use.parts.empty()) return stranger;
+  if (use.parts.empty() && stranger) {
+    const Target& t = *stranger;
+    return notYet("reading memory where it drew something else: " + std::to_string(t.width) + "x" + std::to_string(t.height) + " " + name(t.pixels) + " at " + hex(t.address) + ", now read as " + std::to_string(i.width) + "x" + std::to_string(i.height) + "x" + std::to_string(i.depth) + ", format " + hex(i.format) + ", " + std::to_string(last) + " sizes, layout " + std::to_string(i.mode) + ", at " + hex(i.address) + " and " + hex(i.smaller));
+  }
   return "";
 }
 
 std::string Gpu::texture(uint32_t stage, const Sampling& s, const Draw& d, TextureUse& use) {
+  const Doing doing(Work::FindTextures);
   const uint32_t* r = &regs_[(stage ? PIXEL_TEXTURES : VERTEX_TEXTURES) + 7 * s.texture];
   TextureInfo info;
   if (std::string e = readTextureRegisters(r, info); !e.empty()) return e;
@@ -447,9 +481,13 @@ std::string Gpu::texture(uint32_t stage, const Sampling& s, const Draw& d, Textu
     for (int k = 0; k < 4; k++) border[k] = asFloat(regs_[(stage ? PIXEL_BORDER_COLORS : VERTEX_BORDER_COLORS) + 4 * s.sampler + k]);
     if (std::string e = readSamplerRegisters(&regs_[(stage ? PIXEL_SAMPLERS : VERTEX_SAMPLERS) + 3 * s.sampler], border, s.compares, use.sampler); !e.empty()) return e;
   } else use.sampler.levels = 1, use.sampler.highest = 16;
-  if (std::string e = drawnParts(info, d, use); !e.empty() || use.drawn.address) return e;
   Kept& k = textures_[{r[0], r[1], r[2], r[3], r[4] & 0xF000FFFF, r[5] & 0x3FFFFFFF, s.compares, 0}];
   k.usedAt = swaps_;
+  if (k.notDrawn != drawnPlaces_) {
+    if (std::string e = drawnParts(info, d, use, k); !e.empty() || use.drawn.address) return e;
+  }
+  if (k.texture && k.touch == touch_ && k.sample == samples_) { use.texture = k.texture.get(); return ""; }  // nothing has happened since
+  k.touch = touch_; k.sample = samples_;
   const uint64_t memory = memoryVersion(info.address, info.bytes), smaller = memoryVersion(info.smaller, info.smallerBytes);
   if (!k.texture || memory != k.memory || smaller != k.smallerMemory) {
     const Doing doing(Work::Textures);
@@ -619,6 +657,9 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
   if (d.primitive == 2 || d.primitive == 3 || d.primitive == 0x12) { if ((regs_[PA_SU_LINE_CNTL] & 0xFFFF) > 8) return notYet("lines wider than a point"); }
   else if (d.primitive != 1 && (d.primitive < 4 || d.primitive > 6) && d.primitive != 0x13 && d.primitive != 0x14) return notYet("primitive type " + std::to_string(d.primitive));
 
+  d.vertices.swap(roomForVertices_); d.perInstance.swap(roomForInstances_); d.indices.swap(roomForIndices_);
+  d.vertices.clear(); d.perInstance.clear(); d.indices.clear();
+  struct Back { Gpu& g; Draw& d; ~Back() { d.vertices.swap(g.roomForVertices_); d.perInstance.swap(g.roomForInstances_); d.indices.swap(g.roomForIndices_); } } back{*this, d};
   VertexState state;
   std::vector<Input> inputs;
   for (uint32_t n = 0; n < 8; n++) {
@@ -652,15 +693,22 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
     uint32_t highest = 0;
     lowest = ~0u;
     const uint32_t cut = regs_[VGT_MULTI_PRIM_IB_RESET_INDX] & (wide ? ~0u : 0xFFFFu);  // in a strip, this number starts a new one
-    for (uint32_t k = 0; k < count; k++) {
+    const bool strip = d.primitive == 3 || d.primitive == 5 || d.primitive == 6;
+    if (!strip && !wide) for (uint32_t k = 0; k < count; k++) {
+      uint16_t i;
+      memcpy(&i, mem_ + indices + 2 * k, 2);
+      i = __builtin_bswap16(i);
+      d.indices[k] = i; lowest = std::min<uint32_t>(lowest, i); highest = std::max<uint32_t>(highest, i);
+    } else for (uint32_t k = 0; k < count; k++) {
       const uint32_t i = d.indices[k] = wide ? rd32(mem_, indices + 4 * k) : rd16(mem_, indices + 2 * k);
-      if (i == cut && (d.primitive == 3 || d.primitive == 5 || d.primitive == 6)) { cuts = true; d.indices[k] = ~0u; continue; }
+      if (i == cut && strip) { cuts = true; d.indices[k] = ~0u; continue; }
       lowest = std::min(lowest, i); highest = std::max(highest, i);
     }
     if (lowest > highest) return "";  // nothing but cuts
     number = highest - lowest + 1;
     if (number > 1 << 24 || !number) return "indices that are too far apart";
-    for (uint32_t& i : d.indices) if (!cuts || i != ~0u) i -= lowest;
+    if (!cuts) { if (lowest) for (uint32_t& i : d.indices) i -= lowest; }
+    else for (uint32_t& i : d.indices) if (i != ~0u) i -= lowest;
   }
   if (!assemble(d, cuts)) return notYet("primitive type " + std::to_string(d.primitive));
   if (!d.count) return "";

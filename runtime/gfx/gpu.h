@@ -134,7 +134,9 @@ class Gpu {
   uint64_t memoryVersion(uint32_t address, uint32_t bytes);  // another number whenever this memory has changed
   void drawnOn(const Target& t);
   std::vector<Drawn*> drawnIn(uint32_t address, uint32_t bytes);
-  std::string drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use);
+  struct Kept { std::unique_ptr<Texture> texture; uint64_t memory = 0, smallerMemory = 0, usedAt = 0, sample = 0, notDrawn = 0; uint32_t touch = 0; std::map<uint32_t, std::pair<uint32_t, uint32_t>> places; };  // notDrawn: nothing was drawn in its memory, when drawnPlaces_ had this value
+  // places: for every address of a part of it, which size and layer that is
+  std::string drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use, Kept& kept);
   void smoothed(Target& t);
 
   std::string load(const uint32_t* a, size_t n, uint32_t base);
@@ -152,12 +154,13 @@ class Gpu {
   std::map<std::string, Program> programs_;  // by fingerprint
   std::map<uint64_t, Program*> places_;      // by address and size
   // Pictures from the program's memory, by their registers. Their memory is looked at again after every batch of commands.
-  struct Kept { std::unique_ptr<Texture> texture; uint64_t memory = 0, smallerMemory = 0, usedAt = 0; };
   std::map<std::array<uint32_t, 8>, Kept> textures_;
   // What the program drew on. The drawing is in the graphics chip's memory, not in the program's. As long as the program's memory there
   // stays the same, the drawing counts. If it changes, the program has put something else there.
   std::map<uint32_t, Drawn> drawn_;
-  uint64_t versions_ = 0;
+  uint64_t versions_ = 0, drawnPlaces_ = 1;  // drawnPlaces_ changes when there is a drawing in a new place
+  std::vector<uint8_t> roomForVertices_, roomForInstances_;  // kept from draw to draw, because asking for memory takes time
+  std::vector<uint32_t> roomForIndices_;
   struct Look { uint64_t print = 0, few = 0, version = 0, sampledAt = 0, usedAt = 0; uint32_t seen = 0; };
   std::map<std::pair<uint32_t, uint32_t>, Look> looks_;  // by address and size
   std::vector<uint32_t> touches_;                        // for every 4 kB: when the program last said that it changed this

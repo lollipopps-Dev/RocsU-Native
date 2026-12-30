@@ -5,6 +5,24 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.11 (build 24)
+
+**Sound**, and a big step for the speed. With 0.0.10 on a Thor Max, Captain Toad: Treasure Tracker made about 29 pictures in a second (it needs 60) and was silent.
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **New: sound.** Music and effects are unpacked, mixed and played, with the game's own echo and other effects. You hear what the TV would play. It stops when the game rests, and goes on when you plug in headphones
+- **Speed:** the game and the drawing now work **at the same time**, on two cores of the processor. Before, the game stood still while RocsU drew
+- **Speed:** less work for each drawing: settings that stay the same are not sent to the graphics chip again, and shapes are read faster
+- **New in the log:** how long the game and the graphics take, side by side; how loud the sound is; and how often sound came too late
+- **New test in "Test RocsU":** what sounds sound like
+- **Still missing:** sound that a game plays only on the GamePad (the log says if there is any), one kind of shader that Captain Toad uses, and settings for frame rate and picture quality
+
+Please play for a minute, press Back and choose "Share log". Please also say: do you hear music and effects? Do they crackle? Is it faster? Do the colors look right?
+
+**Tested:** on Linux, with our own test programs. The mixed sound is compared with our own calculation, sample by sample.
+**Not tested:** sound from a real speaker, Captain Toad with this version, and this version on a handheld. We do not know yet if it reaches full speed.
+
 ## 0.0.10 (build 23)
 
 Captain Toad: Treasure Tracker can be **seen and played** on a Thor Max since 0.0.9-f: Lollipopps-Dev finished the first challenge. Two things were wrong: the colors, and the speed. This version works on both.

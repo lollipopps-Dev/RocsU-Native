@@ -104,7 +104,9 @@ How it works now: one host thread plays all three cores. The cores take turns. A
 - `core/os/gx2.cpp`: GX2 functions write the same kind of command packets as the console into a list. `runtime/gfx/gpu.cpp` reads that
   list, keeps the chip's registers and describes each draw; `runtime/gfx/vulkan.cpp` draws it. So display lists work by themselves, and a
   second "renderer" that only writes down the draws lets ARM64 and PC be compared without a graphics chip.
-- Everything runs on one thread for now, and every step waits for the one before it. A separate thread and finer waiting are for speed, later.
+- The program and the graphics run at the same time. The program's thread only writes commands and hands them over as numbered lists (`Graphics::submit`); the graphics thread carries them out in order.
+  A finished picture counts as shown only when its list is done, and `GX2DrawDone` waits for its list, so a program never sees memory change too early. News about changed memory (`System::touched`) waits in the same lists.
+  A program can be at most two pictures ahead.
 - Anything the renderer does not know stops the program with its name. It never draws something else instead.
 - Vulkan 1.3 is needed. A program that draws runs on its own screen (`GameActivity`), in its own Android process, so a crash cannot close the app.
 - **Shaders** are the small programs that run on the graphics chip. `runtime/gfx/shader.cpp` translates the console's (Latte, a relative of AMD's R700)
@@ -126,7 +128,8 @@ How it works now: one host thread plays all three cores. The cores take turns. A
 - **Controls:** Android's buttons and sticks go into `core/os/pad.h` from the screen's thread. The game reads them there as the Wii U's GamePad. A press that is shorter than the game's checks still counts once.
 - **Graphics states:** a game keeps several sets of settings in its memory. While one is in use, `gpu.cpp` writes every changed register into it, as the console's chip does.
 - **What we cannot draw yet** ends the run with its name. For real games, the option `skip` leaves it out instead, counts it, and lists it at the end: nothing is hidden.
-- **Sound:** `core/os/sound.cpp` has its own thread of the console, which makes a piece of sound every 3 ms, moves voices on and calls the program. It does not mix or play yet.
+- **Sound:** `core/os/sound.cpp` has its own thread of the console, which makes a piece of sound every 3 ms, moves voices on and calls the program. It unpacks, resamples, filters and mixes them (32,000 samples in a second), runs the program's effects one piece later as on the console, and makes 48,000 samples in a second.
+  `core/os/speaker.h` keeps 50 ms of finished sound waiting for the device's speaker, and plays it up to half a percent faster or slower to keep that amount. The app plays it with Android's AAudio. Only the TV's sound is played.
 - **Reading what was drawn:** a drawing stays in the graphics chip's memory. If a program reads that place as a texture, it gets the drawing, as long as the
   console's memory there has not changed. Reading it in another size or format is refused by name for now.
 

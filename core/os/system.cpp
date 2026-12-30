@@ -40,6 +40,7 @@ uint64_t System::now() const {
 void System::rest() {
   const Doing doing(Work::Idle);
   const auto since = std::chrono::steady_clock::now();
+  graphicsNews(true);  // from here on, only this thread uses the graphics
   while (pause_ && error_.empty()) {
     if (whileResting) if (std::string e = whileResting(); !e.empty()) return fail(e);
     std::unique_lock hold(restLock_);
@@ -185,6 +186,7 @@ void System::call(Thread& t, uint32_t function, uint32_t a, uint32_t b, const ch
 // --- timers ----------------------------------------------------------------------------------------
 
 void System::timers() {
+  graphicsNews(false);
   const uint64_t time = now();
   for (auto& t : threads_)
     if (t->waiting && t->wakeAt && t->wakeAt <= time) { wake(*t, ++order_); t->timedOut = true; show(*t); }

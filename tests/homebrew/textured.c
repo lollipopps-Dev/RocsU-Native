@@ -89,6 +89,7 @@ static void start3d(u32* c, u32* d, u32 w, u32 h, f32 r, f32 g, f32 b) {
   GX2SetCullOnlyControl(0, 0, 1);
   GX2SetAttribBuffer(0, sizeof cube, sizeof *cube, cube);
 }
+extern void GX2SetupContextStateEx(void*, int), GX2SetContextState(void*);
 static void draw(f32 c, f32 s) {
   GX2SetDefaultState();
   GX2SetFetchShader(fetchShader); GX2SetShaderModeEx(0, 48, 64, 0, 0, 200, 192); GX2SetVertexShader(vertexShader); GX2SetPixelShader(pixelShader);
@@ -101,6 +102,20 @@ static void draw(f32 c, f32 s) {
   /* everything */
   start3d(color, depth, W, H, .02f, .07f, .16f);
   static const f32 places[3][2] = {{-.71875f, .3f}, {-.25f, -.2f}, {.234375f, .3f}};  /* 180,252  480,432  790,252 */
+#ifdef HEAVY  /* to measure speed: as much work as in a real game. Not a picture to compare */
+  static Vertex many[1512] __attribute__((aligned(64))); static u8 states[2][0xA100] __attribute__((aligned(256))); static int ready;
+  if (!ready++) { for (int k = 0; k < 1512; k++) many[k] = cube[k % 36]; for (int k = 0; k < 2; k++) GX2SetupContextStateEx(states[k], 0); }
+  for (int k = 0; k < 180; k++) {
+    if (k % 15 == 0) {
+      GX2SetContextState(states[k / 15 & 1]); GX2SetColorBuffer(color, 0); GX2SetDepthBuffer(depth); GX2SetViewport(0, 0, W, H, 0, 1); GX2SetScissor(0, 0, W, H);
+      GX2SetFetchShader(fetchShader); GX2SetShaderModeEx(0, 48, 64, 0, 0, 200, 192); GX2SetVertexShader(vertexShader); GX2SetPixelShader(pixelShader); GX2SetPixelSampler(samplers[0], 0);
+      GX2SetAttribBuffer(0, sizeof many, sizeof *many, many);
+    }
+    view(.0125f, -.0125f, places[k % 3][0], -1 / 90.f, .025f, -1 / 90.f, places[k % 3][1], -.05f, 20 / 64.f, .5f, c, s);
+    GX2SetPixelTexture(textures[k % 3], 0); GX2DrawEx(4, 1512, 0, 1);
+  }
+  GX2SetContextState(0);
+#endif
   for (int k = 0; k < 3; k++) {
     view(.125f, -.125f, places[k][0], -1 / 9.f, .25f, -1 / 9.f, places[k][1], -.05f, 20 / 64.f, .5f, c, s);
     GX2SetPixelTexture(textures[k], 0); GX2DrawEx(4, 36, 0, 1);
