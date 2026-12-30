@@ -5,6 +5,23 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.10 (build 23)
+
+Captain Toad: Treasure Tracker can be **seen and played** on a Thor Max since 0.0.9-f: Lollipopps-Dev finished the first challenge. Two things were wrong: the colors, and the speed. This version works on both.
+
+**You do not need to build your games again** if you built them with 0.0.9-d, e or f.
+
+- **Colors:** a game can ask the console to change its finished picture to the kind of colors that a TV expects (sRGB). RocsU did not do that. Such a picture looks too dark, with too much contrast. Now it is done
+- **Speed:** RocsU read the whole memory of every picture again and again, many times for each picture on the screen, only to see if it had changed. Now it listens when the game says what it changed, and otherwise looks at small parts. In our test with one large picture, this reads less than a tenth of the memory
+- **Speed:** less waiting for the graphics chip when a game sends its work in many small parts
+- **New in the log:** where the time goes, for example game code, textures or waiting. With this we can find the next slow part
+- **Still missing:** sound
+
+Please play for a minute, press Back and choose "Share log". Please also say if the colors look right now, and if it is faster.
+
+**Tested:** on Linux, with our own test programs. The colors are compared with calculated pictures.
+**Not tested:** Captain Toad with this version, and this version on a handheld. We do not know yet how much faster it is, or if it reaches full speed.
+
 ## 0.0.9-f (build 22)
 
 With 0.0.9-e on a Thor Max, 83 of every 100 drawings of Captain Toad: Treasure Tracker were made (before: 14 of 100). The rest had one cause, and this version repairs it. There is also a menu inside the game now.

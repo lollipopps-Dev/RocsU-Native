@@ -1,3 +1,4 @@
+#include "../../core/timing.h"
 #include "vulkan.h"
 #include <atomic>
 #include <dlfcn.h>
@@ -93,7 +94,7 @@ class Vulkan final : public VulkanRenderer {
   std::string clear(const Target& color, const float* rgba, const Target& depth, const float* depthValue, const uint32_t* stencilValue) override;
   std::string copy(const Target& from, const Target& to) override;
   std::string draw(const Draw& d) override;
-  std::string show(const Target& color, bool gamepad, uint32_t width, uint32_t height) override;
+  std::string show(const Target& color, bool gamepad, uint32_t width, uint32_t height, bool srgb) override;
   std::string swap() override;
   void forget(uint64_t texture) override;
   std::string finish() override;
@@ -116,7 +117,7 @@ class Vulkan final : public VulkanRenderer {
   std::string check(VkResult r, const char* what);
   std::string allocate(const VkMemoryRequirements& need, VkMemoryPropertyFlags kind, Memory& out);
   std::string makeBuffer(VkDeviceSize size, VkBufferUsageFlags use, Buffer& out);
-  std::string makeImage(uint32_t width, uint32_t height, Pixels pixels, Image& out);
+  std::string makeImage(uint32_t width, uint32_t height, Pixels pixels, Image& out, VkFormat format = VK_FORMAT_UNDEFINED);
   void destroy(Buffer& b) { vk.DestroyBuffer(device_, b.buffer, nullptr); vk.FreeMemory(device_, b.memory.memory, nullptr); b = {}; }
   void destroy(Image& i) { for (auto& [order, v] : i.views) vk.DestroyImageView(device_, v, nullptr); vk.DestroyImageView(device_, i.view, nullptr); vk.DestroyImage(device_, i.image, nullptr); vk.FreeMemory(device_, i.memory.memory, nullptr); i = {}; }
   std::string begin();                              // commands can be recorded after this
@@ -160,14 +161,17 @@ class Vulkan final : public VulkanRenderer {
   std::map<uint64_t, Image> textures_;              // by Texture::id
   std::map<std::string, VkSampler> samplers_;
   std::vector<VkDescriptorImageInfo> looks_;        // of the draw that is being recorded
-  Frame frames_[3];
+  static constexpr uint32_t LISTS = 6;  // a program may end several lists for one picture. With too few, we would wait for the chip
+  Frame frames_[LISTS];
   int frame_ = 0;
   bool recording_ = false, rendering_ = false;
   std::vector<Target> renderingColors_;
   Target renderingDepth_;
   std::map<uint32_t, Image> pictures_;              // by address in the program's memory
   std::map<std::string, Way> pipelines_;
+  std::map<VkFormat, bool> mixes_;  // can the chip mix the points of such textures?
   Image tv_, gamepad_;
+  Image between_[2];  // on the way to the TV and the GamePad, for changing to sRGB or back
   std::string complaints_, about_;
   uint32_t swaps_ = 0, shown_ = 0;
 
@@ -313,7 +317,7 @@ Vulkan::~Vulkan() {
     for (auto& [address, i] : pictures_) destroy(i);
     for (auto& [id, i] : textures_) destroy(i);
     for (auto& [key, x] : samplers_) vk.DestroySampler(device_, x, nullptr);
-    destroy(tv_); destroy(gamepad_);
+    destroy(tv_); destroy(gamepad_); destroy(between_[0]); destroy(between_[1]);
     for (auto& [key, p] : pipelines_) vk.DestroyPipeline(device_, p.pipeline, nullptr);
     for (Frame& f : frames_) {
       for (Buffer& b : f.data) destroy(b);
@@ -355,9 +359,9 @@ std::string Vulkan::makeBuffer(VkDeviceSize size, VkBufferUsageFlags use, Buffer
   TRY(allocate(need, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, out.memory));
   return check(vk.BindBufferMemory(device_, out.buffer, out.memory.memory, 0), "placing a buffer");
 }
-std::string Vulkan::makeImage(uint32_t width, uint32_t height, Pixels pixels, Image& out) {
+std::string Vulkan::makeImage(uint32_t width, uint32_t height, Pixels pixels, Image& out, VkFormat format) {
   out.width = width; out.height = height; out.pixels = pixels;
-  out.format = formatOf(pixels);
+  out.format = format ? format : formatOf(pixels);
   const bool color = colorFormat(pixels);
   out.aspect = color ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_DEPTH_BIT | (out.format == VK_FORMAT_D32_SFLOAT_S8_UINT ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
   VkFormatProperties can;
@@ -378,7 +382,7 @@ std::string Vulkan::makeImage(uint32_t width, uint32_t height, Pixels pixels, Im
   TRY(allocate(need, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, out.memory));
   TRY(check(vk.BindImageMemory(device_, out.image, out.memory.memory, 0), "placing a picture"));
   VkImageViewCreateInfo v{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-  v.image = out.image; v.viewType = VK_IMAGE_VIEW_TYPE_2D; v.format = viewOf(pixels);
+  v.image = out.image; v.viewType = VK_IMAGE_VIEW_TYPE_2D; v.format = format ? format : viewOf(pixels);
   v.subresourceRange = {out.aspect, 0, 1, 0, 1};
   TRY(check(vk.CreateImageView(device_, &v, nullptr, &out.view), "looking at a picture"));
   // The program has not drawn here yet. Black, so that it is the same every time.
@@ -394,6 +398,7 @@ std::string Vulkan::makeImage(uint32_t width, uint32_t height, Pixels pixels, Im
 
 std::string Vulkan::waitFor(Frame& f) {
   if (!f.running) return "";
+  const Doing doing(Work::Chip);
   const VkResult r = vk.WaitForFences(device_, 1, &f.done, VK_TRUE, 5'000'000'000ull);
   if (r == VK_TIMEOUT) return "graphics: the graphics chip did not finish in 5 seconds";
   TRY(check(r, "waiting for the graphics chip"));
@@ -430,7 +435,7 @@ std::string Vulkan::submit(VkSemaphore wait, VkSemaphore signal) {
   if (signal) s.signalSemaphoreCount = 1, s.pSignalSemaphores = &signal;
   TRY(check(vk.QueueSubmit(queue_, 1, &s, f.done), "sending work to the graphics chip"));
   f.running = true;
-  frame_ = (frame_ + 1) % 3;
+  frame_ = (frame_ + 1) % LISTS;
   return "";
 }
 std::string Vulkan::finish() { return submit(VK_NULL_HANDLE, VK_NULL_HANDLE); }
@@ -728,9 +733,13 @@ std::string Vulkan::prepareTexture(const TextureUse& u, VkDescriptorImageInfo& o
   }
   const bool whole = u.texture && (u.texture->numbers == Form::Uint || u.texture->numbers == Form::Sint);
   if ((u.sampler.larger || u.sampler.smaller || u.sampler.levels == 2) && !whole) {
-    VkFormatProperties can;
-    vk.GetPhysicalDeviceFormatProperties(chip_, i->format, &can);
-    if (!(can.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) {
+    const auto [known, fresh] = mixes_.try_emplace(i->format, false);
+    if (fresh) {
+      VkFormatProperties can;
+      vk.GetPhysicalDeviceFormatProperties(chip_, i->format, &can);
+      known->second = can.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    }
+    if (!known->second) {
       if (!rougher || !rougher("this chip takes the nearest point of a texture of Vulkan format " + std::to_string(i->format) + ", and does not mix")) return "graphics: this chip cannot mix the points of a texture of Vulkan format " + std::to_string(i->format);
       Sampler simple = u.sampler;
       simple.larger = simple.smaller = simple.slanted = 0; simple.levels = std::min<uint8_t>(simple.levels, 1);
@@ -775,6 +784,7 @@ std::string Vulkan::pipeline(const Draw& d, Way& out) {
   for (const Attribute& a : d.attributes) add(a);
   Way& p = pipelines_[key];
   if (p.pipeline) { out = p; return ""; }
+  const Doing doing(Work::Shaders);
   TRY(setLayout(0, *d.vertexShader, p.sets[0]));
   TRY(setLayout(1, *d.pixelShader, p.sets[1]));
   VkPipelineLayout& layout = layouts_[{p.sets[0], p.sets[1]}];
@@ -947,7 +957,7 @@ static VkImageBlit whole(uint32_t w, uint32_t h, VkOffset2D at, uint32_t toW, ui
   return b;
 }
 
-std::string Vulkan::show(const Target& color, bool gamepad, uint32_t width, uint32_t height) {
+std::string Vulkan::show(const Target& color, bool gamepad, uint32_t width, uint32_t height, bool srgb) {
   TRY(begin());
   endRendering();
   Image* from;
@@ -962,7 +972,27 @@ std::string Vulkan::show(const Target& color, bool gamepad, uint32_t width, uint
   to(*from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
   to(screen, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
   const VkImageBlit b = whole(from->width, from->height, {0, 0}, width, height);
-  vk.CmdBlitImage(commands(), from->image, from->layout, screen.image, screen.layout, 1, &b, smooth ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+  // The console draws the picture onto the screen's buffer. So sRGB is unpacked when reading, and packed when the buffer holds sRGB. Our own pictures
+  // hold the packed numbers and do not know it. If only one side is sRGB, the numbers must change: Vulkan does that when it copies to or from an sRGB image.
+  const bool packed = color.pixels == Pixels::Rgba8Srgb;
+  if (packed == srgb) { vk.CmdBlitImage(commands(), from->image, from->layout, screen.image, screen.layout, 1, &b, smooth ? VK_FILTER_LINEAR : VK_FILTER_NEAREST); return ""; }
+  Image& between = between_[gamepad];
+  const uint32_t w = packed ? from->width : width, h = packed ? from->height : height;
+  if (between.image && (between.width != w || between.height != h)) { frames_[frame_].old.push_back(between); between = {}; }
+  if (!between.image) TRY(makeImage(w, h, Pixels::Rgba8, between, VK_FORMAT_R8G8B8A8_SRGB));
+  to(between, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+  const Image& first = packed ? *from : between;
+  if (!packed) {
+    vk.CmdBlitImage(commands(), from->image, from->layout, between.image, between.layout, 1, &b, smooth ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+    to(between, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+  }
+  Image& second = packed ? between : screen;
+  const VkImageCopy same{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, {w, h, 1}};  // the numbers as they are
+  vk.CmdCopyImage(commands(), first.image, first.layout, second.image, second.layout, 1, &same);
+  if (packed) {
+    to(between, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    vk.CmdBlitImage(commands(), between.image, between.layout, screen.image, screen.layout, 1, &b, smooth ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+  }
   return "";
 }
 
@@ -1014,6 +1044,7 @@ std::string Vulkan::makeSwapchain() {
   return "";
 }
 std::string Vulkan::present() {
+  const Doing doing(Work::Chip);
   std::lock_guard hold(queueLock_);
   if (!surface_ || !tv_.image) return finish();
   uint32_t n = 0;

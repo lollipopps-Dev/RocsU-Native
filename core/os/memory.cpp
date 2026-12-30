@@ -117,15 +117,16 @@ static void copy(System& o, Thread& t) { if (o.range(arg(t, 0), arg(t, 2)) && o.
 static void fill(System& o, Thread& t) { if (o.range(arg(t, 0), arg(t, 2))) memset(o.mem + arg(t, 0), int(arg(t, 1)), arg(t, 2)); }
 // The console must move data between its caches and memory by hand. Here every core sees the same memory at once.
 static void nothingToDo(System&, Thread&) {}
+static void written(System& o, Thread& t) { o.touched(arg(t, 0), arg(t, 1)); }  // but it tells us what the program has changed
 
 const System::Function MEMORY_FUNCTIONS[] = {
-  {"memcpy", copy}, {"memmove", copy}, {"memset", fill}, {"OSBlockMove", copy}, {"OSBlockSet", fill},
+  {"memcpy", copy}, {"memmove", copy}, {"memset", fill}, {"OSBlockMove", [](System& o, Thread& t) { copy(o, t); if (arg(t, 3)) o.touched(arg(t, 0), arg(t, 2)); }}, {"OSBlockSet", fill},
   {"DCZeroRange", [](System& o, Thread& t) {  // whole cache lines
     const uint32_t from = arg(t, 0) & ~31u;
     const uint64_t end = (uint64_t(arg(t, 0)) + arg(t, 1) + 31) & ~31ull;
     if (arg(t, 1) && o.range(from, end - from)) memset(o.mem + from, 0, size_t(end - from));
   }},
-  {"DCFlushRange", nothingToDo}, {"DCFlushRangeNoSync", nothingToDo}, {"DCInvalidateRange", nothingToDo}, {"DCStoreRange", nothingToDo},
+  {"DCFlushRange", written}, {"DCFlushRangeNoSync", written}, {"DCInvalidateRange", written}, {"DCStoreRange", written},
   {"OSMemoryBarrier", nothingToDo}, {"OSCoherencyBarrier", nothingToDo},
   {"OSIsAddressRangeDCValid", [](System&, Thread& t) { answer(t, 1); }},
 

@@ -33,6 +33,11 @@ static f32 wave(f32 t) {  /* a sine; t counts whole turns */
 
 static void show(void) { GX2CopyColorBufferToScanBuffer(color, 1); GX2CopyColorBufferToScanBuffer(color, 4); GX2SwapScanBuffers(); GX2Flush(); }
 
+#ifdef SRGB
+#define SCREEN 0x41A  /* the TV and the GamePad get sRGB, so the plain picture must be changed */
+#else
+#define SCREEN 0x1A
+#endif
 static void begin(void) {
   u32 size = 0, more = 0, mem2 = MEMGetBaseHeapHandle(1);
   u32 room = ROOM << 20; void* block = MEMAllocFromExpHeapEx(mem2, room, 64);
@@ -40,8 +45,8 @@ static void begin(void) {
   heap = MEMCreateExpHeapEx(block, room, 0);
   static u32 arguments[] = {0}; GX2Init(arguments);
   GX2CalcTVSize(3, 0x1A, 2, &size, &more); if (size != W * H * 4 * 2) FAIL("TV size %u\n", size);
-  GX2SetTVBuffer(get(size, 4096), size, 3, 0x1A, 2);
-  GX2CalcDRCSize(1, 0x1A, 2, &size, &more); GX2SetDRCBuffer(get(size, 4096), size, 1, 0x1A, 2);
+  GX2SetTVBuffer(get(size, 4096), size, 3, SCREEN, 2);
+  GX2CalcDRCSize(1, 0x1A, 2, &size, &more); GX2SetDRCBuffer(get(size, 4096), size, 1, SCREEN, 2);
   GX2SetTVScale(W, H); GX2SetDRCScale(W, H); GX2SetTVEnable(1); GX2SetDRCEnable(1); GX2SetSwapInterval(1);
 
   surface(color, 0x1A, 2 | 1); surface(depth, 0x80E, 4);

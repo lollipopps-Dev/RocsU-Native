@@ -79,6 +79,7 @@ void move(System& o, Thread& t, bool write) {  // client, command, memory, size 
   const int64_t n = write ? h->file->write(h->at, o.mem + buffer, size_t(size)) : h->file->read(h->at, o.mem + buffer, size_t(size));
   if (n < 0) return done(o, t, FileError::Media, arg(t, 7));
   h->at += uint64_t(n);
+  if (!write) o.touched(buffer, uint64_t(n));
   done(o, t, FileError::None, 0);
   answer(t, uint32_t(uint64_t(n) / one));  // how many whole ones
 }

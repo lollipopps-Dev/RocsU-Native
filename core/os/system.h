@@ -88,6 +88,7 @@ class System {
   void fail(const std::string& why) { if (error_.empty()) error_ = why; }
   void exit(int code) { exited_ = true; exitCode_ = code; }
   bool range(uint32_t a, uint64_t size) { if (a + size <= 1ull << 32) return true; fail("a memory function got a size that is too large"); return false; }
+  void touched(uint32_t address, uint64_t bytes);  // this memory has changed, and the graphics chip should see it
   void message(const std::string& s);
   std::string text(uint32_t a, size_t most = 4096) const;
 

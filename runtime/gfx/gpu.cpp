@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include "../../core/ppc/state.h"
+#include "../../core/timing.h"
 #include "../../core/translator/sha256.h"
 #include "registers.h"
 #include "tiling.h"
@@ -116,7 +117,7 @@ std::string Gpu::skipped() const {
 }
 
 std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
-  if (!depth) batch_++;
+  const Doing doing(Work::Commands);
   if (depth > 8) return "display lists call each other without an end";
   while (left) {
     if (*p == FILLER) { p++; left--; continue; }
@@ -166,14 +167,16 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
       case OUR_SWAP:
         e = renderer_.swap();
         swaps_++;
+        samples_++;
+        if (swaps_ % 64 == 0) std::erase_if(looks_, [&](const auto& l) { return l.second.usedAt + 600 < swaps_; });
         std::erase_if(textures_, [&](const auto& t) { const bool old = t.second.usedAt + 120 < swaps_; if (old && t.second.texture) renderer_.forget(t.second.texture->id); return old; });  // not used for two seconds
         break;
       case OUR_SHOW: {
         const Target t{a[0], a[1], a[2], Pixels(a[3]), a[5]};
         if (a[4] & ~5u) e = notYet("a scan target of number " + hex(a[4]));
         else if (t.pixels == Pixels::None) e = badTarget(t, false);
-        else if (a[4] & 1) e = renderer_.show(t, false, tvWidth, tvHeight);
-        if (e.empty() && a[4] & 4) e = renderer_.show(t, true, 854, 480);
+        else if (a[4] & 1) shown = int(t.pixels), e = renderer_.show(t, false, tvWidth, tvHeight, tvSrgb);
+        if (e.empty() && a[4] & 4) e = renderer_.show(t, true, 854, 480, gamepadSrgb);
         leaveOut(e);
         break;
       }
@@ -266,6 +269,7 @@ std::string Gpu::readFetchShader(VertexState& state, std::vector<Input>& inputs)
   }
 }
 void Gpu::collect(Draw& d, const std::vector<Input>& inputs, uint32_t lowest, uint32_t number) {
+  const Doing doing(Work::Vertices);
   for (const Input& in : inputs) {
     uint32_t& stride = in.to.perInstance ? d.instanceStride : d.stride;
     d.attributes.push_back(in.to);
@@ -283,8 +287,10 @@ void Gpu::collect(Draw& d, const std::vector<Input>& inputs, uint32_t lowest, ui
       const uint64_t from = uint64_t(a.perInstance ? v / in.every : lowest + v) * in.stride + in.offset;
       if (from + in.bytes > in.size || in.buffer + from + in.bytes > 1ull << 32) continue;  // outside of the buffer: zero
       uint8_t* to = &all[size_t(v) * stride + a.offset];
-      memcpy(to, mem_ + in.buffer + from, in.bytes);
-      for (uint32_t k = 0; k + unit <= in.bytes; k += unit) std::reverse(to + k, to + k + unit);
+      const uint8_t* p = mem_ + in.buffer + from;
+      if (unit == 4) for (uint32_t k = 0; k + 4 <= in.bytes; k += 4) { uint32_t w; memcpy(&w, p + k, 4); w = __builtin_bswap32(w); memcpy(to + k, &w, 4); }
+      else if (unit == 2) for (uint32_t k = 0; k + 2 <= in.bytes; k += 2) { uint16_t w; memcpy(&w, p + k, 2); w = __builtin_bswap16(w); memcpy(to + k, &w, 2); }
+      if (const uint32_t done = unit == 1 ? 0 : in.bytes / unit * unit; done < in.bytes) memcpy(to + done, p + done, in.bytes - done);
     }
   }
 }
@@ -310,6 +316,7 @@ std::string Gpu::shader(uint32_t start, const char* kind, VertexState* vertex, P
   std::unique_ptr<Shader>& s = p->forms[key];
   if (const auto known = p->errors.find(key); known != p->errors.end()) return known->second;
   if (!s) {
+    const Doing doing(Work::Shaders);
     s = std::make_unique<Shader>();
     s->name = p->name;
     if (std::string e = vertex ? translateVertexShader(p->code.data(), size, *vertex, *s) : translatePixelShader(p->code.data(), size, *pixel, *s); !e.empty()) { s.reset(); return p->errors[key] = e + ". It is the " + kind + " shader " + p->name; }
@@ -320,6 +327,7 @@ std::string Gpu::shader(uint32_t start, const char* kind, VertexState* vertex, P
 
 // A quick fingerprint of memory, only to see whether it changed.
 uint64_t Gpu::printOf(uint32_t address, uint32_t bytes) {
+  looked += bytes;
   uint64_t h[4] = {1, 2, 3, 4};
   const uint8_t* p = mem_ + address;
   auto mix = [](uint64_t& to, uint64_t v) { to = (to ^ v) * 0x9E3779B97F4A7C15ull; to ^= to >> 29; };
@@ -328,6 +336,36 @@ uint64_t Gpu::printOf(uint32_t address, uint32_t bytes) {
   for (; k < bytes; k++) mix(h[0], p[k]);
   mix(h[0], h[1]); mix(h[2], h[3]); mix(h[0], h[2]);
   return h[0];
+}
+void Gpu::touched(uint32_t address, uint64_t bytes) {
+  if (!bytes) return;
+  if (bytes >= 64u << 20) { samples_++; return; }  // "everything": that says nothing. Look at a part of each picture again
+  if (touches_.empty()) touches_.resize(1 << 20), rough_.resize(1 << 12);
+  touch_++;
+  for (uint64_t k = address >> 12, end = std::min<uint64_t>((address + bytes - 1) >> 12, (1 << 20) - 1); k <= end; k++) touches_[k] = rough_[k >> 8] = touch_;
+}
+uint64_t Gpu::memoryVersion(uint32_t address, uint32_t bytes) {
+  constexpr uint32_t SMALL = 4096, PLACES = 64;
+  if (!bytes) return 0;
+  Look& l = looks_[{address, bytes}];
+  l.usedAt = swaps_;
+  bool all = !l.version;
+  if (!all && l.seen != touch_ && !touches_.empty()) for (uint64_t k = address >> 12, end = (uint64_t(address) + bytes - 1) >> 12; k <= end && !all;) {
+    if (rough_[k >> 8] <= l.seen) k = (k | 255) + 1;  // nothing in this whole MB
+    else all = touches_[k++] > l.seen;
+  }
+  const bool look = all || l.sampledAt != samples_;
+  l.seen = touch_; l.sampledAt = samples_;
+  if (!look) return l.version;
+  const Doing doing(Work::Memory);
+  uint64_t few = 0;
+  if (bytes > SMALL) for (uint32_t k = 0; k < PLACES; k++) few = few * 31 + printOf(address + (uint32_t(uint64_t(bytes - 32) * k / (PLACES - 1)) & ~7u), 32);
+  all |= bytes <= SMALL || few != l.few || (swaps_ + (address >> 8)) % 64 == 0;  // all of it once a second, but not everything in the same picture
+  if (!all) return l.version;
+  const uint64_t print = printOf(address, bytes);
+  if (!l.version || print != l.print) l.version = ++memoryVersions_;
+  l.print = print; l.few = few;
+  return l.version;
 }
 static uint32_t bytesOf(const Target& t) { const ColorFormat* c = colorFormat(t.pixels); return uint32_t(std::min<uint64_t>(uint64_t(t.width) * t.height * (c ? c->bytes : t.pixels == Pixels::Depth16 ? 2 : t.pixels == Pixels::Depth32Stencil8 ? 8 : 4), (1ull << 32) - t.address)); }
 void Gpu::drawnOn(const Target& t) {
@@ -343,8 +381,7 @@ void Gpu::drawnOn(const Target& t) {
   }
   Drawn& d = drawn_[t.address];
   d.version = ++versions_;
-  if (d.target == t && d.lookedAt == batch_) return;
-  d.target = t; d.print = printOf(t.address, bytesOf(t)); d.lookedAt = batch_;
+  d.target = t; d.memory = memoryVersion(t.address, bytesOf(t));
 }
 // What the program drew in this part of the memory, and what is still valid.
 std::vector<Gpu::Drawn*> Gpu::drawnIn(uint32_t address, uint32_t bytes) {
@@ -352,10 +389,7 @@ std::vector<Gpu::Drawn*> Gpu::drawnIn(uint32_t address, uint32_t bytes) {
   for (auto it = drawn_.lower_bound(address > 1u << 26 ? address - (1u << 26) : 0); bytes && it != drawn_.end() && it->first < uint64_t(address) + bytes;) {
     Drawn& d = it->second;
     if (uint64_t(it->first) + bytesOf(d.target) <= address) { ++it; continue; }
-    if (d.lookedAt != batch_) {
-      if (printOf(it->first, bytesOf(d.target)) != d.print) { it = drawn_.erase(it); continue; }  // something else is there now
-      d.lookedAt = batch_;
-    }
+    if (memoryVersion(it->first, bytesOf(d.target)) != d.memory) { it = drawn_.erase(it); continue; }  // something else is there now
     all.push_back(&d);
     ++it;
   }
@@ -416,16 +450,14 @@ std::string Gpu::texture(uint32_t stage, const Sampling& s, const Draw& d, Textu
   if (std::string e = drawnParts(info, d, use); !e.empty() || use.drawn.address) return e;
   Kept& k = textures_[{r[0], r[1], r[2], r[3], r[4] & 0xF000FFFF, r[5] & 0x3FFFFFFF, s.compares, 0}];
   k.usedAt = swaps_;
-  if (k.lookedAt != batch_ || !k.texture) {
-    k.lookedAt = batch_;
-    const uint64_t print = printOf(info.address, info.bytes), smaller = printOf(info.smaller, info.smallerBytes);
-    if (!k.texture || print != k.print || smaller != k.smallerPrint) {
-      if (k.texture) renderer_.forget(k.texture->id);
-      k.texture = std::make_unique<Texture>();
-      k.texture->id = nextTexture_++;
-      k.print = print; k.smallerPrint = smaller;
-      if (std::string e = loadTexture(mem_, info, s.compares, *k.texture); !e.empty()) { k.texture.reset(); return e; }
-    }
+  const uint64_t memory = memoryVersion(info.address, info.bytes), smaller = memoryVersion(info.smaller, info.smallerBytes);
+  if (!k.texture || memory != k.memory || smaller != k.smallerMemory) {
+    const Doing doing(Work::Textures);
+    if (k.texture) renderer_.forget(k.texture->id);
+    k.texture = std::make_unique<Texture>();
+    k.texture->id = nextTexture_++;
+    k.memory = memory; k.smallerMemory = smaller;
+    if (std::string e = loadTexture(mem_, info, s.compares, *k.texture); !e.empty()) { k.texture.reset(); return e; }
   }
   use.texture = k.texture.get();
   return "";
@@ -529,6 +561,7 @@ std::string Gpu::copy(const uint32_t* a) {
     if (at + unit > to.size) return "a copy to points outside of the picture";
     memcpy(mem_ + to.at + at, &all[(size_t(y) * w + x) * unit], unit);
   }
+  touched(to.at, to.size);
   return "";
 }
 
@@ -671,7 +704,7 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
     if (u.drawn.address == d.depth.address) return notYet("reading the depth that it is drawing on");
     for (const Canvas& c : d.colors) if (u.drawn.address == c.target.address) return notYet("reading the picture that it is drawing on");
   }
-  if (std::string e = renderer_.draw(d); !e.empty()) return e;
+  { const Doing doing(Work::Drawing); if (std::string e = renderer_.draw(d); !e.empty()) return e; }
   draws++;
   for (const Canvas& c : d.colors) if (c.target.address) drawnOn(c.target);
   if (d.depth.address && (d.depthWrite || d.stencil)) drawnOn(d.depth);
@@ -723,7 +756,7 @@ class Recorder : public Renderer {
     line_(s);
     return "";
   }
-  std::string show(const Target& c, bool gamepad, uint32_t w, uint32_t h) override { line_("show " + text(c) + (gamepad ? " on the GamePad " : " on the TV ") + std::to_string(w) + "x" + std::to_string(h)); return ""; }
+  std::string show(const Target& c, bool gamepad, uint32_t w, uint32_t h, bool srgb) override { line_("show " + text(c) + (gamepad ? " on the GamePad " : " on the TV ") + std::to_string(w) + "x" + std::to_string(h) + (srgb ? " as sRGB" : "")); return ""; }
   std::string copy(const Target& from, const Target& to) override { line_("copy " + text(from) + " to " + text(to)); return ""; }
   void forget(uint64_t) override {}
   std::string swap() override { line_("swap"); return ""; }

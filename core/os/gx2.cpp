@@ -124,7 +124,14 @@ void setTv(System& o, Thread& t) {
   flush(o);
   o.gx2->gpu.tvWidth = TV[mode].width;
   o.gx2->gpu.tvHeight = TV[mode].height;
+  o.gx2->gpu.tvSrgb = arg(t, 3) & 0x400;
 }
+void setGamepad(System& o, Thread& t) {
+  if (!ready(o)) return;
+  flush(o);
+  o.gx2->gpu.gamepadSrgb = arg(t, 3) & 0x400;
+}
+void invalidate(System& o, Thread& t) { if (arg(t, 0) & 0x40) o.touched(arg(t, 1), arg(t, 2)); }  // the processor's cache
 
 // --- pictures to draw on ---------------------------------------------------------------------------
 
@@ -627,12 +634,12 @@ void writeNoTime(System& o, Thread& t) { wr64(o.mem, arg(t, 0), ~0ull); }  // "n
 
 const System::Function GX2_FUNCTIONS[] = {
   {"GX2Init", init}, {"GX2Shutdown", [](System& o, Thread& t) { if (o.gx2) drawDone(o, t); }},
-  {"GX2CalcTVSize", tvSize}, {"GX2CalcDRCSize", gamepadSize}, {"GX2SetTVBuffer", setTv}, {"GX2SetDRCBuffer", nothing},
+  {"GX2CalcTVSize", tvSize}, {"GX2CalcDRCSize", gamepadSize}, {"GX2SetTVBuffer", setTv}, {"GX2SetDRCBuffer", setGamepad},
   {"GX2SetTVEnable", nothing, true}, {"GX2SetDRCEnable", nothing, true}, {"GX2SetTVScale", nothing, true}, {"GX2SetDRCScale", nothing, true},
   {"GX2GetSystemTVScanMode", always<7>}, {"GX2GetSystemTVAspectRatio", always<1>}, {"GX2GetSystemDRCMode", always<1>},
   {"GX2SetSwapInterval", [](System& o, Thread& t) { if (ready(o)) o.gx2->swapInterval = std::min(arg(t, 0), 20u); }}, {"GX2GetSwapInterval", [](System& o, Thread& t) { if (ready(o)) answer(t, o.gx2->swapInterval); }},
   {"GX2GetSwapStatus", swapStatus}, {"GX2SwapScanBuffers", swap}, {"GX2WaitForVsync", waitForVsync}, {"GX2WaitForFlip", waitForFlip},
-  {"GX2CopyColorBufferToScanBuffer", showColor}, {"GX2Flush", flushCall}, {"GX2DrawDone", drawDone}, {"GX2Invalidate", nothing},  // memory is read when a draw is carried out, so nothing old is kept
+  {"GX2CopyColorBufferToScanBuffer", showColor}, {"GX2Flush", flushCall}, {"GX2DrawDone", drawDone}, {"GX2Invalidate", invalidate},
   {"GX2CalcSurfaceSizeAndAlignment", surfaceSize}, {"GX2InitColorBufferRegs", colorRegisters}, {"GX2InitDepthBufferRegs", depthRegisters}, {"GX2SetColorBuffer", setColor}, {"GX2SetDepthBuffer", setDepth},
   {"GX2ClearColor", clearColor}, {"GX2ClearDepthStencilEx", clearDepth}, {"GX2ClearBuffersEx", clearBoth}, {"GX2SetClearDepthStencil", setClearDepthStencil},
   {"GX2SetDefaultState", defaultState}, {"GX2SetShaderModeEx", [](System& o, Thread& t) { shaderMode(o, t, arg(t, 0)); }},
@@ -667,5 +674,7 @@ const System::Function GX2_FUNCTIONS[] = {
   {"GX2SetTessellation", [](System& o, Thread& t) { set(o, t, VGT_HOS_CNTL, {arg(t, 0) & 3}); }}, {"GX2SetMaxTessellationLevel", [](System& o, Thread& t) { set(o, t, VGT_HOS_MAX_TESS_LEVEL, {bits(real(t, 0))}); }}, {"GX2SetMinTessellationLevel", [](System& o, Thread& t) { set(o, t, VGT_HOS_MIN_TESS_LEVEL, {bits(real(t, 0))}); }},
   {"GX2GetDisplayListWriteStatus", [](System& o, Thread& t) { if (ready(o)) answer(t, o.gx2->display[t.core].at ? 1 : 0); }},
   {nullptr, nullptr}};
+
+void System::touched(uint32_t address, uint64_t bytes) { if (gx2) gx2->gpu.touched(address, bytes); }
 
 }  // namespace rocsu

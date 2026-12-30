@@ -4,6 +4,7 @@
 #include <ctime>
 #include <thread>
 #include "../ppc/decode.h"
+#include "../timing.h"
 #include "../ppc/interpreter.h"
 
 namespace rocsu {
@@ -37,6 +38,7 @@ uint64_t System::now() const {
   return TICKS_PER_SECOND + ticksFromNs(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start_).count()) - rested_);
 }
 void System::rest() {
+  const Doing doing(Work::Idle);
   const auto since = std::chrono::steady_clock::now();
   while (pause_ && error_.empty()) {
     if (whileResting) if (std::string e = whileResting(); !e.empty()) return fail(e);
@@ -235,7 +237,9 @@ std::string System::turn(Thread& t) {
   t.s.reserveValid = 0;  // others ran in between
   for (int calls = 0; calls < most && !turnOver_ && t.ready() && error_.empty() && !exited_; calls++) {
     if (t.s.pc < IMPORT_BASE || t.s.pc >= IMPORT_END) {
+      Timing::change(Work::Game);
       const Stop r = run_(t.s);
+      Timing::change(Work::System);
       if (r == Stop::Limit) return "";
       if (r != Stop::None && r != Stop::Jump) {
         char b[128];
@@ -379,6 +383,7 @@ std::string System::play() {
     for (auto& [a, alarm] : alarms) if (!next || alarm.at < next) next = alarm.at;
     if (!next) return "all threads wait for each other:" + threadList();
     if (!until_.empty()) next = std::min(next, now() + TICKS_PER_SECOND / 10);  // so that we notice when the time is up
+    const Doing doing(Work::Idle);
     if (const uint64_t time = now(); next > time) std::this_thread::sleep_for(std::chrono::nanoseconds((next - time) * 1000000000 / TICKS_PER_SECOND + 1));
   }
   if (error_.empty() && !until_.empty() && !reached_) return "the program ended with " + std::to_string(exitCode_) + " before it reached " + until_;
