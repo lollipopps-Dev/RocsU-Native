@@ -59,11 +59,12 @@ static void unpacking(void) {
 }
 
 int start(void) {
+  const s64 begin = OSGetSystemTime();   /* before the sound starts: the test may be interrupted at any place */
   AXInit(); AXInit();
-  const s64 begin = OSGetSystemTime();
   if (AXRegisterAppFrameCallback(piece)) FAIL("callback\n");
   waitPieces(20);
-  if (pieces * 3 > (u32)(OSGetSystemTime() - begin) / 62156 + 6) FAIL("the sound is too fast\n");
+  const u32 made = pieces;
+  if (made * 3 > (u32)(OSGetSystemTime() - begin) / 62156 + 1) FAIL("the sound is too fast\n");
   if (inside < 20 || AXUserIsProtected() || AXUserEnd() != -3) FAIL("inside %u\n", inside);
   OSReport("pieces: ok\n");
 
