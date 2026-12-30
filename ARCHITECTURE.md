@@ -118,8 +118,9 @@ How it works now: one host thread plays all three cores. The cores take turns. A
   first use (saving them for the next start comes later). Expect stutter on a first play.
 - **Texture layout ("tiling"):** Wii U textures are shuffled in memory. `runtime/gfx/tiling.cpp` (adapted from Cemu, MPL-2.0) knows where every point is;
   `scripts/compare_tiling.sh` compares it with Cemu and decaf-emu. `texture.cpp` turns the chip's registers and the shuffled memory into plain pictures for Vulkan.
-- **When a texture changes:** after each batch of commands, a quick fingerprint of its memory says whether it must be read again. This is simple and safe, and
-  not fast yet: speed comes after correct pictures.
+- **When memory changes:** a program must tell the console when it has written something for the graphics chip (`DCFlushRange`, `GX2Invalidate`). We listen to that and read
+  the memory again then. In between, 64 small places of each picture are looked at once per picture on the screen, and all of it about once a second, in case we missed something.
+- **Colors for the screen:** the program says if the TV gets sRGB. If the finished picture is not sRGB itself, its numbers are changed on the way, as the console does.
 - **Parts of pictures:** a game can paint on one size or one layer of a picture. Each of them is a picture of its own for us, named by its address (`partOf`). When a shader reads the whole
   picture, the drawn parts are copied into it first, but only those that changed.
 - **Controls:** Android's buttons and sticks go into `core/os/pad.h` from the screen's thread. The game reads them there as the Wii U's GamePad. A press that is shorter than the game's checks still counts once.

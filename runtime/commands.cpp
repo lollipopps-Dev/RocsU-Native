@@ -34,6 +34,7 @@
 #include "../core/translator/run.h"
 #include "../core/translator/sha256.h"
 #include "commands.h"
+#include "../core/timing.h"
 #include "gfx/vulkan.h"
 
 namespace rocsu {
@@ -290,6 +291,24 @@ int command(int argc, char** argv, const Host& host) {
     fprintf(stderr, "after %.0f seconds: %llu calls to the system", console.seconds(), (unsigned long long)console.calls());
     if (g) fprintf(stderr, ", %u pictures, %llu draws, %llu left out", vulkan ? vulkan->swaps() : 0, (unsigned long long)g->gpu.draws, (unsigned long long)g->gpu.leftOut);
     fprintf(stderr, "\n");
+    // Where the time went since the last report.
+    static uint64_t spentBefore[int(Work::Count)], lookedBefore; static uint32_t picturesBefore;
+    const uint32_t pictures = vulkan ? vulkan->swaps() : 0;
+    if (g && pictures > picturesBefore) {
+      const uint32_t n = pictures - picturesBefore;
+      double sum = 0;
+      std::string each;
+      for (int k = 0; k < int(Work::Count); k++) {
+        const uint64_t spent = Timing::spent[k];
+        const double ms = Timing::milliseconds(spent - spentBefore[k]) / n;
+        char b[96];
+        snprintf(b, sizeof b, "%s%s %.1f", k ? ", " : "", WORK_NAMES[k], ms);
+        each += b; sum += ms; spentBefore[k] = spent;
+      }
+      const uint64_t looked = g->gpu.looked;
+      fprintf(stderr, "  since then, one picture took %.1f ms: %s. Memory looked at: %.1f MB. The picture for the TV is %s, the TV gets %s colors\n", sum, each.c_str(), double(looked - lookedBefore) / n / 1e6, gfx::name(gfx::Pixels(g->gpu.shown.load())), g->gpu.tvSrgb ? "sRGB" : "plain");
+      lookedBefore = looked; picturesBefore = pictures;
+    }
     if (all && g && g->gpu.leftOut) fprintf(stderr, "Not drawn, because RocsU cannot do it yet:%s\n", g->gpu.skipped().c_str());
   };
   if (host.controls) host.controls({[report] { report(true); }, [&console](bool on) { console.pause(on); }, [&console, vulkan]() -> Host::Numbers {

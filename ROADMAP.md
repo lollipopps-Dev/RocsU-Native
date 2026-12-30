@@ -164,6 +164,10 @@ Not tested on a handheld. Still left out: geometry shaders, stream out, polygons
 memory for several pictures, one after the other, and an old picture was in the way of the new one. In 0.0.9-f the newest picture counts. Tested on Linux: a large and a small picture take turns in the same memory.
 The user also asked for a menu in the game (Back button): it is in 0.0.9-f. Frame rate, picture quality and frame generation are for later, as the user said, and so is putting a save backup back.
 
+**0.0.9-f on the Thor Max (2026-12-30, Captain Toad):** Tested by the user: the game is on the screen, the controls work, and the first challenge was finished. Failed: the colors (too much contrast)
+and the speed (it feels like a quarter of the right speed). Both are worked on in 0.0.10: the change to sRGB for the screen, and no more reading of all picture memory after every batch.
+Tested on Linux only. The log of 0.0.10 says where the time goes; the next work on speed follows from that.
+
 **Decided by the user (2026-12-30):** 0.0.9-f is the last small version of 0.0.9. If the first frame is not there by then, all the rest goes into 0.0.10, and 0.0.10 is only
 released when the game can be seen and moves with the controls.
 

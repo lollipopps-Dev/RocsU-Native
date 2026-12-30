@@ -90,7 +90,7 @@ class Renderer {  // every function returns an error text, or ""
   std::function<bool(const std::string&)> rougher;  // may it do something simpler than the program asked for? It hears what
   virtual std::string clear(const Target& color, const float* rgba, const Target& depth, const float* depthValue, const uint32_t* stencilValue) = 0;
   virtual std::string draw(const Draw& d) = 0;
-  virtual std::string show(const Target& color, bool gamepad, uint32_t width, uint32_t height) = 0;  // copies it to the TV's or the GamePad's picture
+  virtual std::string show(const Target& color, bool gamepad, uint32_t width, uint32_t height, bool srgb = false) = 0;  // copies it to the TV's or the GamePad's picture. srgb: that holds sRGB
   virtual std::string copy(const Target& from, const Target& to) = 0;  // the same size and kind of points
   virtual void forget(uint64_t texture) = 0;  // it will not be used again
   virtual std::string swap() = 0;    // the copied pictures become visible
@@ -104,6 +104,12 @@ class Gpu {
   std::string run(const uint32_t* words, size_t count, int depth = 0);
   uint32_t reg(uint32_t n) const { return regs_[n & 0xFFFF]; }
   uint32_t tvWidth = 1280, tvHeight = 720;
+  std::atomic<int> shown{0};                 // the kind of points of the last picture for the TV
+  std::atomic<bool> tvSrgb{false}, gamepadSrgb{false};  // the screen's picture holds sRGB: finished pictures are changed to it if they are not sRGB themselves
+  // The program says that it has changed this memory. On a console it must do so (DCFlushRange and others), because the graphics chip cannot see the
+  // processor's cache. So we need not read everything again and again. Some memory is still looked at in between, in case we miss something.
+  void touched(uint32_t address, uint64_t bytes);
+  std::atomic<uint64_t> looked{0};  // bytes read to find changes
 
   // What we cannot draw yet stops the program. With `skips`, it is left out and written down: a game then shows what works, and the list says what is missing.
   bool skips = false;
@@ -123,8 +129,9 @@ class Gpu {
   std::string shaders(Draw& d, VertexState& state);
   std::string shader(uint32_t start, const char* kind, VertexState* vertex, PixelState* pixel, const Shader*& out);
   std::string texture(uint32_t stage, const Sampling& s, const Draw& d, TextureUse& out);
-  struct Drawn { Target target; uint64_t print = 0, lookedAt = 0, version = 0; };
+  struct Drawn { Target target; uint64_t memory = 0, version = 0; };
   uint64_t printOf(uint32_t address, uint32_t bytes);
+  uint64_t memoryVersion(uint32_t address, uint32_t bytes);  // another number whenever this memory has changed
   void drawnOn(const Target& t);
   std::vector<Drawn*> drawnIn(uint32_t address, uint32_t bytes);
   std::string drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use);
@@ -145,13 +152,19 @@ class Gpu {
   std::map<std::string, Program> programs_;  // by fingerprint
   std::map<uint64_t, Program*> places_;      // by address and size
   // Pictures from the program's memory, by their registers. Their memory is looked at again after every batch of commands.
-  struct Kept { std::unique_ptr<Texture> texture; uint64_t print = 0, smallerPrint = 0, lookedAt = 0, usedAt = 0; };
+  struct Kept { std::unique_ptr<Texture> texture; uint64_t memory = 0, smallerMemory = 0, usedAt = 0; };
   std::map<std::array<uint32_t, 8>, Kept> textures_;
   // What the program drew on. The drawing is in the graphics chip's memory, not in the program's. As long as the program's memory there
   // stays the same, the drawing counts. If it changes, the program has put something else there.
   std::map<uint32_t, Drawn> drawn_;
   uint64_t versions_ = 0;
-  uint64_t batch_ = 0, swaps_ = 0, nextTexture_ = 1;
+  struct Look { uint64_t print = 0, few = 0, version = 0, sampledAt = 0, usedAt = 0; uint32_t seen = 0; };
+  std::map<std::pair<uint32_t, uint32_t>, Look> looks_;  // by address and size
+  std::vector<uint32_t> touches_;                        // for every 4 kB: when the program last said that it changed this
+  std::vector<uint32_t> rough_;                          // the same for every MB, to look faster
+  uint32_t touch_ = 1;
+  uint64_t memoryVersions_ = 0, samples_ = 1;
+  uint64_t swaps_ = 0, nextTexture_ = 1;
   mutable std::mutex skippedLock_;
   std::map<std::string, uint64_t> skipped_;
 };
