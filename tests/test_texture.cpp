@@ -602,9 +602,117 @@ static int drawAll(bool strict) {
   return g_failed ? 1 : 0;
 }
 
+// Several pictures at a time, only depth, the stencil, an offset and no limit of the depth. Every point is compared with a calculation.
+static int targets(bool strict) {
+  Drawer d(strict);
+  Stage& s = d.stage;
+  if (std::string e = s.begin(strict); !e.empty()) { printf("FAILED: %s\n", e.c_str()); return 1; }
+  s.set(SPI_PS_IN_CONTROL_0, {2});
+  const uint32_t extent = (WIDTH - 1) | (s.height - 1) << 16;
+  uint32_t place = 0x6000000;
+  auto clear = [&](uint32_t color, uint32_t format, float value, uint32_t depth, float z, uint32_t stencil) {
+    for (uint32_t w : {header(OUR_CLEAR, 17), (color ? 1u : 0u) | (depth ? 6u : 0u), color, WIDTH, s.height, uint32_t(colorPixels(format)), depth, WIDTH, s.height, uint32_t(Pixels::Depth32Stencil8), B(value), B(value), B(value), B(value), B(z), stencil, 0u, 0u}) s.list.push_back(w);
+  };
+  auto canvas = [&](uint32_t n, uint32_t at, uint32_t format) { s.set(CB_COLOR0_BASE + n, {at}); s.set(CB_COLOR0_INFO + n, {(format & 0x3F) << 2 | (format & 0x800 ? 7u << 12 : 0)}); s.set(OUR_COLOR0_EXTENT + n, {extent}); };
+  auto depth = [&](uint32_t at) { s.set(DB_DEPTH_BASE, {at, 7}); s.set(OUR_DEPTH_EXTENT, {extent}); };
+  auto usual = [&] {
+    for (uint32_t n = 1; n < 8; n++) canvas(n, 0, 0);
+    canvas(0, Stage::COLOR, 0x1A); s.set(CB_SHADER_MASK, {15}); s.set(CB_TARGET_MASK, {15}); s.set(CB_COLOR_CONTROL, {0xCC0000}); s.set(DB_DEPTH_BASE, {0}); s.set(DB_DEPTH_CONTROL, {0});
+    s.set(PA_SU_SC_MODE_CNTL, {0}); s.set(SX_ALPHA_TEST_CONTROL, {0}); s.set(PA_CL_CLIP_CNTL, {1 << 19}); s.set(PA_SC_GENERIC_SCISSOR_TL, {0, WIDTH | s.height << 16});
+    s.set(PA_CL_VPORT_XSCALE + 4, {B(1), B(0)});
+  };
+  auto see = [&](const std::string& name, uint32_t at, uint32_t format, uint32_t part, const std::vector<double>& right, double close) {  // row 0 of a picture
+    usual();
+    Picture p = makePicture(Shape::Flat, WIDTH, s.height, 1, 1, format, 4, 0);
+    p.address = at; d.texture(p); d.sampler({});
+    std::vector<Drawer::In8> in; std::vector<Check> all;
+    for (uint32_t x = 0; x < 256; x++) in.push_back({(float(x) + .5f) / WIDTH, .5f / float(s.height)}), all.push_back({0, right[x], close, false});
+    d.row(name, in, all, [&](Asm& a) { a.look(READ, 0, 0, 0, {0, 1, 2, 3}, 3); a.lookClause(); return R(3, part); });
+  };
+
+  // The shader's first three colors go to pictures 0, 2 and 5, each with other channels and another way of mixing.
+  {
+    static const uint32_t NUMBER[] = {0, 2, 5}, FORMAT[] = {0x1A, 0x820, 0x19};
+    uint32_t at[3], mask = 0, both = 0;
+    for (int k = 0; k < 3; k++) { at[k] = place += 0x800000; clear(at[k], FORMAT[k], .25f, 0, 0, 0); mask |= 15u << 4 * NUMBER[k]; }
+    both = 15 | 5 << 8 | 15 << 20 | 15 << 12;  // number 3 may be written, but the shader does not
+    s.run(); usual();
+    for (int k = 0; k < 3; k++) canvas(NUMBER[k], at[k], FORMAT[k]);
+    s.set(CB_SHADER_MASK, {mask}); s.set(CB_TARGET_MASK, {both}); s.set(CB_COLOR_CONTROL, {0xCC0000 | (1 << 2 | 1 << 5) << 8});
+    s.set(CB_BLEND0_CONTROL + 2, {1 | 1 << 8});  // the sum
+    s.set(CB_BLEND0_CONTROL + 5, {1 | 1 << 8 | 4 << 5});  // what was there, minus the new
+    std::vector<Drawer::In8> in; std::vector<double> right[4];
+    for (int k = 0; k < 256; k++) {
+      Drawer::In8 v{}; for (float& f : v) f = float(pick(257)) / 1024;
+      in.push_back(v); right[0].push_back(v[0]); right[1].push_back(.25 + v[4]); right[2].push_back(.25); right[3].push_back(.25 - v[1]);
+    }
+    Asm a;
+    a.group({{false, MOV, 2, 0, R(0, 1)}, {false, MOV, 2, 1, R(0, 1)}, {false, MOV, 2, 2, R(0, 1)}, {false, MOV, 2, 3, R(0, 1)}}); a.clause();
+    a.output(0, 0, 0, true, 0x688, 3);
+    s.now = "three pictures"; s.row(0, a.finish(), in);
+    see("three pictures, the first", at[0], 0x1A, 0, right[0], .004); see("three pictures, the second", at[1], 0x820, 0, right[1], .001);
+    see("three pictures, a channel that stays", at[1], 0x820, 1, right[2], .001); see("three pictures, the third", at[2], 0x19, 2, right[3], .002);
+  }
+
+  // Only depth, with an alpha test: as for shadows. Then an offset, and points behind the farthest depth.
+  for (int form = 0; form < 4; form++) {
+    const uint32_t z = place += 0x800000;
+    clear(0, 0, 0, z, 1, 0); s.run(); usual();
+    depth(z); s.set(CB_TARGET_MASK, {0}); s.set(DB_DEPTH_CONTROL, {2 | 4 | 7 << 4}); s.depth = form == 3 ? 1.3f : .5f;
+    std::vector<Drawer::In8> in; std::vector<double> right;
+    for (int k = 0; k < 256; k++) in.push_back({0, 0, 0, float(pick(100)) / 100}), right.push_back(form == 0 && in.back()[3] <= .5f ? 1 : form == 3 ? 1 : .5);
+    if (form == 0) s.set(SX_ALPHA_TEST_CONTROL, {8 | 4}), s.set(SX_ALPHA_REF, {B(.5f)});
+    if (form == 1) { s.set(PA_SU_SC_MODE_CNTL, {1 << 11 | 1 << 12}); s.set(PA_SU_POLY_OFFSET_FRONT_SCALE, {B(0), B(1 << 20), B(0), B(1 << 20)}); s.set(PA_SU_POLY_OFFSET_CLAMP, {B(0)}); for (double& r : right) r = .5 + std::ldexp(1.0, 20 - 24); }
+    if (form == 2) { s.set(PA_SU_SC_MODE_CNTL, {1 << 11 | 1 << 12}); s.set(PA_SU_POLY_OFFSET_CLAMP, {B(.01f)}); for (double& r : right) r = .51; }
+    if (form == 3) { s.set(PA_CL_CLIP_CNTL, {1 << 19 | 3 << 26}); clear(0, 0, 0, z, .125f, 0); s.run(); }
+    Asm a; a.output(0, 0, 0, true);
+    static const char* NAMES[] = {"only depth, with an alpha test", "an offset", "an offset with a limit", "no limit of the depth"};
+    s.now = NAMES[form]; s.row(0, a.finish(), in); s.depth = .5f;
+    usual();
+    Picture p = makePicture(Shape::Flat, WIDTH, s.height, 1, 1, 0x81C, 4, 0, true);
+    p.address = z; d.texture(p); d.sampler({});
+    std::vector<Drawer::In8> from; std::vector<Check> all;
+    for (uint32_t x = 0; x < 256; x++) from.push_back({(float(x) + .5f) / WIDTH, .5f / float(s.height)}), all.push_back({0, right[x], 1e-5, false});
+    d.row(NAMES[form], from, all, [&](Asm& b) { b.look(READ, 0, 0, 0, {0, 1, 2, 3}, 3); b.lookClause(); return R(3, 0); });
+  }
+
+  // The stencil: many draws with rules by chance, for both sides of triangles.
+  {
+    const uint32_t color = place += 0x800000, z = place += 0x800000;
+    clear(color, 0x1A, 0, z, .5f, 0x5A); s.run(); usual();
+    std::vector<uint8_t> stencil(256, 0x5A); std::vector<double> seen(256, 0);
+    canvas(0, color, 0x1A); depth(z);
+    int passed = 0, stopped = 0;
+    for (int n = 0; n < 160; n++) {
+      const uint32_t left = pick(200), width = 20 + pick(56), one = uint32_t(rnd()) & 0xFFFFFF, two = uint32_t(rnd()) & 0xFFFFFF, rules = uint32_t(rnd());
+      const bool hasBack = pick(2), clockwise = pick(2), nearer = pick(2);  // our squares go around against the clock
+      const uint32_t control = (rules & 0xFFFFFF00) | 1 | 2 | 1 << 4 | (hasBack ? 0x80u : 0);
+      s.set(DB_DEPTH_CONTROL, {control}); s.set(DB_STENCILREFMASK, {one, two}); s.set(PA_SU_SC_MODE_CNTL, {clockwise ? 4u : 0u});
+      s.set(PA_SC_GENERIC_SCISSOR_TL, {left, (left + width) | s.height << 16}); s.set(PA_CL_VPORT_XSCALE + 4, {B(nearer ? .5f : 1.5f), B(0)});  // depth .25 or .75 against .5
+      const float value = float(n + 1) / 200;
+      const uint32_t how = clockwise && hasBack ? rules >> 20 : rules >> 8, with = clockwise && hasBack ? two : one, ref = with & 0xFF, mask = with >> 8 & 0xFF, writes = with >> 16 & 0xFF;
+      for (uint32_t x = left; x < left + width; x++) {
+        const uint32_t was = stencil[x], a = ref & mask, b = was & mask;
+        const bool rule[8] = {false, a < b, a == b, a <= b, a > b, a != b, a >= b, true}, fits = rule[how & 7], good = fits && nearer;
+        const uint32_t what = !fits ? how >> 3 & 7 : nearer ? how >> 6 & 7 : how >> 9 & 7;
+        const uint32_t to[8] = {was, 0, ref, std::min(255u, was + 1), was ? was - 1 : 0, ~was, was + 1, was - 1};
+        stencil[x] = uint8_t((was & ~writes) | (to[what] & writes));
+        if (good) seen[x] = value, passed++; else stopped++;
+      }
+      Asm a; a.output(0, 0, 0, true);
+      s.now = "the stencil"; s.row(0, a.finish(), std::vector<Drawer::In8>(256, {value, value, value, value}));
+    }
+    CHECK(passed > 1000 && stopped > 1000);
+    see("the stencil", color, 0x1A, 0, seen, .003);
+  }
+  d.judge();
+  printf("%zu rows of 256 points: %d answers, %d wrong\n", d.done.size(), g_checks, g_failed);
+  return g_failed ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
   const std::string what = argc > 1 ? argv[1] : "";
   if (what == "layouts") return layouts();
-  if (what == "draw") exit(drawAll(argc > 2));
+  if (what == "draw") { const int all = drawAll(argc > 2); exit(targets(argc > 2) | all); }
   return 2;
 }

@@ -146,7 +146,7 @@ class Translator {
   Id last_[5]{};                                          // what the units x, y, z, w, t calculated in the group before
   Id clauseActive_ = 0;                                   // set if the clause decides who goes on
   std::map<uint32_t, Id> positions_, colors_, outputs_;   // what the shader hands over, by 4 * number + part
-  Id depth_ = 0;
+  Id depth_ = 0, alpha_ = 0;  // alpha_: of the first color, for the alpha test
 };
 
 // --- reading the program ----------------------------------------------------------------------------
@@ -821,6 +821,10 @@ std::string Translator::exportStep(const Step& s) {
         continue;
       }
       if (n >= 8) return unknown("color output " + std::to_string(n));
+      if (!n && pixel_->alphaTest != 7 && s.order[3] != 7) {  // tested even if this color goes nowhere
+        if (!alpha_) alpha_ = w.local(w.uint());
+        w.store(alpha_, s.order[3] < 4 ? readRegister(s.source + k, s.order[3]) : w.u(s.order[3] == 5 ? 0x3F800000 : 0));
+      }
       n = pixel_->color[n];
       if (n > 7) continue;
       to = &colors_;
@@ -908,10 +912,10 @@ std::string Translator::finishVertex(Shader& out) {
 void Translator::finishPixel(Shader& out) {
   const Id F = w.real(), F4 = w.vector(F, 4), B = w.boolean();
   Id gone = kills_ ? w.load(B, killed_) : 0;
-  if (pixel_->alphaTest != 7 && colors_.count(0)) {
+  if (pixel_->alphaTest != 7 && alpha_) {
     const Id block = w.type(TypeStruct, {F}, false), constants = w.global(PushConstant, block);
     w.decorate(block, Block); w.decorateMember(block, 0, Offset, PIXEL_CONSTANTS);
-    const Id limit = w.load(F, w.make(AccessChain, w.pointer(PushConstant, F), {constants, w.u(0)})), alpha = toReal(w.load(w.uint(), colors_[3]));
+    const Id limit = w.load(F, w.make(AccessChain, w.pointer(PushConstant, F), {constants, w.u(0)})), alpha = toReal(w.load(w.uint(), alpha_));
     static constexpr Op HOW[] = {FOrdLessThan, FOrdLessThan, FOrdEqual, FOrdLessThanEqual, FOrdGreaterThan, FUnordNotEqual, FOrdGreaterThanEqual};
     const Id fails = pixel_->alphaTest ? opposite(w.make(HOW[pixel_->alphaTest], B, {alpha, limit})) : w.make(IEqual, B, {w.u(0), w.u(0)});
     gone = gone ? w.make(LogicalOr, B, {gone, fails}) : fails;

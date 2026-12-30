@@ -91,6 +91,7 @@ struct Stage {
     list.push_back(header(command, uint32_t(v.size()) + 1)); list.push_back(reg - base); list.insert(list.end(), v.begin(), v.end());
   }
   void run() { const std::string e = gpu->run(list.data(), list.size()); list.clear(); refused = e.find("this chip cannot") != std::string::npos ? e : ""; if (!e.empty() && !(maySkip && !refused.empty())) { printf("FAILED: %s: %s\n", now.c_str(), e.c_str()); exit(1); } }
+  float depth = 0.5f;  // of every point
   std::string now;  // what is being drawn
   bool maySkip = false;  // go on when this chip cannot do something, and say what in `refused`
   std::string refused;
@@ -125,7 +126,7 @@ struct Stage {
     std::vector<float> all;
     for (size_t n = 0; n < inputs.size(); n++) for (int k : {0, 1, 2, 0, 2, 3}) {
       const float x = float(n * wide + (k == 2 || k == 3 ? wide : 0)), yy = float(y + (k == 1 || k == 2));
-      for (float f : {x / WIDTH * 2 - 1, 1 - yy / height * 2, 0.5f, 1.0f}) all.push_back(f);
+      for (float f : {x / WIDTH * 2 - 1, 1 - yy / height * 2, depth, 1.0f}) all.push_back(f);
       all.insert(all.end(), inputs[n].begin(), inputs[n].end());
     }
     set(VERTEX_BUFFERS, {place(all.data(), 4 * all.size()), uint32_t(4 * all.size() - 1), 48 << 11});

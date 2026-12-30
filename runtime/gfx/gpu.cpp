@@ -398,7 +398,7 @@ std::string Gpu::shaders(Draw& d, VertexState& state) {
   }
   if (in1 & 1 << 8) p.face = in1 >> 11 & 1 ? 2 : 1, p.facePart = in1 >> 9 & 3, p.faceRegister = in1 >> 12 & 31;
   p.color.fill(0xFF);  // the first color of the shader goes to the first picture that takes one, and so on
-  for (uint32_t n = 0, next = 0; n < 8; n++) if (regs_[CB_SHADER_MASK] >> 4 * n & 15) p.color[next++] = n ? 0xFF : 0;  // there is only one picture so far
+  for (uint32_t n = 0, next = 0; n < 8; n++) if (regs_[CB_SHADER_MASK] >> 4 * n & 15) p.color[next++] = n < d.colors.size() && d.colors[n].target.address ? uint8_t(n) : 0xFF;
   if (alpha & 8) p.alphaTest = alpha & 7, d.alphaReference = asFloat(regs_[SX_ALPHA_REF]);
   if (std::string e = shader(SQ_PGM_START_PS, "pixel", nullptr, &p, d.pixelShader); !e.empty()) return e;
 
@@ -508,32 +508,33 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
   Draw d{};
   const uint32_t clip = regs_[PA_CL_CLIP_CNTL], mode = regs_[PA_SU_SC_MODE_CNTL], z = regs_[DB_DEPTH_CONTROL], control = regs_[CB_COLOR_CONTROL], mask = regs_[CB_TARGET_MASK];
   // Say no to everything that would change the picture and that we do not do yet.
-  if (z & 1) return notYet("stencil test");
+  if (control & 2) return notYet("one color for several pictures");
   if ((control >> 16 & 0xFF) != 0xCC) return notYet("logic operation " + hex(control >> 16 & 0xFF));
-  if (mode & 0x3800) return notYet("polygon offset");
   if (mode >> 3 & 3) return notYet("polygons drawn as lines or points");
   if (clip & 1 << 22) return notYet("drawing with the rasterizer switched off");
-  if (clip & 3 << 26) return notYet("drawing without a depth limit");
   if (regs_[VGT_GS_MODE] & 3) return notYet("geometry shaders");
   if (regs_[VGT_STRMOUT_EN] & 1) return notYet("stream out");
-  for (int n = 1; n < 8; n++) if ((mask >> 4 * n & 15) && regs_[CB_COLOR0_BASE + n] && regs_[CB_COLOR0_INFO + n]) return notYet("more than one color buffer at a time");
   d.primitive = regs_[VGT_PRIMITIVE_TYPE];
   if (d.primitive == 2 || d.primitive == 3 || d.primitive == 0x12) { if ((regs_[PA_SU_LINE_CNTL] & 0xFFFF) > 8) return notYet("lines wider than a point"); }
   else if ((d.primitive < 4 || d.primitive > 6) && d.primitive != 0x13 && d.primitive != 0x14) return notYet("primitive type " + std::to_string(d.primitive));
 
   VertexState state;
   std::vector<Input> inputs;
+  for (uint32_t n = 0; n < 8; n++) {
+    if ((control >> 4 & 7) == 1 || !(mask >> 4 * n & 15) || !(regs_[CB_SHADER_MASK] >> 4 * n & 15) || !regs_[CB_COLOR0_BASE + n] || !regs_[CB_COLOR0_INFO + n]) continue;
+    d.colors.resize(n + 1);
+    d.colors[n] = {color(int(n)), mask >> 4 * n & 15, bool(control >> (8 + n) & 1), regs_[CB_BLEND0_CONTROL + n]};
+    if (d.colors[n].target.pixels == Pixels::None) return badTarget(d.colors[n].target, false);
+  }
   if (regs_[SQ_PGM_START_FS]) if (std::string e = readFetchShader(state, inputs); !e.empty()) return e;
   if (std::string e = shaders(d, state); !e.empty()) return e;
   if (d.vertexShader->readsVertices && !regs_[SQ_PGM_START_FS]) return "a draw without a description of its vertices";
   if (!d.vertexShader->readsVertices) inputs.clear();
 
-  d.color = color(0);
-  if (!d.color.address) return notYet("a draw without a color buffer");
-  if (d.color.pixels == Pixels::None) return badTarget(d.color, false);
   d.depth = depth();
   if (!d.depth.address) d.depth = {};
   if (d.depth.address && d.depth.pixels == Pixels::None) return badTarget(d.depth, true);
+  if (d.colors.empty() && !d.depth.address) return "";  // nothing to paint on
   d.count = count;
   d.instances = instances_;
 
@@ -569,20 +570,40 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
   d.viewport = {xo - xs, yo - ys, 2 * xs, 2 * ys, d.halfZ ? zo : zo - zs, zo + zs};
   if (!(xs > 0) || ys == 0) return "";  // nothing can be seen
   const uint32_t tl = regs_[PA_SC_GENERIC_SCISSOR_TL], br = regs_[PA_SC_GENERIC_SCISSOR_BR];
-  const int32_t left = tl & 0x7FFF, top = tl >> 16 & 0x7FFF, right = std::min<int32_t>(br & 0x7FFF, d.color.width), bottom = std::min<int32_t>(br >> 16 & 0x7FFF, d.color.height);
+  const int32_t left = tl & 0x7FFF, top = tl >> 16 & 0x7FFF, most = 0x7FFF;
+  int32_t right = br & most, bottom = br >> 16 & most;  // never outside of the smallest picture
+  for (const Canvas& c : d.colors) if (c.target.address) right = std::min<int32_t>(right, c.target.width), bottom = std::min<int32_t>(bottom, c.target.height);
+  if (d.depth.address) right = std::min<int32_t>(right, d.depth.width), bottom = std::min<int32_t>(bottom, d.depth.height);
   if (right <= left || bottom <= top) return "";
   d.scissor = {left, top, right - left, bottom - top};
 
-  d.channels = (control >> 4 & 7) == 1 ? 0 : mask & 15;
-  d.blend = control >> 8 & 1;
-  d.blendControl = regs_[CB_BLEND0_CONTROL];
   for (int k = 0; k < 4; k++) d.blendColor[k] = asFloat(regs_[CB_BLEND_RED + k]);
+  if (z & 1 && (d.depth.pixels == Pixels::Depth24Stencil8 || d.depth.pixels == Pixels::Depth32Stencil8)) {
+    auto side = [&](uint32_t how, uint32_t with) { return StencilSide{how & 7, how >> 3 & 7, how >> 9 & 7, how >> 6 & 7, with & 0xFF, with >> 8 & 0xFF, with >> 16 & 0xFF}; };
+    d.stencil = true;
+    d.front = side(z >> 8, regs_[DB_STENCILREFMASK]);
+    d.back = z & 0x80 ? side(z >> 20, regs_[DB_STENCILREFMASK_BF]) : d.front;
+  }
+  if (mode & 0x3800 && d.depth.address) {  // Vulkan has one offset for both sides of a triangle
+    const bool lines = d.primitive == 2 || d.primitive == 3, front = mode & 0x800, back = mode & 0x1000;
+    const uint32_t* r = &regs_[PA_SU_POLY_OFFSET_FRONT_SCALE];
+    if (lines ? mode & 0x2000 : !(mode & 3) && (front != back || (front && (r[0] != r[2] || r[1] != r[3])))) return notYet(lines ? "lines with an offset" : "a polygon offset for one side only");
+    if (!lines && mode & 1) r += 2;
+    d.offset = !lines && (mode & 1 ? back : front);
+    d.offsetSteep = asFloat(r[0]) / 16; d.offsetSteps = asFloat(r[1]); d.offsetMost = asFloat(regs_[PA_SU_POLY_OFFSET_CLAMP]);
+  }
+  d.anyDepth = clip & 3 << 26;
   if (d.depth.address) { d.depthTest = z & 2; d.depthWrite = d.depthTest && z & 4; d.depthCompare = z >> 4 & 7; }
   d.cullFront = mode & 1; d.cullBack = mode & 2; d.clockwise = mode & 4;
-  for (const TextureUse& u : d.textures) if (!u.texture && (u.drawn.address == d.color.address || u.drawn.address == d.depth.address)) return notYet("reading the picture that it is drawing on");
+  for (const TextureUse& u : d.textures) {
+    if (u.texture) continue;
+    if (u.drawn.address == d.depth.address && !d.depthTest && !d.stencil && !d.colors.empty()) d.depth = {};  // set, but not used
+    if (u.drawn.address == d.depth.address) return notYet("reading the depth that it is drawing on");
+    for (const Canvas& c : d.colors) if (u.drawn.address == c.target.address) return notYet("reading the picture that it is drawing on");
+  }
   if (std::string e = renderer_.draw(d); !e.empty()) return e;
   draws++;
-  drawnOn(d.color);
+  for (const Canvas& c : d.colors) if (c.target.address) drawnOn(c.target);
   if (d.depth.address) drawnOn(d.depth);
   return "";
 }
@@ -601,7 +622,8 @@ class Recorder : public Renderer {
     return "";
   }
   std::string draw(const Draw& d) override {
-    std::string s = std::string("draw ") + d.vertexShader->name + " " + d.pixelShader->name + " primitive " + std::to_string(d.primitive) + " count " + std::to_string(d.count) + " x" + std::to_string(d.instances) + " on " + text(d.color);
+    std::string s = std::string("draw ") + d.vertexShader->name + " " + d.pixelShader->name + " primitive " + std::to_string(d.primitive) + " count " + std::to_string(d.count) + " x" + std::to_string(d.instances) + " on" + (d.colors.empty() ? " nothing" : "");
+    for (size_t n = 0; n < d.colors.size(); n++) if (d.colors[n].target.address) s += (n ? " and " + std::to_string(n) + ": " : " ") + text(d.colors[n].target);
     if (d.depth.address) s += " with " + text(d.depth);
     s += "\n  vertices " + sha(d.vertices.data(), d.vertices.size()).substr(0, 16) + " size " + std::to_string(d.stride) + ":";
     for (const Attribute& a : d.attributes) s += " " + std::to_string(a.slot) + "/" + std::to_string(a.offset) + "/" + std::to_string(a.bits) + "x" + std::to_string(a.parts) + "bBuif"[a.kind] + (a.perInstance ? "*" : "");
@@ -619,8 +641,14 @@ class Recorder : public Renderer {
     if (!d.indices.empty()) { s += ", indices"; for (size_t k = 0; k < std::min<size_t>(12, d.indices.size()); k++) s += " " + std::to_string(d.indices[k]); }
     s += "\n  viewport" + numbers(d.viewport.data(), 6) + (d.halfZ ? " halfZ" : "") + ", scissor";
     for (int32_t v : d.scissor) s += " " + std::to_string(v);
-    s += "\n  channels " + std::to_string(d.channels) + ", blend " + (d.blend ? hex(d.blendControl) + numbers(d.blendColor.data(), 4) : "off") + ", depth " + (d.depthTest ? "test " + std::to_string(d.depthCompare) : "off")
+    s += "\n  channels";
+    for (const Canvas& c : d.colors) if (c.target.address) s += " " + std::to_string(c.channels) + ", blend " + (c.blend ? hex(c.blendControl) + numbers(d.blendColor.data(), 4) : "off") + ",";
+    if (d.colors.empty()) s += " none,";
+    s += std::string(" depth ") + (d.depthTest ? "test " + std::to_string(d.depthCompare) : "off")
        + (d.depthWrite ? " write" : "") + ", cull" + (d.cullFront ? " front" : "") + (d.cullBack ? " back" : "") + (d.clockwise ? ", clockwise is front" : "");
+    if (d.stencil) for (const StencilSide* x : {&d.front, &d.back}) { s += x == &d.front ? "\n  stencil" : ", back"; for (uint32_t v : {x->compare, x->fail, x->depthFail, x->pass, x->reference, x->mask, x->writeMask}) s += " " + std::to_string(v); }
+    if (d.offset) { const float o[] = {d.offsetSteps, d.offsetSteep, d.offsetMost}; s += "\n  offset" + numbers(o, 3); }
+    if (d.anyDepth) s += "\n  any depth";
     line_(s);
     return "";
   }
