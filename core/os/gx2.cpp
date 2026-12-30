@@ -2,9 +2,11 @@
 // Our own code. What each function writes was learned from Cemu (MPL-2.0), the structures from the headers of wut.
 #include "gx2.h"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <initializer_list>
 #include "../../runtime/gfx/registers.h"
+#include "../../runtime/gfx/tiling.h"
 #include "system.h"
 
 namespace rocsu {
@@ -122,19 +124,49 @@ void setTv(System& o, Thread& t) {
 
 // --- pictures to draw on ---------------------------------------------------------------------------
 
-constexpr uint32_t WIDTH = 4, HEIGHT = 8, DEPTH = 0xC, MIPS = 0x10, FORMAT = 0x14, SAMPLES = 0x18, IMAGE_SIZE = 0x20, IMAGE = 0x24, MIP_SIZE = 0x28, TILES = 0x30, SWIZZLE = 0x34, ALIGNMENT = 0x38, PITCH = 0x3C,
+constexpr uint32_t WIDTH = 4, HEIGHT = 8, DEPTH = 0xC, MIPS = 0x10, FORMAT = 0x14, SAMPLES = 0x18, USE = 0x1C, IMAGE_SIZE = 0x20, IMAGE = 0x24, MIP_SIZE = 0x28, SMALLER = 0x2C, TILES = 0x30, SWIZZLE = 0x34, ALIGNMENT = 0x38, PITCH = 0x3C, OFFSETS = 0x40,
                    VIEW_MIP = 0x74, VIEW_FIRST = 0x78, VIEW_COUNT = 0x7C, DEPTH_CLEAR = 0x88, STENCIL_CLEAR = 0x8C, DEPTH_REGISTERS = 0x90, COLOR_REGISTERS = 0x88;
 
-void surfaceSize(System& o, Thread& t) {
-  const uint32_t s = arg(t, 0), bytes = bytesOf(o.r32(s + FORMAT));
-  if (o.r32(s) != 1 || o.r32(s + DEPTH) > 1 || o.r32(s + MIPS) > 1 || o.r32(s + SAMPLES) || o.r32(s + TILES) != 1 || !bytes)
-    return o.fail("this program cannot draw yet: pictures with a shuffled layout come with the next step (0.0.8-c)");
-  const uint32_t unit = std::max(64u, 256 / bytes), pitch = (o.r32(s + WIDTH) + unit - 1) / unit * unit;
-  o.w32(s + PITCH, pitch);
-  o.w32(s + ALIGNMENT, 256);
-  o.w32(s + IMAGE_SIZE, pitch * o.r32(s + HEIGHT) * bytes);
-  o.w32(s + MIP_SIZE, 0);
+Surface surface(System& o, uint32_t s) {
+  Surface x;
+  const uint32_t use = o.r32(s + USE);
+  x.shape = Shape(o.r32(s)); x.width = o.r32(s + WIDTH); x.height = o.r32(s + HEIGHT); x.depth = o.r32(s + DEPTH); x.levels = o.r32(s + MIPS);
+  x.format = o.r32(s + FORMAT); x.smooth = o.r32(s + SAMPLES); x.mode = o.r32(s + TILES); x.swizzle = o.r32(s + SWIZZLE);
+  x.forDepth = use & 4; x.forScreen = use & 8; x.forColor = use & 2;
+  return x;
 }
+std::string aboutSurface(const Surface& x) {
+  char b[96];
+  snprintf(b, sizeof b, "%ux%ux%u, shape %u, format %X, layout %u", x.width, x.height, x.depth, uint32_t(x.shape), x.format, x.mode);
+  return b;
+}
+void surfaceSize(System& o, Thread& t) {
+  const uint32_t s = arg(t, 0);
+  Surface x = surface(o, s);
+  Layout l;
+  if (!layoutOf(x, l)) return o.fail("a picture that we cannot place in memory: " + aboutSurface(surface(o, s)));
+  o.w32(s + MIPS, x.levels); o.w32(s + TILES, x.mode); o.w32(s + SWIZZLE, x.swizzle);
+  o.w32(s + IMAGE_SIZE, l.size); o.w32(s + MIP_SIZE, l.smallerSize); o.w32(s + ALIGNMENT, l.align); o.w32(s + PITCH, l.pitch);
+  o.w32(s + OFFSETS, l.offsets[0]);
+  for (uint32_t n = 1; n + 1 < x.levels; n++) o.w32(s + OFFSETS + 4 * n, l.offsets[n]);
+}
+bool surfaceLevel(System& o, Thread& t, Level& l) {
+  const Surface x = surface(o, arg(t, 0));
+  if (levelOf(x, arg(t, 1), l)) return true;
+  o.fail("a size of a picture that does not exist: " + std::to_string(arg(t, 1)) + " of " + aboutSurface(x));
+  return false;
+}
+void levelPitch(System& o, Thread& t) { Level l; if (surfaceLevel(o, t, l)) answer(t, l.pitch); }
+void levelLayerSize(System& o, Thread& t) { Level l; if (surfaceLevel(o, t, l)) answer(t, (l.bits / 8 * l.height * l.pitch) << o.r32(arg(t, 0) + SAMPLES)); }
+void formatBits(System& o, Thread& t) {
+  const uint32_t f = arg(t, 0), b = bitsOf(f);
+  if (!b) return o.fail("a picture format that we do not know");
+  answer(t, isPacked(f) ? b / 16 : b);
+}
+void formatPacked(System&, Thread& t) { answer(t, isPacked(arg(t, 0))); }
+void getSwizzle(System& o, Thread& t) { answer(t, o.r32(arg(t, 0) + SWIZZLE) >> 8 & 0xFF); }
+void getSwizzleOffset(System& o, Thread& t) { const uint32_t w = o.r32(arg(t, 0) + SWIZZLE); answer(t, isMacro(o.r32(arg(t, 0) + TILES)) && arg(t, 1) < (w >> 16 & 0xFF) ? w & 0xFFFF : 0); }
+void setSwizzle(System& o, Thread& t) { const uint32_t at = arg(t, 0) + SWIZZLE; o.w32(at, (o.r32(at) & ~0xFF00u) | arg(t, 1) << 8); }
 Target target(System& o, uint32_t s, bool depth) {
   const uint32_t f = o.r32(s + FORMAT);
   Target t{o.r32(s + IMAGE), o.r32(s + WIDTH), o.r32(s + HEIGHT), depth ? depthPixels(f) : colorPixels(f)};
@@ -362,6 +394,67 @@ template <uint32_t FIRST> void uniformBlock(System& o, Thread& t) {
   if (arg(t, 0) > 15 || !arg(t, 1)) return o.fail("a uniform block that does not exist");
   put(o, t, {header(SET_RESOURCE, 8), FIRST - RESOURCE_BASE + 7 * arg(t, 0), arg(t, 2), arg(t, 1) - 1, 0, 1, 0, 0, 0xC0000000});
 }
+
+// --- textures ---------------------------------------------------------------------------------------
+
+constexpr uint32_t TEXTURE_VIEW = 0x74, TEXTURE_PARTS = 0x84, TEXTURE_REGISTERS = 0x88;  // the first and number of sizes, the first and number of layers; which part goes where; words 0, 1, 4, 5, 6
+
+void textureRegisters(System& o, Thread& t) {
+  const uint32_t s = arg(t, 0), v = s + TEXTURE_VIEW;
+  for (uint32_t at : {v + 4, v + 12, s + HEIGHT, s + DEPTH, s + MIPS}) if (!o.r32(at)) o.w32(at, 1);
+  const Surface x = surface(o, s);
+  const uint32_t shape = uint32_t(x.shape), pitch = o.r32(s + PITCH) * (isPacked(x.format) ? 4 : 1), parts = o.r32(s + TEXTURE_PARTS), cubes = x.depth / 6;
+  if (shape > 7 || (x.shape == Shape::Cube && !cubes)) return o.fail("a texture that does not exist: " + aboutSurface(x));
+  const uint32_t deep = x.shape == Shape::Cube ? cubes - 1 : x.shape == Shape::Solid || x.shape == Shape::Lines || x.shape == Shape::Flats || x.shape == Shape::FlatsSmooth ? x.depth - 1 : 0;
+  const uint32_t number = x.format & 0x800 ? 2 : x.format & 0x100 ? 1 : 0;  // with a point, whole, or between 0 and 1
+  const uint32_t r = s + TEXTURE_REGISTERS;
+  o.w32(r, shape | (x.mode & 15) << 3 | uint32_t(x.forDepth) << 7 | (pitch ? (pitch / 8 - 1) & 0x7FF : 0x7FF) << 8 | ((x.width - 1) & 0x1FFF) << 19);
+  o.w32(r + 4, ((x.height - 1) & 0x1FFF) | (deep & 0x1FFF) << 13 | (x.format & 0x3F) << 26);
+  o.w32(r + 8, (x.format & 0x200 ? 0x55 : 0) | number << 8 | (x.format & 0x400 ? 1 << 11 : 0) | 2 << 14 | (parts >> 24 & 7) << 16 | (parts >> 16 & 7) << 19 | (parts >> 8 & 7) << 22 | (parts & 7) << 25 | (o.r32(v) & 15) << 28);
+  o.w32(r + 12, (x.smooth ? x.smooth : o.r32(v) + o.r32(v + 4) - 1) % 16 | (o.r32(v + 8) & 0x1FFF) << 4 | ((o.r32(v + 8) + o.r32(v + 12) - 1) & 0x1FFF) << 17 | (x.shape == Shape::Cube && cubes > 1 ? 1u << 30 : 0));
+  o.w32(r + 16, 4 << 2 | 7 << 5 | 2u << 30);
+}
+template <uint32_t FIRST> void setTexture(System& o, Thread& t) {
+  const uint32_t s = arg(t, 0), r = s + TEXTURE_REGISTERS, swizzle = o.r32(s + SWIZZLE), until = swizzle >> 16 & 0xFF;
+  if (arg(t, 1) >= 18) return o.fail("a texture number that does not exist");
+  uint32_t image = o.r32(s + IMAGE), smaller = o.r32(s + SMALLER);
+  if (!smaller) smaller = image;
+  if (isMacro(o.r32(s + TILES))) { if (until > 0) image ^= swizzle & 0xFFFF; if (until > 1) smaller ^= swizzle & 0xFFFF; }
+  put(o, t, {header(SET_RESOURCE, 8), FIRST - RESOURCE_BASE + 7 * arg(t, 1), o.r32(r), o.r32(r + 4), image >> 8, smaller >> 8, o.r32(r + 8), o.r32(r + 12), o.r32(r + 16)});
+}
+
+// How a texture is read: three words that go to the chip as they are.
+void change(System& o, uint32_t at, uint32_t low, uint32_t bits, uint32_t v) { const uint32_t mask = ((1u << bits) - 1) << low; o.w32(at, (o.r32(at) & ~mask) | (v << low & mask)); }
+void samplerStart(System& o, Thread& t) {
+  const uint32_t s = arg(t, 0), outside = arg(t, 1) & 7, mix = arg(t, 2) & 7;
+  o.w32(s, outside | outside << 3 | outside << 6 | mix << 9 | mix << 12 | 1 << 15 | 1 << 17 | 1 << 25);
+  o.w32(s + 4, 0x3FF << 10);
+  o.w32(s + 8, 1u << 31);
+}
+void samplerMix(System& o, Thread& t) {
+  const uint32_t s = arg(t, 0), slanted = arg(t, 3);
+  if (slanted && (arg(t, 1) > 1 || arg(t, 2) > 1)) return o.fail("a way of reading textures that does not exist");
+  change(o, s, 9, 3, arg(t, 1) + (slanted ? 4 : 0)); change(o, s, 12, 3, arg(t, 2) + (slanted ? 4 : 0)); change(o, s, 19, 3, slanted);
+}
+void samplerDepthMix(System& o, Thread& t) { change(o, arg(t, 0), 15, 2, arg(t, 1)); change(o, arg(t, 0), 17, 2, arg(t, 2)); }
+void samplerSizes(System& o, Thread& t) {
+  auto fixed = [](float f, float low, float high) { return uint32_t(int32_t(std::floor(std::fmin(std::fmax(f, low), high) * 64))); };
+  const uint32_t s = arg(t, 0) + 4;
+  change(o, s, 0, 10, fixed(real(t, 0), 0, 1023 / 64.0f)); change(o, s, 10, 10, fixed(real(t, 1), 0, 1023 / 64.0f)); change(o, s, 20, 12, fixed(real(t, 2), -32, 2047 / 64.0f));
+}
+void samplerOutside(System& o, Thread& t) { for (int k = 0; k < 3; k++) change(o, arg(t, 0), 3 * k, 3, arg(t, 1 + k)); }
+void samplerBorder(System& o, Thread& t) { change(o, arg(t, 0), 22, 2, arg(t, 1)); }
+void samplerCompare(System& o, Thread& t) { change(o, arg(t, 0), 26, 3, arg(t, 1)); }
+template <uint32_t FIRST> void setSampler(System& o, Thread& t) {
+  const uint32_t s = arg(t, 0);
+  if (arg(t, 1) >= 18) return o.fail("a sampler number that does not exist");
+  put(o, t, {header(SET_SAMPLER, 4), FIRST - SAMPLER_BASE + 3 * arg(t, 1), o.r32(s), o.r32(s + 4), o.r32(s + 8)});
+}
+template <uint32_t FIRST> void setBorder(System& o, Thread& t) {
+  if (arg(t, 0) >= 18) return o.fail("a sampler number that does not exist");
+  set(o, t, FIRST + 4 * arg(t, 0), {bits(real(t, 0)), bits(real(t, 1)), bits(real(t, 2)), bits(real(t, 3))});
+}
+
 void vertexBuffer(System& o, Thread& t) {
   if (arg(t, 0) > 15) return o.fail("a vertex buffer number that does not exist");
   put(o, t, {header(SET_RESOURCE, 8), VERTEX_BUFFERS - RESOURCE_BASE + 7 * arg(t, 0), arg(t, 3), arg(t, 1) - 1, (arg(t, 2) & 0xFFFF) << 11, 0, 0, 0, 0xC0000000});
@@ -433,6 +526,12 @@ const System::Function GX2_FUNCTIONS[] = {
   {"GX2SetBlendConstantColorReg", fromStructure<CB_BLEND_RED, 4>}, {"GX2SetBlendControlReg", [](System& o, Thread& t) { setFrom(o, t, CB_BLEND0_CONTROL + (o.r32(arg(t, 0)) & 7), arg(t, 0) + 4, 1); }},
   {"GX2CalcFetchShaderSizeEx", fetchSize}, {"GX2InitFetchShaderEx", makeFetch}, {"GX2SetFetchShader", setFetch}, {"GX2SetVertexShader", setVertex}, {"GX2SetPixelShader", setPixel},
   {"GX2SetVertexUniformReg", uniformRegisters<VERTEX_CONSTANTS_START>}, {"GX2SetPixelUniformReg", uniformRegisters<PIXEL_CONSTANTS_START>},
+  {"GX2GetSurfaceMipPitch", levelPitch}, {"GX2GetSurfaceMipSliceSize", levelLayerSize}, {"GX2GetSurfaceFormatBits", formatBits}, {"GX2SurfaceIsCompressed", formatPacked},
+  {"GX2GetSurfaceSwizzle", getSwizzle}, {"GX2GetSurfaceSwizzleOffset", getSwizzleOffset}, {"GX2SetSurfaceSwizzle", setSwizzle},
+  {"GX2InitTextureRegs", textureRegisters}, {"GX2SetPixelTexture", setTexture<PIXEL_TEXTURES>}, {"GX2SetVertexTexture", setTexture<VERTEX_TEXTURES>},
+  {"GX2InitSampler", samplerStart}, {"GX2InitSamplerXYFilter", samplerMix}, {"GX2InitSamplerZMFilter", samplerDepthMix}, {"GX2InitSamplerLOD", samplerSizes}, {"GX2InitSamplerClamping", samplerOutside},
+  {"GX2InitSamplerBorderType", samplerBorder}, {"GX2InitSamplerDepthCompare", samplerCompare}, {"GX2SetPixelSampler", setSampler<PIXEL_SAMPLERS>}, {"GX2SetVertexSampler", setSampler<VERTEX_SAMPLERS>},
+  {"GX2SetPixelSamplerBorderColor", setBorder<PIXEL_BORDER_COLORS>}, {"GX2SetVertexSamplerBorderColor", setBorder<VERTEX_BORDER_COLORS>},
   {"GX2SetVertexUniformBlock", uniformBlock<VERTEX_BLOCKS>}, {"GX2SetPixelUniformBlock", uniformBlock<PIXEL_BLOCKS>},
   {"GX2SetAttribBuffer", vertexBuffer}, {"GX2DrawEx", drawPlain}, {"GX2DrawIndexedEx", drawIndexed},
   {"GX2BeginDisplayListEx", beginList}, {"GX2EndDisplayList", endList}, {"GX2CallDisplayList", callList}, {"GX2DirectCallDisplayList", directList}, {"GX2GetCurrentDisplayList", currentList},

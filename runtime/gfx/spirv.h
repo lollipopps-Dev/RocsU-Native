@@ -11,16 +11,17 @@ namespace rocsu::gfx::spirv {
 
 using Id = uint32_t;
 enum Op : uint16_t {
-  ExtInstImport = 11, ExtInst = 12, MemoryModel = 14, EntryPoint = 15, ExecutionMode = 16, Capability = 17, TypeVoid = 19, TypeBool = 20, TypeInt = 21, TypeFloat = 22, TypeVector = 23, TypeArray = 28,
-  TypeStruct = 30, TypePointer = 32, TypeFunction = 33, Constant = 43, ConstantNull = 46, Function = 54, FunctionEnd = 56, Variable = 59, Load = 61, Store = 62, AccessChain = 65, Decorate = 71, MemberDecorate = 72,
-  CompositeConstruct = 80, CompositeExtract = 81, ConvertFToU = 109, ConvertFToS = 110, ConvertSToF = 111, ConvertUToF = 112, Bitcast = 124, FNegate = 127, IAdd = 128, FAdd = 129, ISub = 130, IMul = 132,
+  ExtInstImport = 11, ExtInst = 12, MemoryModel = 14, EntryPoint = 15, ExecutionMode = 16, Capability = 17, TypeVoid = 19, TypeBool = 20, TypeInt = 21, TypeFloat = 22, TypeVector = 23, TypeImage = 25, TypeSampledImage = 27, TypeArray = 28,
+  TypeStruct = 30, TypePointer = 32, TypeFunction = 33, Constant = 43, ConstantComposite = 44, ConstantNull = 46, Function = 54, FunctionEnd = 56, Variable = 59, Load = 61, Store = 62, AccessChain = 65, Decorate = 71, MemberDecorate = 72,
+  CompositeConstruct = 80, CompositeExtract = 81, ImageSampleImplicitLod = 87, ImageSampleExplicitLod = 88, ImageSampleDrefImplicitLod = 89, ImageSampleDrefExplicitLod = 90, ImageFetch = 95,
+  ImageGather = 96, ImageOf = 100, ImageQuerySizeLod = 103, ImageQueryLod = 105, ImageQueryLevels = 106, ConvertFToU = 109, ConvertFToS = 110, ConvertSToF = 111, ConvertUToF = 112, Bitcast = 124, FNegate = 127, IAdd = 128, FAdd = 129, ISub = 130, FSub = 131, IMul = 132,
   FMul = 133, FDiv = 136, UMulExtended = 151, SMulExtended = 152, IsInf = 157, LogicalOr = 166, LogicalAnd = 167, LogicalNot = 168, Select = 169, IEqual = 170, INotEqual = 171, UGreaterThan = 172, SGreaterThan = 173,
   UGreaterThanEqual = 174, SGreaterThanEqual = 175, SLessThan = 177, SLessThanEqual = 179, FOrdEqual = 180, FUnordNotEqual = 183, FOrdLessThan = 184, FOrdGreaterThan = 186, FOrdLessThanEqual = 188,
   FOrdGreaterThanEqual = 190, ShiftRightLogical = 194, ShiftRightArithmetic = 195, ShiftLeftLogical = 196, BitwiseOr = 197, BitwiseXor = 198, BitwiseAnd = 199, Not = 200, BitFieldSExtract = 202,
-  BitFieldUExtract = 203, LoopMerge = 246, SelectionMerge = 247, Label = 248, Branch = 249, BranchConditional = 250, Kill = 252, Return = 253,
+  BitFieldUExtract = 203, DPdx = 207, DPdy = 208, LoopMerge = 246, SelectionMerge = 247, Label = 248, Branch = 249, BranchConditional = 250, Kill = 252, Return = 253,
 };
 enum Glsl : uint32_t { RoundEven = 2, Trunc = 3, FAbs = 4, Floor = 8, Ceil = 9, Fract = 10, Sin = 13, Cos = 14, Exp2 = 29, Log2 = 30, Sqrt = 31, InverseSqrt = 32, UMin = 38, SMin = 39, UMax = 41, SMax = 42, FMaxNumber = 80, FMinNumber = 79, ClampNumber = 81 };
-enum Storage : uint32_t { Input = 1, Uniform = 2, Output = 3, Local = 7, PushConstant = 9 };
+enum Storage : uint32_t { Constants = 0, Input = 1, Uniform = 2, Output = 3, Local = 7, PushConstant = 9 };
 enum Decoration : uint32_t { Block = 2, ArrayStride = 6, BuiltIn = 11, NoPerspective = 13, Flat = 14, Centroid = 16, Invariant = 18, Location = 30, Binding = 33, DescriptorSet = 34, Offset = 35 };
 enum BuiltInValue : uint32_t { Position = 0, FragCoord = 15, FrontFacing = 17, FragDepth = 22, VertexIndex = 42, InstanceIndex = 43 };
 
@@ -33,6 +34,7 @@ class Writer {
   }
   void emit(Op op, std::initializer_list<uint32_t> a) { put(body_, op, a); }                                             // without a result
   Id make(Op op, Id type, std::initializer_list<uint32_t> a) { const Id r = fresh(); put(body_, op, {type, r}, a); return r; }  // with one
+  Id makeLong(Op op, Id type, const std::vector<uint32_t>& a) { const Id r = fresh(); put(body_, op, {type, r}, a); return r; }
   Id glsl(Glsl f, Id type, std::initializer_list<uint32_t> a) { const Id r = fresh(); put(body_, ExtInst, {type, r, GLSL, f}, a); return r; }
 
   // Types and constants exist once each.
@@ -49,6 +51,13 @@ class Writer {
     if (auto f = known_.find(key); f != known_.end()) return f->second;
     const Id r = known_[key] = fresh();
     put(globals_, Constant, {type, r, v});
+    return r;
+  }
+  Id fixed(Id type, std::initializer_list<uint32_t> parts) {  // several constants together
+    std::vector<uint32_t> key{ConstantComposite, type}; key.insert(key.end(), parts);
+    if (auto f = known_.find(key); f != known_.end()) return f->second;
+    const Id r = known_[key] = fresh();
+    put(globals_, ConstantComposite, {type, r}, parts);
     return r;
   }
   Id pointer(Storage s, Id to) { return type(TypePointer, {s, to}); }
@@ -86,11 +95,14 @@ class Writer {
   }
   void close(Id after) { emit(Branch, {after}); label(after); }
 
+  bool asksImages = false;  // needs a capability of its own
+
   std::vector<uint32_t> finish(bool pixel, bool writesDepth) {
     std::vector<uint32_t> o{0x07230203, 0x00010300, 0, 0, 0};
     const Id nothing = voidType(), main = fresh(), kind = type(TypeFunction, {nothing}), start = fresh();
     o[3] = next_;
     put(o, Capability, {1});  // Shader
+    if (asksImages) put(o, Capability, {50});  // ImageQuery
     put(o, ExtInstImport, {GLSL}, text("GLSL.std.450"));
     put(o, MemoryModel, {0, 1});
     std::vector<uint32_t> tail = text("main"); tail.insert(tail.end(), interface_.begin(), interface_.end());

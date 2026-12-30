@@ -1,5 +1,5 @@
 #!/bin/bash
-# run_drawing.sh triangle|cube slow|play <homebrew folder> <rocsu-cli command...>
+# run_drawing.sh triangle|cube|textured slow|play <homebrew folder> <rocsu-cli command...>
 # What the graphics chip is told to do, without a graphics chip: must be the same everywhere as in tests/homebrew/<program>.expected.
 set -e -o pipefail
 name=$1; what=$2; hb=$3; shift 3; root=$(cd "$(dirname "$0")/.." && pwd)

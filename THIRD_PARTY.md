@@ -7,6 +7,7 @@ Thank you to everyone below. RocsU Native itself is GPL-3.0 (see `LICENSE`).
 | Project | Files here | Version | License | Changed? |
 | --- | --- | --- | --- | --- |
 | [Cemu](https://github.com/cemu-project/Cemu) | `core/ppc/estimate.cpp` (the tables and maths for `fres` and `frsqrte`) | commit f1e764e | MPL-2.0 (`third_party/MPL-2.0.txt`). The file stays under MPL-2.0 | Yes, listed at the top of the file |
+| [Cemu](https://github.com/cemu-project/Cemu) | `runtime/gfx/tiling.cpp`, `runtime/gfx/tiling.h` (where the points of a picture are in memory; from `src/Cafe/HW/Latte/LatteAddrLib` and `src/Cafe/OS/libs/gx2/GX2_Surface.cpp`) | commit f1e764e | MPL-2.0 (`third_party/MPL-2.0.txt`). The files stay under MPL-2.0 | Yes, listed at the top of the files |
 | [xbyak_aarch64](https://github.com/fujitsu/xbyak_aarch64) by Fujitsu | `third_party/xbyak_aarch64/` | commit 77ea846 | Apache-2.0 (`LICENSE` in that folder) | No; only the needed files are kept |
 | [puff](https://github.com/madler/zlib/tree/v1.3.1/contrib/puff) by Mark Adler, from zlib | `third_party/puff/` | zlib 1.3.1 | zlib license (in `puff.h`) | No |
 
@@ -17,14 +18,15 @@ Downloaded or installed when the tests run. Not stored here and not part of the 
 | Project | Used for | License |
 | --- | --- | --- |
 | [wut-tools](https://github.com/devkitPro/wut-tools) (with [fmt](https://github.com/fmtlib/fmt), [excmd](https://github.com/exjam/excmd)) | `elf2rpl` makes our test RPX; `readrpl` checks our reader | GPL-2.0 (fmt: MIT; excmd: see its repository) |
-| [Cemu](https://github.com/cemu-project/Cemu) | Its paired-single interpreter, compared with ours | MPL-2.0 |
+| [Cemu](https://github.com/cemu-project/Cemu) | Its paired-single interpreter and its picture layouts, compared with ours | MPL-2.0 |
+| [decaf-emu](https://github.com/decaf-emu/decaf-emu) | Its picture layouts (`libgpu`), compared with ours (`scripts/compare_tiling.sh`) | GPL-3.0-or-later |
 | [ZArchive](https://github.com/Exzap/ZArchive) by Exzap (with [zstd](https://github.com/facebook/zstd)) | Makes `.wua` files to check our own reader | MIT-0 (zstd: BSD-3-Clause) |
 | [LLVM](https://llvm.org) 18 | Its compiler for AMD's R700 chips made the test shaders in `tests/shaders/*.inc` from our own C code | Apache-2.0 with LLVM exceptions |
 | [QEMU](https://www.qemu.org) | Checks our interpreter; runs ARM64 code on a PC | GPL-2.0 |
 
 The system functions in `core/os/` are our own code. How they behave was learned from Cemu's `src/Cafe/OS/libs` (coreinit, proc_ui, nn_act, nn_save, vpad, padscore, mic, gx2; commit f1e764e, MPL-2.0),
 and the layout of their data from the headers of [wut](https://github.com/devkitPro/wut) (zlib license).
-`runtime/gfx/` is our own code too. The registers and commands of the graphics chip were learned from Cemu's `src/Cafe/HW/Latte` and AMD's public R600/R700 guides.
+`runtime/gfx/` is our own code too, except for `tiling.cpp` and `tiling.h` (see above). The registers and commands of the graphics chip were learned from Cemu's `src/Cafe/HW/Latte` and AMD's public R600/R700 guides.
 The shader translator (`shader.cpp`, `shader_ops.def`) is our own code as well. How shaders behave was learned from the same guides, Cemu's `LegacyShaderDecompiler`
 and decaf-emu's `src/libgpu/src/spirv` (commit e6c528a, GPL-3.0-or-later).
 The `.wua` layout in `core/loader/wua.cpp` was learned from ZArchive's headers; `core/loader/zstd.cpp` was written from RFC 8878.

@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "shader.h"
+#include "texture.h"
 
 namespace rocsu::gfx {
 
@@ -27,9 +28,19 @@ struct Attribute {
 };
 struct Uniform { uint32_t stage, binding; const uint8_t* data; uint32_t size; };  // stage: 0 vertex, 1 pixel. Only valid during the draw
 
+struct TextureUse {  // one picture that a shader reads
+  uint32_t stage = 0, binding = 0;
+  const Texture* texture = nullptr;       // from the program's memory. It lives until Renderer::forget. Null: the program drew it itself, on `drawn`
+  Target drawn;
+  bool compares = false, srgb = false;    // for `drawn`
+  std::array<uint8_t, 4> order{0, 1, 2, 3};
+  Sampler sampler;
+};
+
 struct Draw {
   const Shader *vertexShader, *pixelShader;  // these live as long as the Gpu
   std::vector<Uniform> uniforms;
+  std::vector<TextureUse> textures;
   Target color, depth;                    // depth.pixels may be None
   uint32_t primitive = 4;                 // 4: triangles, 6: a strip of triangles
   std::vector<Attribute> attributes;
@@ -57,6 +68,7 @@ class Renderer {  // every function returns an error text, or ""
   virtual std::string clear(const Target& color, const float* rgba, const Target& depth, const float* depthValue, const uint32_t* stencilValue) = 0;
   virtual std::string draw(const Draw& d) = 0;
   virtual std::string show(const Target& color, bool gamepad, uint32_t width, uint32_t height) = 0;  // copies it to the TV's or the GamePad's picture
+  virtual void forget(uint64_t texture) = 0;  // it will not be used again
   virtual std::string swap() = 0;    // the copied pictures become visible
   virtual std::string finish() = 0;  // gives everything so far to the graphics chip
 };
@@ -75,17 +87,29 @@ class Gpu {
   struct Input { Attribute to; uint32_t buffer, offset, stride, size, bytes, swap, every; };
   std::string readFetchShader(VertexState& state, std::vector<Input>& inputs);
   void collect(Draw& d, const std::vector<Input>& inputs, uint32_t lowest, uint32_t number);
-  std::string shaders(Draw& d, const VertexState& state);
-  std::string shader(uint32_t start, const char* kind, const VertexState* vertex, const PixelState* pixel, const Shader*& out);
+  std::string shaders(Draw& d, VertexState& state);
+  std::string shader(uint32_t start, const char* kind, VertexState* vertex, PixelState* pixel, const Shader*& out);
+  std::string texture(uint32_t stage, const Sampling& s, TextureUse& out);
+  uint64_t printOf(uint32_t address, uint32_t bytes);
+  void drawnOn(const Target& t);
+  const Target* drawnAt(const TextureInfo& i, std::string& error);
 
   const uint8_t* mem_;
   Renderer& renderer_;
   std::vector<uint32_t> regs_;
   uint32_t indexType_ = 0, instances_ = 1;
   // Translated shaders. A program may put another shader in the same place, so the code itself is compared.
-  struct Program { std::vector<uint8_t> code; std::string name; std::map<std::string, std::unique_ptr<Shader>> forms; };
+  struct Program { std::vector<uint8_t> code; std::string name; uint32_t textures = 0; std::map<std::string, std::unique_ptr<Shader>> forms; };
   std::map<std::string, Program> programs_;  // by fingerprint
   std::map<uint64_t, Program*> places_;      // by address and size
+  // Pictures from the program's memory, by their registers. Their memory is looked at again after every batch of commands.
+  struct Kept { std::unique_ptr<Texture> texture; uint64_t print = 0, smallerPrint = 0, lookedAt = 0, usedAt = 0; };
+  std::map<std::array<uint32_t, 8>, Kept> textures_;
+  // What the program drew on. The drawing is in the graphics chip's memory, not in the program's. As long as the program's memory there
+  // stays the same, the drawing counts. If it changes, the program has put something else there.
+  struct Drawn { Target target; uint64_t print = 0, lookedAt = 0; };
+  std::map<uint32_t, Drawn> drawn_;
+  uint64_t batch_ = 0, swaps_ = 0, nextTexture_ = 1;
 };
 
 // The pixel formats of GX2 that we can draw on. None: not yet.

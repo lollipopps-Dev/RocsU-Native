@@ -5,6 +5,26 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.8-c (build 16)
+
+RocsU Native can now show textures: the pictures that are glued onto shapes, like the bark on a tree or the face of a character.
+**Games cannot be played yet.** Next is 0.0.9: the first picture of a real game.
+
+- **New:** the Wii U shuffles its pictures in memory to read them faster. RocsU puts every point back in its place
+- **New:** 29 kinds of textures, also the packed ones that games use most (BC1 to BC5), with their smaller sizes for things far away
+- **New:** flat pictures, lists of pictures, 3D pictures, and cubes of six pictures, which games use for the sky and for reflections
+- **New:** all the usual ways a shader reads a picture: single points, mixed points, comparing with depth (for shadows), and more
+- **New:** a program can draw a picture and then use it as a texture, like a screen inside the game
+- **New:** 21 more graphics functions
+- **New:** "Test the graphics" now draws cubes with textures, and a small screen that shows its own drawing
+- **New:** four more tests in "Test this device". One reads textures in more than 86,000 ways and checks every answer
+
+A texture that RocsU cannot read yet stops the program, and the log says what it was. It never shows something wrong on purpose.
+
+**Tested:** on Linux and in an Android emulator, each with another graphics chip made in software: every answer is right, and "Test the graphics" passed in the app, in the emulator. The test picture matches the calculated one at every point (at most 1 of 255 color steps apart).
+The places of 137 million points were compared with two other projects, Cemu and decaf-emu: no difference. 12 mistakes planted on purpose were all found.
+**Not tested:** this version on a handheld. Please run "Test the graphics" and "Test this device", and tell me the results.
+
 ## 0.0.8-b (build 15)
 
 A repair for the shader translator, found by the first run on a real graphics chip.

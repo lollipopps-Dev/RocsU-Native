@@ -17,7 +17,7 @@ target_compile_options(rocsu_third_party PRIVATE -w -fno-sanitize=all)
 
 add_library(rocsu STATIC
   core/selftest.cpp core/loader/report.cpp core/loader/rpx.cpp core/loader/wua.cpp core/loader/zstd.cpp core/ppc/decode.cpp core/ppc/estimate.cpp core/ppc/interpreter.cpp core/os/system.cpp
-  core/os/threads.cpp core/os/locks.cpp core/os/memory.cpp core/os/files.cpp core/os/filesystem.cpp core/os/text.cpp core/os/runtime.cpp core/os/libraries.cpp core/os/gx2.cpp runtime/gfx/gpu.cpp runtime/gfx/shader.cpp runtime/gfx/vulkan.cpp runtime/commands.cpp
+  core/os/threads.cpp core/os/locks.cpp core/os/memory.cpp core/os/files.cpp core/os/filesystem.cpp core/os/text.cpp core/os/runtime.cpp core/os/libraries.cpp core/os/gx2.cpp runtime/gfx/gpu.cpp runtime/gfx/tiling.cpp runtime/gfx/texture.cpp runtime/gfx/shader.cpp runtime/gfx/vulkan.cpp runtime/commands.cpp
   core/translator/translate.cpp core/translator/savefile.cpp core/translator/sha256.cpp core/translator/run.cpp)
 target_link_libraries(rocsu PUBLIC rocsu_third_party ${CMAKE_DL_LIBS})
 target_compile_options(rocsu PRIVATE -Wall -Wextra)
@@ -28,11 +28,11 @@ set_source_files_properties(runtime/gfx/vulkan.cpp PROPERTIES COMPILE_OPTIONS "-
 
 if(ANDROID)
   # The same test programs as on Linux. Android only installs files called lib*.so, so they get such names.
-  foreach(t test_ppc test_qemu test_loader test_savefile test_translator test_shader)
+  foreach(t test_ppc test_qemu test_loader test_savefile test_translator test_shader test_texture)
     add_executable(${t} tests/${t}.cpp)
   endforeach()
   add_executable(rocsu-cli tools/rocsu.cpp)
-  foreach(t test_ppc test_qemu test_loader test_savefile test_translator test_shader rocsu-cli)
+  foreach(t test_ppc test_qemu test_loader test_savefile test_translator test_shader test_texture rocsu-cli)
     target_link_libraries(${t} rocsu)
     set_target_properties(${t} PROPERTIES PREFIX lib SUFFIX .so)
     if(CMAKE_LIBRARY_OUTPUT_DIRECTORY)

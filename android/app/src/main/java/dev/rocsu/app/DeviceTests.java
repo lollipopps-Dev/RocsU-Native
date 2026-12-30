@@ -71,7 +71,7 @@ class DeviceTests {
             }
             return "10 starts reached the first graphics call";
         });
-        for (String program : new String[] {"triangle", "cube"}) {
+        for (String program : new String[] {"triangle", "cube", "textured"}) {
             int still = program.equals("triangle") ? 200 : 150;  // the number of a picture that does not move
             String rpxOf = new File(files, program + ".rpx").getPath();
             File build = new File(work, program + ".rocsu"), drawn = new File(work, "drawn.txt");
@@ -90,6 +90,8 @@ class DeviceTests {
             });
         }
         test("Translated shaders calculate right on this graphics chip", () -> start("test_shader", "draw").trim().replace("\n", "\n    "));
+        test("Every kind of texture is read right on this graphics chip", () -> start("test_texture", "draw").trim().replace("\n", "\n    "));
+        test("Where the points of textures are", () -> lastLine(start("test_texture", "layouts")));
         test("Damaged shaders", () -> lastLine(start("test_shader", "damaged")));
         report.accept("\n" + (failed == 0 ? "ALL " + passed + " TESTS PASSED" : failed + " TESTS FAILED, " + passed + " passed"));
         return failed == 0;

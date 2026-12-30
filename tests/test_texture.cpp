@@ -1,0 +1,551 @@
+// Textures: pictures that the Wii U shuffles in memory, and shaders that read them.
+//   test_texture layouts        without a graphics chip: where every point is (fingerprints; the same code is compared with Cemu and decaf-emu by
+//                               scripts/compare_tiling.sh), whole pictures through registers and memory, and damaged registers.
+//   test_texture draw [strict]  on a graphics chip: every format, shape and way of reading. The right answers are worked out here in C++.
+#include <bit>
+#include <map>
+#include <random>
+#include "../core/translator/sha256.h"
+#include "../runtime/gfx/texture.h"
+#include "../runtime/gfx/tiling.h"
+#include "shader_stage.h"
+
+static std::mt19937 rnd(11);
+static uint32_t pick(uint32_t n) { return rnd() % n; }
+
+// --- one picture in the program's memory ---------------------------------------------------------------
+struct Picture {
+  Surface s;
+  Layout l;
+  uint32_t address = 0, smaller = 0;
+  std::vector<std::vector<uint8_t>> rows;  // for each size: layer after layer, row after row of elements
+  uint32_t unit() const { return bitsOf(s.format) / 8; }
+  static uint32_t half(uint32_t v, uint32_t level) { return std::max(1u, v >> level); }
+  uint32_t width(uint32_t level) const { return half(s.width, level); }
+  uint32_t height(uint32_t level) const { return half(s.height, level); }
+  uint32_t layers(uint32_t level) const { return s.shape == Shape::Solid ? half(s.depth, level) : s.shape == Shape::Flats || s.shape == Shape::Cube ? s.depth : 1; }
+  uint32_t across(uint32_t level) const { return isPacked(s.format) ? (width(level) + 3) / 4 : width(level); }
+  uint32_t down(uint32_t level) const { return isPacked(s.format) ? (height(level) + 3) / 4 : height(level); }
+  const uint8_t* at(uint32_t level, uint32_t layer, uint32_t x, uint32_t y) const { return &rows[level][size_t(unit()) * ((size_t(layer) * down(level) + y) * across(level) + x)]; }
+};
+static uint16_t half16(uint16_t v) { return (v & 0x7C00) == 0x7C00 ? v ^ 0x4000 : v; }  // no endless numbers
+// Fills a picture with chance and puts it into memory, shuffled.
+static void write(uint8_t* mem, Picture& p) {
+  const uint32_t turn = isMacro(p.s.mode) ? p.s.swizzle & 0x700 : 0, until = p.s.swizzle >> 16 & 0xFF, unit = p.unit();
+  p.rows.assign(p.s.levels, {});
+  for (uint32_t n = 0; n < p.s.levels; n++) {
+    std::vector<uint8_t>& r = p.rows[n];
+    r.resize(size_t(p.across(n)) * p.down(n) * p.layers(n) * unit);
+    for (uint8_t& b : r) b = uint8_t(rnd());
+    if (const uint32_t f = p.s.format & 0x3F; p.s.format & 0x800) for (size_t k = 0; k + 4 <= r.size(); k += 4) {
+      uint32_t v; memcpy(&v, &r[k], 4);
+      if (f == 0x06 || f == 0x10 || f == 0x20) v = half16(uint16_t(v)) | uint32_t(half16(uint16_t(v >> 16))) << 16;
+      else if (f == 0x16) { for (int at : {6, 17, 27}) if ((v >> at & 31) == 31) v ^= 1u << at; }
+      else if (f != 0x11 && !(f == 0x1C && k % 8)) v = B(float(int(v % 200001) - 100000) / 100000);  // between -1 and 1
+      if (f == 0x1C && !(k % 8)) v &= 0x7FFFFFFF;
+      memcpy(&r[k], &v, 4);
+    }
+    Level l;
+    CHECK(levelOf(p.s, n, l));
+    const uint32_t swizzle = n < until ? turn : 0, start = n ? p.smaller + offsetOfLevel(p.s, n, until > 1 ? turn : 0) : p.address;
+    for (uint32_t z = 0; z < p.layers(n); z++) for (uint32_t y = 0; y < p.down(n); y++) for (uint32_t x = 0; x < p.across(n); x++) memcpy(mem + start + elementAt(l, x, y, z, swizzle, p.s.forDepth), p.at(n, z, x, y), unit);
+  }
+}
+// The registers, as GX2 would set them.
+struct View { uint32_t firstLevel = 0, levels = 0, firstLayer = 0, layers = 0; std::array<uint8_t, 4> order{0, 1, 2, 3}; };
+static std::vector<uint32_t> registers(const Picture& p, View v = {}) {
+  const Surface& s = p.s;
+  if (!v.levels) v.levels = s.levels - v.firstLevel;
+  if (!v.layers) v.layers = p.layers(0) - v.firstLayer;
+  const uint32_t until = s.swizzle >> 16 & 0xFF, turn = isMacro(s.mode) ? s.swizzle & 0xFFFF : 0, pitch = p.l.pitch * (isPacked(s.format) ? 4 : 1), deep = s.shape == Shape::Cube ? 0 : s.shape == Shape::Solid || s.shape == Shape::Flats ? s.depth - 1 : 0;
+  const uint32_t form = s.format & 0x800 ? 2 : s.format & 0x100 ? 1 : 0;
+  return {uint32_t(s.shape) | (s.mode & 15) << 3 | uint32_t(s.forDepth) << 7 | (pitch / 8 - 1) << 8 | (s.width - 1) << 19, (s.height - 1) | deep << 13 | (s.format & 0x3F) << 26, (until > 0 ? p.address ^ turn : p.address) >> 8, (until > 1 ? p.smaller ^ turn : p.smaller) >> 8,
+          (s.format & 0x200 ? 0x55u : 0) | form << 8 | (s.format & 0x400 ? 1u << 11 : 0) | 2 << 14 | uint32_t(v.order[0]) << 16 | uint32_t(v.order[1]) << 19 | uint32_t(v.order[2]) << 22 | uint32_t(v.order[3]) << 25 | v.firstLevel << 28,
+          (v.firstLevel + v.levels - 1) | v.firstLayer << 4 | (v.firstLayer + v.layers - 1) << 17, 2u << 30};
+}
+static Picture makePicture(Shape shape, uint32_t width, uint32_t height, uint32_t depth, uint32_t levels, uint32_t format, uint32_t mode, uint32_t swizzle, bool forDepth = false) {
+  Picture p;
+  p.s.shape = shape; p.s.width = width; p.s.height = height; p.s.depth = depth; p.s.levels = levels; p.s.format = format; p.s.mode = mode; p.s.swizzle = swizzle << 8; p.s.forDepth = forDepth;
+  if (!layoutOf(p.s, p.l)) { printf("no layout for %ux%ux%u format %X mode %u\n", width, height, depth, format, mode); exit(1); }
+  return p;
+}
+
+// --- what a point of a format means --------------------------------------------------------------------
+struct Seen { double v[4]{0, 0, 0, 1}; uint32_t whole[4]{0, 0, 0, 1}; double close[4]{}; };
+static double linear(double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); }
+static double small(uint32_t v, int fraction) { const uint32_t e = v >> fraction & 31, m = v & ((1u << fraction) - 1); return e ? std::ldexp(double(m) / (1 << fraction) + 1, int(e) - 15) : std::ldexp(double(m) / (1 << fraction), -14); }
+struct Format { uint32_t number; std::vector<uint8_t> sizes; };  // how many bits each part has, from the lowest
+static const std::map<uint32_t, std::vector<uint8_t>> PARTS{{1, {8}}, {2, {4, 4}}, {5, {16}}, {6, {16}}, {7, {8, 8}}, {8, {5, 6, 5}}, {0xA, {5, 5, 5, 1}}, {0xB, {4, 4, 4, 4}}, {0xD, {32}}, {0xE, {32}}, {0xF, {16, 16}}, {0x10, {16, 16}}, {0x11, {24}},
+  {0x16, {11, 11, 10}}, {0x19, {10, 10, 10, 2}}, {0x1A, {8, 8, 8, 8}}, {0x1C, {32}}, {0x1D, {32, 32}}, {0x1E, {32, 32}}, {0x1F, {16, 16, 16, 16}}, {0x20, {16, 16, 16, 16}}, {0x22, {32, 32, 32, 32}}, {0x23, {32, 32, 32, 32}}};
+static void alphaBlock(const uint8_t* b, int at, bool isSigned, double& out) {
+  uint64_t bits = 0; for (int k = 0; k < 6; k++) bits |= uint64_t(b[2 + k]) << 8 * k;
+  const uint32_t which = bits >> 3 * at & 7;
+  auto one = [&](uint8_t v) { return isSigned ? std::max(-1.0, int8_t(v) / 127.0) : v / 255.0; };
+  const double a = one(b[0]), z = one(b[1]);
+  const bool eight = isSigned ? int8_t(b[0]) > int8_t(b[1]) : b[0] > b[1];
+  if (which < 2) out = which ? z : a;
+  else if (eight) out = ((8 - which) * a + (which - 1) * z) / 7;
+  else out = which == 6 ? (isSigned ? -1 : 0) : which == 7 ? 1 : ((6 - which) * a + (which - 1) * z) / 5;
+}
+static Seen pointOf(uint32_t format, const uint8_t* e, uint32_t x, uint32_t y) {  // x, y: inside of a packed block
+  const uint32_t f = format & 0x3F;
+  const bool isSigned = format & 0x200, whole = format & 0x100, srgb = format & 0x400;
+  Seen o;
+  if (isPacked(f)) {
+    const int at = int(4 * (y & 3) + (x & 3));
+    for (double& c : o.close) c = 0.012;  // chips may mix the colors of a block a little differently
+    if (f >= 0x34) { o.v[1] = 0; alphaBlock(e, at, isSigned, o.v[0]); if (f == 0x35) alphaBlock(e + 8, at, isSigned, o.v[1]); return o; }
+    const uint8_t* c = f == 0x31 ? e : e + 8;
+    const uint32_t c0 = c[0] | c[1] << 8, c1 = c[2] | c[3] << 8, which = c[4 + (at >> 2)] >> 2 * (at & 3) & 3;
+    const double a[3] = {(c0 >> 11) / 31.0, (c0 >> 5 & 63) / 63.0, (c0 & 31) / 31.0}, z[3] = {(c1 >> 11) / 31.0, (c1 >> 5 & 63) / 63.0, (c1 & 31) / 31.0};
+    for (int k = 0; k < 3; k++) o.v[k] = which == 0 ? a[k] : which == 1 ? z[k] : c0 > c1 || f != 0x31 ? (which == 2 ? 2 * a[k] + z[k] : a[k] + 2 * z[k]) / 3 : which == 2 ? (a[k] + z[k]) / 2 : 0;
+    if (f == 0x31 && c0 <= c1 && which == 3) o.v[3] = 0;
+    if (f == 0x32) o.v[3] = (e[at / 2] >> 4 * (at & 1) & 15) / 15.0;
+    if (f == 0x33) alphaBlock(e, at, false, o.v[3]);
+    if (srgb) for (int k = 0; k < 3; k++) o.v[k] = linear(o.v[k]), o.close[k] = 0.025;
+    return o;
+  }
+  uint32_t w[4]{}; memcpy(w, e, bitsOf(f) / 8);
+  if (f == 0xC) {  // the only one with alpha in the lowest place
+    o.v[3] = w[0] & 1; for (int k = 0; k < 3; k++) o.v[2 - k] = (w[0] >> (1 + 5 * k) & 31) / 31.0, o.close[k] = 0.4 / 31;
+    o.close[3] = 0.1;
+    return o;
+  }
+  const std::vector<uint8_t>& sizes = PARTS.at(f);
+  uint32_t at = 0;
+  for (size_t k = 0; k < sizes.size(); at += sizes[k++]) {
+    const uint32_t n = sizes[k], v = n == 32 ? w[at / 32] : w[at / 32] >> at % 32 & ((1u << n) - 1);
+    const int32_t s = int32_t(v << (32 - n)) >> (32 - n);
+    o.whole[k] = isSigned ? uint32_t(s) : v;
+    if (whole) continue;
+    if (format & 0x800 && f != 0x11) { o.v[k] = n == 32 ? F(v) : n == 16 ? small(v & 0x7FFF, 10) * (v >> 15 ? -1 : 1) : small(v, int(n) - 5); o.close[k] = std::max(std::fabs(o.v[k]) * 1e-3 / (n == 32 ? 100 : 1), 1e-6); }
+    else if (isSigned) o.v[k] = std::max(-1.0, s / double((1u << (n - 1)) - 1)), o.close[k] = 0.4 / double((1u << (n - 1)) - 1);
+    else o.v[k] = v / double((1ull << n) - 1), o.close[k] = std::max(0.4 / double((1ull << n) - 1), 1e-6);
+    if (srgb && k < 3) o.v[k] = linear(o.v[k]), o.close[k] = 0.004;
+  }
+  return o;
+}
+
+// --- without a graphics chip ------------------------------------------------------------------------------
+static int layouts() {
+  uint8_t* mem = guestMemory();
+  std::string prints;
+  uint64_t points = 0;
+  // Where everything is: a fingerprint for each way of shuffling.
+  static const uint32_t FORMATS[] = {1, 7, 0x1A, 0x1F, 0x22, 0x31, 0x33};
+  for (uint32_t mode = 1; mode < 16; mode++) {
+    std::string all;
+    auto add = [&](uint32_t v) { all.append(reinterpret_cast<const char*>(&v), 4); };
+    for (uint32_t format : FORMATS) for (Shape shape : {Shape::Flat, Shape::Solid, Shape::Cube, Shape::Flats}) for (uint32_t turn : {0u, 5u}) {
+      Picture p = makePicture(shape, 100, 50, shape == Shape::Flat ? 1 : shape == Shape::Cube ? 6 : 5, 7, format, mode, turn);
+      for (uint32_t v : {p.l.size, p.l.smallerSize, p.l.align, p.l.pitch, p.s.levels, p.s.mode, p.s.swizzle}) add(v);
+      for (uint32_t v : p.l.offsets) add(v);
+      for (uint32_t n = 0; n < p.s.levels; n++) {
+        Level l;
+        CHECK(levelOf(p.s, n, l));
+        for (uint32_t z = 0; z < p.layers(n); z++) for (uint32_t y = 0; y < p.down(n); y++) for (uint32_t x = 0; x < p.across(n); x++) add(elementAt(l, x, y, z, isMacro(l.mode) ? turn << 8 : 0, false)), points++;
+      }
+    }
+    uint8_t print[32];
+    rocsu::sha256(all.data(), all.size(), print);
+    char t[16]; snprintf(t, sizeof t, "%02x%02x%02x%02x ", print[0], print[1], print[2], print[3]);
+    prints += t;
+  }
+  static const char* RIGHT = "0458785b 494b7ea6 295c0d37 a485a063 db21c41f 3bf5e0e4 901871da caef6d76 95fac0c8 94df448f 5f5d8f81 5a6bb588 edacb77d 1308c114 67302675 ";
+  if (prints != RIGHT) { g_failed++; printf("FAILED: points are in other places than before. Now:\n%s\n", prints.c_str()); }
+
+  // Whole pictures, through registers and memory. Every point must be the one that was written.
+  static const uint32_t ALL[] = {1, 2, 5, 0x806, 7, 8, 0xA, 0xB, 0xC, 0x10D, 0x80E, 0xF, 0x810, 0x11, 0x816, 0x19, 0x1A, 0x41A, 0x81C, 0x11D, 0x81E, 0x1F, 0x820, 0x122, 0x823, 0x31, 0x32, 0x33, 0x34, 0x35};
+  int pictures = 0;
+  for (int k = 0; k < 900; k++) {
+    const uint32_t format = ALL[k % std::size(ALL)], f = format & 0x3F;
+    static const Shape SHAPES[] = {Shape::Line, Shape::Flat, Shape::Flat, Shape::Solid, Shape::Cube, Shape::Flats};
+    const Shape shape = SHAPES[pick(6)];
+    const bool depth = (f == 5 || f == 0xE || f == 0x11 || f == 0x1C) && pick(2);
+    auto side = [] { return pick(2) ? 1u << pick(8) : 1 + pick(200); };
+    const uint32_t width = side();
+    Picture p = makePicture(shape, width, shape == Shape::Line ? 1 : shape == Shape::Cube ? width : side(), shape == Shape::Cube ? 6 : shape == Shape::Solid || shape == Shape::Flats ? 1 + pick(12) : 1, 1 + pick(9), format, pick(3) ? pick(16) : 0, pick(8), depth);
+    p.address = 0x10000000; p.smaller = p.address + ((p.l.size + p.l.align - 1) & ~(p.l.align - 1));
+    write(mem, p);
+    View v;
+    v.firstLevel = pick(p.s.levels); v.levels = 1 + pick(p.s.levels - v.firstLevel);
+    if (shape == Shape::Flats) v.firstLayer = pick(p.s.depth), v.layers = 1 + pick(p.s.depth - v.firstLayer);
+    TextureInfo info; Texture t;
+    std::string e = readTextureRegisters(registers(p, v).data(), info);
+    if (e.empty()) e = loadTexture(mem, info, false, t);
+    CHECK(e.empty());
+    if (!e.empty()) { printf("  %s\n", e.c_str()); continue; }
+    pictures++;
+    CHECK_EQ(t.levels.size(), v.levels);
+    bool good = true;
+    static const std::map<uint32_t, uint32_t> OTHER{{2, 2}, {8, 0}, {0xA, 0}, {0xB, 0}, {0xC, 0}, {0x11, 4}, {0x1C, 4}};  // these change their form on the way
+    const auto o = OTHER.find(f);
+    for (uint32_t n = 0; n < v.levels && good; n++) {
+      const uint32_t from = v.firstLevel + n, layers = shape == Shape::Solid ? p.layers(from) : v.layers ? v.layers : p.layers(from);
+      const size_t size = size_t(p.across(from)) * p.down(from), unit = p.unit();
+      for (uint32_t z = 0; z < layers && good; z++) for (size_t q = 0; q < size && good; q++) {
+        const uint8_t* right = p.at(from, v.firstLayer + z, uint32_t(q % p.across(from)), uint32_t(q / p.across(from)));
+        const uint8_t* got = &t.bytes[t.levels[n] + (z * size + q) * (o != OTHER.end() && o->second ? o->second : unit)];
+        if (o == OTHER.end()) good = !memcmp(got, right, unit);
+        else {
+          const Seen s = pointOf(format, right, 0, 0);
+          uint32_t g = 0; memcpy(&g, got, f == 0x11 || f == 0x1C ? 4 : 2);
+          double is[4] = {0, 0, 0, 1};
+          if (f == 2) is[0] = (g & 255) / 255.0, is[1] = (g >> 8) / 255.0;
+          else if (f == 8) is[0] = (g >> 11) / 31.0, is[1] = (g >> 5 & 63) / 63.0, is[2] = (g & 31) / 31.0;                               // R5G6B5
+          else if (f == 0xB) is[2] = (g >> 12) / 15.0, is[1] = (g >> 8 & 15) / 15.0, is[0] = (g >> 4 & 15) / 15.0, is[3] = (g & 15) / 15.0;  // B4G4R4A4
+          else if (f == 0xA || f == 0xC) is[3] = g >> 15, is[0] = (g >> 10 & 31) / 31.0, is[1] = (g >> 5 & 31) / 31.0, is[2] = (g & 31) / 31.0;  // A1R5G5B5
+          else is[0] = F(g);
+          for (int c = 0; c < 4; c++) good = good && std::fabs(is[c] - s.v[c]) < 1e-6;
+        }
+        points++;
+      }
+    }
+    if (!good) { g_failed++; printf("FAILED: shape %u %ux%ux%u format %X mode %u swizzle %X, sizes %u-%u\n", unsigned(shape), p.s.width, p.s.height, p.s.depth, format, p.s.mode, p.s.swizzle, v.firstLevel, v.firstLevel + v.levels - 1); }
+  }
+
+  // Damaged registers must be refused or give a picture, and never crash.
+  int refused = 0, accepted = 0;
+  for (int k = 0; k < 20000; k++) {
+    Picture p = makePicture(Shape(pick(2) ? 1 : pick(4)), 1 + pick(64), 1 + pick(64), 6, 1 + pick(7), ALL[pick(std::size(ALL))], pick(16), pick(8));
+    p.address = 0x10000000; p.smaller = 0x10100000;
+    std::vector<uint32_t> r = registers(p);
+    for (uint32_t n = pick(4); n-- > 0;) if (pick(4)) r[pick(6)] ^= 1u << pick(32); else r[pick(6)] = uint32_t(rnd());
+    TextureInfo info; Texture t;
+    std::string e = readTextureRegisters(r.data(), info);
+    if (e.empty() && info.shape && info.bytes + uint64_t(info.smallerBytes) < 1 << 20) e = loadTexture(mem, info, pick(8) == 0, t);
+    e.empty() ? accepted++ : refused++;
+    Sampler s; const float border[4] = {0, 0, 0, float(pick(3))}; const uint32_t words[3] = {uint32_t(rnd()), uint32_t(rnd()), 0};
+    readSamplerRegisters(words, border, false, s);
+  }
+  CHECK(refused > 2000 && accepted > 2000);
+  printf("%d whole pictures, %llu points looked at; damaged: %d refused, %d still a picture\n", pictures, static_cast<unsigned long long>(points), refused, accepted);
+  return done("layouts of textures");
+}
+
+// --- on a graphics chip -------------------------------------------------------------------------------------
+enum : uint32_t { LD = 3, SIZE = 4, LOD = 6, ACROSS = 7, DOWN = 8, BY_X = 11, BY_Y = 12, FOUR = 15, READ = 16, READ_L, READ_LB, READ_LZ, READ_G, READ_C = 24, READ_C_L, READ_C_LB, READ_C_LZ };
+struct Way { std::array<uint32_t, 3> outside{2, 2, 2}; uint32_t larger = 0, smaller = 0, levels = 1, border = 0, compare = 0; float lowest = 0, highest = 15, moved = 0; };
+static std::vector<uint32_t> words(const Way& w) {
+  return {w.outside[0] | w.outside[1] << 3 | w.outside[2] << 6 | w.larger << 9 | w.smaller << 12 | w.levels << 17 | w.border << 22 | 1 << 25 | w.compare << 26, uint32_t(w.lowest * 64) | uint32_t(w.highest * 64) << 10 | uint32_t(int(w.moved * 64)) << 20, 1u << 31};
+}
+struct Check { uint32_t right = 0; double value = 0, close = 0; bool whole = false; };
+struct Drawer {
+  Stage stage;
+  bool strict;
+  struct Row { std::string name; uint32_t y; std::vector<Check> right; };
+  std::vector<Row> done;
+  int skipped = 0;
+  uint32_t y = 0, room = 0x10000000;
+  explicit Drawer(bool strict) : stage(512), strict(strict) { stage.maySkip = !strict; }
+  using In8 = std::array<float, 8>;
+  void put(Picture& p) {
+    p.address = room; p.smaller = (p.address + p.l.size + 0xFFFF) & ~0xFFFFu; room = (p.smaller + p.l.smallerSize + 0xFFFF) & ~0xFFFFu;
+    write(stage.mem, p);
+  }
+  void texture(const Picture& p, View v = {}, uint32_t number = 0) { stage.set(PIXEL_TEXTURES + 7 * number, registers(p, v)); }
+  void sampler(const Way& w, uint32_t number = 0) { stage.set(PIXEL_SAMPLERS + 3 * number, words(w)); }
+  // One row: 256 points with 8 numbers each in R0 and R1. `make` puts the answer into a register and says into which part.
+  void row(const std::string& name, const std::vector<In8>& in, std::vector<Check> right, const std::function<In(Asm&)>& make, uint32_t wide = 1) {
+    if (y == stage.height) { printf("FAILED: too many rows\n"); exit(1); }
+    Asm s;
+    const In answer = make(s);
+    if (s.code.size() > s.from) s.clause();
+    paint(s, answer); s.clause();
+    s.output(0, 0, 10, true);
+    stage.now = name;
+    stage.row(y, s.finish(), in, wide);
+    if (!stage.refused.empty()) { skipped++; printf("note: %s: %s\n", name.c_str(), stage.refused.c_str()); right.clear(); }
+    done.push_back({name, y++, std::move(right)});
+  }
+  void judge() {
+    const std::vector<uint8_t> seen = stage.look();
+    for (const Row& r : done) for (size_t x = 0; x < r.right.size(); x++) {
+      uint32_t got; memcpy(&got, &seen[4 * (size_t(r.y) * WIDTH + x)], 4);
+      const Check& c = r.right[x];
+      g_checks++;
+      if (c.whole ? got == c.right : std::fabs(double(F(got)) - c.value) <= c.close) continue;
+      if (++g_failed > 25) continue;
+      if (c.whole) printf("FAILED: %s, point %zu: %08x, right is %08x\n", r.name.c_str(), x, got, c.right); else printf("FAILED: %s, point %zu: %g, right is %g (to %g)\n", r.name.c_str(), x, F(got), c.value, c.close);
+    }
+  }
+};
+static Check checkOf(const Seen& s, uint32_t format, uint32_t part) {
+  if (part > 3) return format & 0x100 ? Check{part == 5, 0, 0, true} : Check{0, part == 5 ? 1.0 : 0, 1e-6, false};
+  return format & 0x100 ? Check{s.whole[part], 0, 0, true} : Check{0, s.v[part], std::max(s.close[part], 1e-6), false};
+}
+static Seen pointAt(const Picture& p, uint32_t level, uint32_t layer, uint32_t x, uint32_t y) { const uint32_t n = isPacked(p.s.format) ? 4 : 1; return pointOf(p.s.format, p.at(level, layer, x / n, y / n), x, y); }
+static uint32_t mode() { static const uint32_t ALL[] = {1, 2, 3, 4, 4, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}; return ALL[pick(std::size(ALL))]; }
+
+static int drawAll(bool strict) {
+  Drawer d(strict);
+  if (std::string e = d.stage.begin(strict); !e.empty()) { printf("FAILED: %s\n", e.c_str()); return 1; }
+  d.stage.set(SPI_PS_IN_CONTROL_0, {2});
+  auto asWhole = [](uint32_t v) { return F(v); };  // whole numbers travel as the bits of a number with a point: the inputs do not change along a point
+  const std::vector<Drawer::In8> none(256);
+
+  // Every format, read by place (0 to 1) and by point, one part of the color at a time.
+  static const uint32_t FORMATS[] = {1, 0x201, 0x101, 0x301, 2, 5, 0x205, 0x105, 0x305, 0x806, 7, 0x207, 0x107, 0x307, 8, 0xA, 0xB, 0xC, 0x10D, 0x30D, 0x80E, 0xF, 0x20F, 0x10F, 0x30F, 0x810, 0x11, 0x816, 0x19, 0x119, 0x1A, 0x21A, 0x11A, 0x31A, 0x41A,
+    0x81C, 0x11D, 0x31D, 0x81E, 0x1F, 0x21F, 0x11F, 0x31F, 0x820, 0x122, 0x322, 0x823, 0x31, 0x431, 0x32, 0x432, 0x33, 0x433, 0x34, 0x234, 0x35, 0x235};
+  d.sampler({});
+  for (uint32_t format : FORMATS) for (int form = 0; form < 3; form++) {
+    Picture p = makePicture(Shape::Flat, 40 + pick(100), 20 + pick(60), 1, 1, format, mode(), pick(8), (format == 0x11 || format == 0x81C) && pick(2));
+    d.put(p);
+    View v;
+    if (form == 2) for (uint8_t& o : v.order) o = uint8_t(pick(6));
+    d.texture(p, v);
+    std::vector<Drawer::In8> in; std::vector<Check> right;
+    const uint32_t part = form == 2 ? pick(4) : pick(isPacked(format) ? (format & 0x3F) < 0x34 ? 4 : (format & 0x3F) - 0x33 : (format & 0x3F) == 0xC ? 4 : uint32_t(PARTS.at(format & 0x3F).size()));
+    for (int k = 0; k < 256; k++) {
+      const uint32_t x = pick(p.s.width), y = pick(p.s.height);
+      if (form == 1) in.push_back({F(x), F(y), 0, 0}); else in.push_back({(float(x) + .5f) / float(p.s.width), (float(y) + .5f) / float(p.s.height)});
+      right.push_back(checkOf(pointAt(p, 0, 0, x, y), format, v.order[part]));
+    }
+    char name[64]; snprintf(name, sizeof name, "format %X, %s, part %u", format, form == 1 ? "by point" : form == 2 ? "mixed parts" : "by place", part);
+    d.row(name, in, right, [&](Asm& s) { s.look(form == 1 ? LD : READ, 0, 0, 0, {0, 1, 2, 3}, 3, {0, 1, 2, 3}, form == 1); s.lookClause(); return R(3, part); });
+  }
+
+  // Shapes, with smaller sizes and with only a part of the picture.
+  for (int k = 0; k < 40; k++) {
+    static const Shape SHAPES[] = {Shape::Line, Shape::Flat, Shape::Solid, Shape::Flats};
+    static const uint32_t SOME[] = {1, 0x1A, 0x31, 0x820, 0x33, 0x10D, 0x823};
+    const Shape shape = SHAPES[k % 4];
+    const uint32_t format = SOME[pick(std::size(SOME))];
+    const bool byPoint = k % 8 >= 4;
+    const uint32_t width = isPacked(format) ? 16 + 4 * pick(30) : 9 + pick(120), height = shape == Shape::Line ? 1 : 16 + 4 * pick(20);
+    if (shape == Shape::Line && isPacked(format)) continue;
+    Picture p = makePicture(shape, width, height, shape == Shape::Solid || shape == Shape::Flats ? 5 + pick(20) : 1, 1 + pick(5), format, mode(), pick(8));
+    d.put(p);
+    View v;
+    v.firstLevel = pick(p.s.levels); v.levels = 1 + pick(p.s.levels - v.firstLevel);
+    if (shape == Shape::Flats) v.firstLayer = pick(p.s.depth), v.layers = 1 + pick(p.s.depth - v.firstLayer);
+    d.texture(p, v);
+    std::vector<Drawer::In8> in; std::vector<Check> right;
+    for (int n = 0; n < 256; n++) {
+      const uint32_t level = pick(v.levels), from = v.firstLevel + level, w = p.width(from), h = p.height(from), layers = shape == Shape::Flats ? v.layers : p.layers(from);
+      const uint32_t x = pick(w), y = pick(h), z = pick(layers);
+      if (byPoint) in.push_back({asWhole(x), asWhole(y), asWhole(z), asWhole(level)});
+      else in.push_back({(float(x) + .5f) / float(w), (float(y) + .5f) / float(h), shape == Shape::Solid ? (float(z) + .5f) / float(layers) : float(z), float(level)});
+      right.push_back(checkOf(pointAt(p, from, v.firstLayer + z, x, y), format, 0));
+    }
+    char name[96]; snprintf(name, sizeof name, "shape %u, %ux%ux%u, format %X, sizes %u+%u%s", unsigned(shape), width, height, p.s.depth, format, v.firstLevel, v.levels, byPoint ? ", by point" : "");
+    d.row(name, in, right, [&](Asm& s) { s.look(byPoint ? LD : READ_L, 0, 0, 0, {0, 1, 2, 3}, 3); s.lookClause(); return R(3, 0); });
+    // How large is it?
+    const uint32_t part = pick(4);
+    in.clear(); right.clear();
+    for (int n = 0; n < 256; n++) {
+      const uint32_t level = pick(v.levels), from = v.firstLevel + level;
+      in.push_back({0, 0, 0, asWhole(level)});
+      const uint32_t is[4] = {p.width(from), shape == Shape::Line ? 0 : p.height(from), shape == Shape::Solid ? p.layers(from) : shape == Shape::Flats ? v.layers : 0, v.levels};
+      right.push_back({is[part], 0, 0, true});
+    }
+    d.row(std::string(name) + ": its size", in, right, [&](Asm& s) { s.look(SIZE, 0, 0, 0, {0, 1, 2, 3}, 3); s.lookClause(); return R(3, part); });
+  }
+
+  // Ways of reading outside of a picture, a few points further, and with places counted in points.
+  for (uint32_t outside : {0u, 1u, 2u, 3u, 4u, 6u}) for (uint32_t border = 0; border < (outside == 6 ? 4u : 1u); border++) {
+    Picture p = makePicture(Shape::Flat, 16, 8, 1, 1, 0x1A, 4, 3);
+    d.put(p); d.texture(p);
+    d.sampler({.outside = {outside, 2, 2}, .border = border});
+    if (border == 3) d.stage.set(PIXEL_BORDER_COLORS, {B(1), B(1), B(1), B(1)});
+    if (outside == 3 && d.stage.chip->about().find("mirror") != std::string::npos) continue;
+    for (int form = 0; form < 2; form++) {
+      std::vector<Drawer::In8> in; std::vector<Check> right;
+      const int shift = form ? 3 : 0;
+      for (int k = 0; k < 256; k++) {
+        const int x = int(pick(100)) - 50, y = int(pick(8)), at = x + shift;
+        if (form) in.push_back({float(x) + .5f, float(y) + .5f}); else in.push_back({(float(x) + .5f) / 16, (float(y) + .5f) / 8});
+        const int around = ((at % 32) + 32) % 32, mirrored = around < 16 ? around : 31 - around, once = at < 0 ? -1 - at : at;
+        const int real = outside == 0 ? around % 16 : outside == 1 ? mirrored : outside == 3 ? std::min(once, 15) : std::clamp(at, 0, 15);
+        Check c = checkOf(pointAt(p, 0, 0, uint32_t(real), uint32_t(y)), 0x1A, 3);
+        if (outside == 6 && (at < 0 || at > 15)) c = {0, border ? 1.0 : 0.0, 1e-6, false};
+        right.push_back(c);
+      }
+      d.row("outside " + std::to_string(outside) + ", border " + std::to_string(border) + (form ? ", 3 points further" : ""), in, right, [&](Asm& s) { s.look(READ, 0, 0, 0, {0, 1, 2, 3}, 3, {0, 1, 2, 3}, form, {shift, 0, 0}); s.lookClause(); return R(3, 3); });
+    }
+  }
+
+  // Four points mixed, and two sizes.
+  for (int form = 0; form < 3; form++) {
+    Picture p = makePicture(Shape::Flat, 32, 16, 1, 4, 0x1A, 4, 1);
+    d.put(p); d.texture(p);
+    d.sampler({.outside = {0, 2, 2}, .larger = 1, .smaller = 1, .levels = form == 2 ? 2u : 1u});
+    std::vector<Drawer::In8> in; std::vector<Check> right;
+    for (int k = 0; k < 256; k++) {
+      const float u = float(pick(4096)) / 4096, v = float(pick(4096)) / 4096, level = form == 0 ? 0 : form == 1 ? float(pick(4)) : float(pick(12)) / 4;
+      auto mixed = [&](uint32_t n) {
+        const int w = int(p.width(n)), h = int(p.height(n));
+        const double x = double(u) * w - .5, y = double(v) * h - .5, fx = x - std::floor(x), fy = y - std::floor(y);
+        const int x0 = int(std::floor(x)), y0 = int(std::floor(y));
+        auto one = [&](int a, int b) { return pointAt(p, n, 0, uint32_t((a + w) % w), uint32_t(std::clamp(b, 0, h - 1))).v[1]; };
+        return (one(x0, y0) * (1 - fx) + one(x0 + 1, y0) * fx) * (1 - fy) + (one(x0, y0 + 1) * (1 - fx) + one(x0 + 1, y0 + 1) * fx) * fy;
+      };
+      const uint32_t low = uint32_t(level);
+      const double part = level - float(low);
+      in.push_back({u, v, 0, level});
+      right.push_back({0, mixed(low) * (1 - part) + (part > 0 ? mixed(low + 1) * part : 0), 0.02, false});  // a chip mixes in steps of 1/256
+    }
+    d.row(form == 0 ? "mixed points" : form == 1 ? "mixed points of the smaller sizes" : "mixed points and sizes", in, right, [&](Asm& s) { s.look(form ? READ_L : READ_LZ, 0, 0, 0, {0, 1, 2, 3}, 3); s.lookClause(); return R(3, 1); });
+  }
+
+  // Comparing with depth. Every rule: never, less, equal, not greater, greater, not equal, not less, always.
+  for (uint32_t compare = 0; compare < 8; compare++) for (uint32_t format : {5u, 0x80Eu, 0x11u}) {
+    Picture p = makePicture(Shape::Flat, 64, 32, 1, 1, format, 4, pick(8), true);
+    d.put(p);
+    if (format == 0x80E) { Level l; levelOf(p.s, 0, l); for (uint32_t y = 0; y < 32; y++) for (uint32_t x = 0; x < 64; x++) { uint8_t* q = d.stage.mem + p.address + elementAt(l, x, y, 0, p.s.swizzle & 0x700, true); q[3] &= 0x7F; const_cast<uint8_t*>(p.at(0, 0, x, y))[3] &= 0x7F; } }
+    d.texture(p); d.sampler({.compare = compare});
+    std::vector<Drawer::In8> in; std::vector<Check> right;
+    for (int k = 0; k < 256; k++) {
+      const uint32_t x = pick(64), y = pick(32);
+      const float is = float(pointAt(p, 0, 0, x, y).v[0]);
+      float with = pick(2) ? is : float(pick(1000)) / 999;
+      if (with != is && std::fabs(with - is) < 1e-3f) with = is < .5f ? 1 : 0;
+      if (with == is && format != 0x80E) with = is < .5f ? 1 : 0;  // the depth that a chip makes of 16 bits may differ in the last place
+      in.push_back({(float(x) + .5f) / 64, (float(y) + .5f) / 32, 0, with});
+      const bool yes[8] = {false, with < is, with == is, with <= is, with > is, with != is, with >= is, true};
+      right.push_back({0, yes[compare] ? 1.0 : 0.0, 1e-6, false});
+    }
+    char name[64]; snprintf(name, sizeof name, "comparing, rule %u, format %X", compare, format);
+    d.row(name, in, right, [&](Asm& s) { s.look(READ_C_LZ, 0, 0, 0, {0, 1, 2, 3}, 3); s.lookClause(); return R(3, 0); });
+  }
+  d.sampler({});
+
+  // Four neighbours at once.
+  for (int form = 0; form < 2; form++) for (uint32_t part = 0; part < 4; part++) {
+    Picture p = makePicture(Shape::Flat, 32, 32, 1, 1, 0x1A, 4, 2);
+    d.put(p); d.texture(p);
+    std::vector<Drawer::In8> in; std::vector<Check> right;
+    for (int k = 0; k < 256; k++) {
+      const uint32_t x = pick(31), y = pick(31);  // the corner between x, y and x+1, y+1
+      const float off = form ? 0.25f : 0;
+      in.push_back({(float(x) + 1 + off) / 32, (float(y) + 1 - off + (form ? 0.05f : 0)) / 32});
+      static const uint32_t DX[] = {1, 0, 1, 0}, DY[] = {0, 1, 1, 0};
+      right.push_back(checkOf(pointAt(p, 0, 0, x + DX[part], y + DY[part]), 0x1A, 0));
+    }
+    d.row("four neighbours, part " + std::to_string(part) + (form ? "" : ", exactly between them"), in, right, [&](Asm& s) { s.look(FOUR, 0, 0, 0, {0, 1, 2, 3}, 3); s.lookClause(); return R(3, part); });
+  }
+
+  // A cube: from a direction to one of its six sides and a point on it.
+  for (int form = 0; form < 4; form++) {
+    const uint32_t format = form & 1 ? 0x31 : 0x1A;
+    Picture p = makePicture(Shape::Cube, 32, 32, 6, 3, format, form < 2 ? 4 : 2, pick(8));
+    d.put(p); d.texture(p);
+    std::vector<Drawer::In8> in; std::vector<Check> right;
+    for (int k = 0; k < 256; k++) {
+      const uint32_t side = pick(6), level = pick(3), n = 32 >> level, x = pick(n), y = pick(n);
+      const float a = (float(x) + .5f) / float(n) * 2 - 1, b = (float(y) + .5f) / float(n) * 2 - 1, far = .25f + float(pick(100)) / 20;
+      const float DIRECTIONS[6][3] = {{1, -b, -a}, {-1, -b, a}, {a, 1, b}, {a, -1, -b}, {a, -b, 1}, {-a, -b, -1}};
+      in.push_back({DIRECTIONS[side][0] * far, DIRECTIONS[side][1] * far, DIRECTIONS[side][2] * far, float(level)});
+      right.push_back(checkOf(pointAt(p, level, side, x, y), format, 0));
+    }
+    d.row("cube, format " + std::to_string(format), in, right, [&](Asm& s) {
+      const In x = R(0, 0), y = R(0, 1), z = R(0, 2);
+      s.group({{false, CUBE, 4, 0, z, y}, {false, CUBE, 4, 1, z, x}, {false, CUBE, 4, 2, x, z}, {false, CUBE, 4, 3, y, z}});
+      In size = R(4, 2); size.absolute = true;
+      s.group({{false, RECIP_IEEE, 5, 0, size}});
+      s.group({{true, MULADD, 4, 0, R(4, 0), R(5, 0), L0}, {true, MULADD, 4, 1, R(4, 1), R(5, 0), L0}, {false, MOV, 4, 2, x}}, {B(1.5f)});
+      s.group({{false, MOV, 4, 2, R(0, 3)}});
+      s.clause();
+      s.look(READ_L, 0, 0, 4, {1, 0, 3, 2}, 3); s.lookClause();
+      return R(3, 0);
+    });
+  }
+
+  // How detailed: found out from the neighbours, moved, and from given distances. Every size of this picture has one color.
+  Picture sizes = makePicture(Shape::Flat, 256, 256, 1, 9, 0x80E, 4, 0);
+  d.put(sizes);
+  for (uint32_t n = 0; n < 9; n++) {
+    Level l; levelOf(sizes.s, n, l);
+    for (uint32_t y = 0; y < sizes.height(n); y++) for (uint32_t x = 0; x < sizes.width(n); x++) { const uint32_t v = B(float(n)); memcpy(d.stage.mem + (n ? sizes.smaller + offsetOfLevel(sizes.s, n, 0) : sizes.address) + elementAt(l, x, y, 0, 0, false), &v, 4); }
+  }
+  d.texture(sizes); d.sampler({.outside = {0, 0, 2}});
+  const std::vector<Drawer::In8> square(1);
+  auto all = [](double v, double close = 1e-4) { return std::vector<Check>(256, Check{0, v, close, false}); };
+  d.stage.set(SPI_PS_IN_CONTROL_0, {1 | 1 << 8});  // R0: the place of the point
+  for (uint32_t level = 0; level < 6; level++) {
+    // u grows by 2^level points from one point to the next
+    auto place = [&](Asm& s) { s.group({{false, MUL_IEEE, 1, 0, R(0, 0), L0}, {false, MUL_IEEE, 1, 1, R(0, 1), L0}, {false, MOV, 1, 3, L1}}, {B(float(1 << level) / 256), B(2)}); s.clause(); };
+    d.row("the size that fits, " + std::to_string(level), square, all(level), [&](Asm& s) { place(s); s.look(READ, 0, 0, 1, {0, 1, 2, 3}, 3); s.lookClause(); return R(3, 0); }, 256);
+    d.row("two sizes smaller, " + std::to_string(level), square, all(level + 2), [&](Asm& s) { place(s); s.look(READ_LB, 0, 0, 1, {0, 1, 2, 3}, 3); s.lookClause(); return R(3, 0); }, 256);
+    d.row("which size, " + std::to_string(level), square, all(level, 0.01), [&](Asm& s) { place(s); s.look(LOD, 0, 0, 1, {0, 1, 2, 3}, 3); s.lookClause(); return R(3, 0); }, 256);
+    d.row("how far apart, " + std::to_string(level), square, all((1 << level) / 256.0), [&](Asm& s) { place(s); s.look(level & 1 ? ACROSS : DOWN, 0, 0, 1, {0, 1, 2, 3}, 3); s.lookClause(); return R(3, level & 1 ? 0 : 1); }, 256);
+    d.row("given distances, " + std::to_string(level), square, all(level), [&](Asm& s) {
+      s.group({{false, MOV, 1, 0, L0}, {false, MOV, 1, 1, ZERO}}, {B(float(1 << level) / 256)}); s.group({{false, MOV, 2, 0, ZERO}, {false, MOV, 2, 1, L0}}, {B(float(1 << level) / 256)}); s.clause();
+      s.look(BY_X, 0, 0, 1, {0, 1, 4, 4}, 9, {7, 7, 7, 7}); s.look(BY_Y, 0, 0, 2, {0, 1, 4, 4}, 9, {7, 7, 7, 7}); s.look(READ_G, 0, 0, 0, {4, 4, 4, 4}, 3); s.lookClause(); return R(3, 0); }, 256);
+  }
+  d.sampler({.lowest = 2, .highest = 3, .moved = 1});
+  d.row("not larger than size 2", square, all(2), [&](Asm& s) { s.group({{false, MUL_IEEE, 1, 0, R(0, 0), L0}, {false, MOV, 1, 1, ZERO}}, {B(1 / 512.0f)}); s.clause(); s.look(READ, 0, 0, 1, {0, 1, 2, 3}, 3); s.lookClause(); return R(3, 0); }, 256);
+  d.row("not smaller than size 3", square, all(3), [&](Asm& s) { s.group({{false, MOV, 1, 0, R(0, 0)}, {false, MOV, 1, 1, ZERO}}); s.clause(); s.look(READ, 0, 0, 1, {0, 1, 2, 3}, 3); s.lookClause(); return R(3, 0); }, 256);
+  d.stage.set(SPI_PS_IN_CONTROL_0, {2});
+  d.sampler({}); d.sampler({}, 7);
+
+  // Inside of an `if`, only those who take part get the answer. Also: another texture and another sampler, and an answer in another order.
+  {
+    Picture a = makePicture(Shape::Flat, 32, 32, 1, 1, 0x10D, 4, 2), b = makePicture(Shape::Flat, 32, 32, 1, 1, 0x1A, 2, 0);
+    d.put(a); d.put(b); d.texture(a, {}, 17); d.texture(b, {}, 3);
+    std::vector<Drawer::In8> in; std::vector<Check> right;
+    for (int k = 0; k < 256; k++) {
+      const uint32_t x = pick(32), y = pick(32), yes = pick(2);
+      in.push_back({asWhole(x), asWhole(y), 0, 0, (float(x) + .5f) / 32, (float(y) + .5f) / 32, 0, asWhole(yes)});
+      right.push_back(yes ? checkOf(pointAt(a, 0, 0, x, y), 0x10D, 0) : checkOf(pointAt(b, 0, 0, x, y), 0x1A, 2));
+    }
+    d.row("reading inside of an `if`", in, right, [&](Asm& s) {
+      s.look(READ, 3, 7, 1, {0, 1, 2, 3}, 3, {2, 1, 0, 3}); s.lookClause();
+      Op o{false, PRED_SETNE_INT, 0, 0, R(1, 3), ZERO, {}, false}; o.active = o.predicate = true; s.group({o}); s.clause(9);
+      s.look(LD, 17, 0, 0, {0, 1, 4, 4}, 3, {0, 7, 7, 7}, true); s.lookClause();
+      s.step(POP_, 1);
+      return R(3, 0);
+    });
+    d.stage.set(PIXEL_TEXTURES + 7 * 17, {0, 0, 0, 0, 0, 0, 0});
+  }
+
+  // The program changes a picture in memory: the next drawing must show it.
+  {
+    Picture p = makePicture(Shape::Flat, 64, 64, 1, 2, 0x10D, 4, 5);
+    d.put(p); d.texture(p);
+    for (int turn = 0; turn < 3; turn++) {
+      if (turn) write(d.stage.mem, p);
+      std::vector<Drawer::In8> in; std::vector<Check> right;
+      for (int k = 0; k < 256; k++) { const uint32_t level = pick(2), x = pick(64 >> level), y = pick(64 >> level); in.push_back({asWhole(x), asWhole(y), 0, asWhole(level)}); right.push_back(checkOf(pointAt(p, level, 0, x, y), 0x10D, 0)); }
+      d.row("a picture that changes, " + std::to_string(turn), in, right, [&](Asm& s) { s.look(LD, 0, 0, 0, {0, 1, 2, 3}, 3, {0, 1, 2, 3}, true); s.lookClause(); return R(3, 0); });
+    }
+  }
+
+  // The program draws a picture and then reads it. Then it writes over it.
+  {
+    const uint32_t place = 0x5000000;
+    float color[4] = {.2f, .4f, .6f, .8f};
+    const uint32_t clear[] = {header(OUR_CLEAR, 15), 1, place, 64, 32, uint32_t(Pixels::Rgba8), 0, 0, 0, 0, B(color[0]), B(color[1]), B(color[2]), B(color[3]), 0, 0};
+    d.stage.list.insert(d.stage.list.end(), std::begin(clear), std::end(clear));
+    Picture p = makePicture(Shape::Flat, 64, 32, 1, 1, 0x1A, 4, 0);
+    p.address = place;
+    std::vector<Drawer::In8> in(256, {.5f, .5f});
+    d.texture(p, {.order = {3, 2, 1, 0}});
+    d.row("a picture that was drawn", in, all(.8, .003), [&](Asm& s) { s.look(READ, 0, 0, 0, {0, 1, 2, 3}, 3); s.lookClause(); return R(3, 0); });
+    write(d.stage.mem, p); d.texture(p);
+    d.row("something else in its place", in, std::vector<Check>(256, checkOf(pointAt(p, 0, 0, 32, 16), 0x1A, 0)), [&](Asm& s) { s.look(READ, 0, 0, 0, {0, 1, 2, 3}, 3); s.lookClause(); return R(3, 0); });
+  }
+
+  // A vertex shader can read one too.
+  {
+    Picture p = makePicture(Shape::Flat, 64, 32, 1, 1, 0x823, 4, 3);
+    d.put(p);
+    d.stage.set(VERTEX_TEXTURES + 7 * 2, registers(p)); d.stage.set(VERTEX_SAMPLERS + 3, words({}));
+    Asm v; v.step(FETCH_); v.look(READ, 2, 1, 2, {0, 1, 2, 3}, 2); v.lookClause(); v.output(1, 60, 1, false); v.output(2, 0, 2, true, 0x688, 2);
+    d.stage.shader(SQ_PGM_START_VS, v.finish());
+    std::vector<Drawer::In8> in; std::vector<Check> right;
+    for (int k = 0; k < 256; k++) { const uint32_t x = pick(64), y = pick(32); in.push_back({(float(x) + .5f) / 64, (float(y) + .5f) / 32}); right.push_back(checkOf(pointAt(p, 0, 0, x, y), 0x823, 2)); }
+    d.row("in a vertex shader", in, right, [](Asm&) { return R(0, 2); });
+  }
+
+  d.judge();
+  printf("%s\n%zu rows of 256 points: %d answers, %d wrong%s\n", d.stage.chip->about().c_str(), d.done.size(), g_checks, g_failed, d.skipped ? (", " + std::to_string(d.skipped) + " rows that this chip cannot read").c_str() : "");
+  return g_failed ? 1 : 0;
+}
+
+int main(int argc, char** argv) {
+  const std::string what = argc > 1 ? argv[1] : "";
+  if (what == "layouts") return layouts();
+  if (what == "draw") exit(drawAll(argc > 2));
+  return 2;
+}

@@ -1,5 +1,5 @@
 #!/bin/bash
-# run_picture.sh triangle|cube <homebrew folder> <rocsu-cli>
+# run_picture.sh triangle|cube|textured <homebrew folder> <rocsu-cli>
 # Our test programs must draw the right picture with Vulkan, without one complaint of Vulkan's own checker. Planted mistakes must be noticed.
 # Needs a Vulkan 1.3 driver (here: Mesa's software one) and vulkan-validationlayers.
 set -e -o pipefail
@@ -12,7 +12,7 @@ if [ $name = triangle ]; then all=240 at=200; else all=180 at=150; fi
 python3 $root/tests/make_$name.py $t/right.ppm
 run() { timeout 100 $cli slow $hb/$1.rpx messages graphics=checked compare=$at:$t/right.ppm $3 > $t/$1$2.out 2> $t/$1$2.err; }
 run $name & a=$!; run $name-wrong & b=$!; run $name -window window & d=$!  # also through a window
-[ $name = cube ] || { run triangle-shader & c=$!; }
+[ $name != triangle ] || { run triangle-shader & c=$!; }
 wait $a || say "the picture test failed" $t/$name.err
 wait $d && grep -q "^picture $at is right" $t/$name-window.out && grep -q "^pictures: $all, shown in the window: $all$" $t/$name-window.out || say "the window test failed" <(cat $t/$name-window.*)
 ! wait $b || say "a picture with a small mistake was accepted" $t/$name-wrong.out

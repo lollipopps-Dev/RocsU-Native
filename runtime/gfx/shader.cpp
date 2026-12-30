@@ -57,10 +57,16 @@ struct Alu {
   bool fifth = false;  // runs in the unit "t"
 };
 struct Group { std::vector<Alu> ops; std::array<uint32_t, 4> literal{}; };
+struct Look {  // one instruction that reads a picture
+  uint32_t op = 0, texture = 0, sampler = 0, from = 0, to = 0, in[4]{}, out[4]{};
+  bool points[4]{};    // this coordinate counts points, and not from 0 to 1
+  int32_t shift[3]{};  // in whole points
+};
 struct Step {  // one instruction of the main list
-  enum Kind { Nothing, Calculate, Export, Fetch, Push, Else, Pop, LoopStart, LoopEnd, Break, Continue, End } kind = Nothing;
+  enum Kind { Nothing, Calculate, Export, Fetch, Read, Push, Else, Pop, LoopStart, LoopEnd, Break, Continue, End } kind = Nothing;
   uint32_t op = 0, pop = 0;
   std::vector<Group> groups;
+  std::vector<Look> looks;
   uint32_t bank[2]{}, first[2]{}; bool locked[2]{};
   uint32_t type = 0, base = 0, source = 0, count = 1, order[4]{};
 };
@@ -75,12 +81,17 @@ class Translator {
  public:
   Translator(const uint8_t* code, size_t size, const VertexState* vertex, const PixelState* pixel) : code_(code), words_(size / 4), vertex_(vertex), pixel_(pixel) {}
   std::string run(Shader& out);
+  uint32_t textures() { read(); uint32_t all = 0; for (const Step& s : steps_) for (const Look& l : s.looks) if (l.op != SET_GRADIENTS_H && l.op != SET_GRADIENTS_V && l.op != GET_GRADIENTS_H && l.op != GET_GRADIENTS_V) all |= 1u << l.texture; return all; }
 
  private:
+  // The instructions for pictures.
+  enum : uint32_t { LD = 3, GET_TEXTURE_RESINFO = 4, GET_COMP_TEX_LOD = 6, GET_GRADIENTS_H = 7, GET_GRADIENTS_V = 8, SET_GRADIENTS_H = 11, SET_GRADIENTS_V = 12, FETCH4 = 15, SAMPLE = 16, SAMPLE_L, SAMPLE_LB, SAMPLE_LZ, SAMPLE_G,
+    SAMPLE_C = 24, SAMPLE_C_L, SAMPLE_C_LB, SAMPLE_C_LZ };
   // --- reading
   uint32_t word(size_t n) const { uint32_t v = 0; if (n < words_) memcpy(&v, code_ + 4 * n, 4); return v; }  // shader code is little-endian
   std::string read();
   std::string readClause(size_t at, uint32_t slots, Step& step);
+  std::string readLooks(size_t at, uint32_t count, Step& step);
 
   // --- values. Registers hold bits; whether they mean a number with a point or a whole number depends on the instruction
   Id toReal(Id bits) { return w.make(Bitcast, w.real(), {bits}); }
@@ -102,6 +113,8 @@ class Translator {
   std::string group(const Group& g);
   std::string calculate(const Alu& a, Id& real, Id& bits);
   std::string exportStep(const Step& s);
+  std::string look(const Look& l);
+  void cube(const Alu* const four[4], Id out[4]);
   void start();
   std::string finishVertex(Shader& out);
   void finishPixel(Shader& out);
@@ -122,6 +135,10 @@ class Translator {
   std::map<uint32_t, Id> uniforms_;                       // by binding
   std::map<uint32_t, Id> attributes_;                     // inputs, by location
   uint32_t registersUsed_ = 0;
+  struct Handle { Id variable, type, image; };
+  std::vector<Handle> handles_;                           // for each of samplings_
+  std::vector<Sampling> samplings_;
+  Id gradients_[2][3]{};
   Id vertexIndex_ = 0, instanceIndex_ = 0, constants_ = 0;
   // Only while a clause is translated:
   const Step* step_ = nullptr;
@@ -187,6 +204,37 @@ std::string Translator::readClause(size_t at, uint32_t slots, Step& step) {
   return "";
 }
 
+std::string Translator::readLooks(size_t at, uint32_t count, Step& step) {
+  if ((at + 2 * count) * 2 > words_) return "damaged shader: a clause outside of the shader";
+  for (uint32_t k = 0; k < count; k++) {
+    const uint32_t w0 = word(4 * k + 2 * at), w1 = word(4 * k + 2 * at + 1), w2 = word(4 * k + 2 * at + 2);
+    Look l;
+    l.op = w0 & 31; l.texture = w0 >> 8 & 0xFF; l.from = w0 >> 16 & 0x7F;
+    l.to = w1 & 0x7F; l.sampler = w2 >> 15 & 31;
+    switch (l.op) {
+      case LD: case GET_TEXTURE_RESINFO: l.sampler = NO_SAMPLER; break;
+      case GET_GRADIENTS_H: case GET_GRADIENTS_V: case SET_GRADIENTS_H: case SET_GRADIENTS_V: l.texture = l.sampler = 0; break;
+      case GET_COMP_TEX_LOD: case FETCH4: case SAMPLE: case SAMPLE_L: case SAMPLE_LB: case SAMPLE_LZ: case SAMPLE_G: case SAMPLE_C: case SAMPLE_C_L: case SAMPLE_C_LB: case SAMPLE_C_LZ: break;
+      case 0: case 1: case 2: return unknown("reading vertices by itself");
+      default: return unknown("way " + std::to_string(l.op) + " of reading a texture");
+    }
+    if ((w0 >> 23 | w1 >> 7) & 1) return unknown("reading a texture at a place chosen by a loop counter");
+    if (l.texture >= TEXTURES || (l.sampler >= TEXTURES && l.sampler != NO_SAMPLER)) return "damaged shader: a texture that does not exist";
+    if (w1 >> 21 & 0x7F) return unknown("reading a texture with a fixed detail level");
+    for (int c = 0; c < 4; c++) {
+      l.out[c] = w1 >> (9 + 3 * c) & 7; l.in[c] = w2 >> (20 + 3 * c) & 7; l.points[c] = !(w1 >> (28 + c) & 1);
+      if (l.out[c] == 6 || l.in[c] > 5) return "damaged shader: a part that does not exist";
+    }
+    for (int c = 0; c < 3; c++) {
+      const int32_t half = int32_t(w2 >> 5 * c << 27) >> 27;
+      if (half & 1) return unknown("reading a texture half a point further");
+      l.shift[c] = half / 2;
+    }
+    step.looks.push_back(l);
+  }
+  return "";
+}
+
 std::string Translator::read() {
   int depth = 0;
   std::vector<int> loops;
@@ -229,7 +277,10 @@ std::string Translator::read() {
         if (condition && s.op != 0) return unknown("a jump that depends on a uniform bit");
         switch (s.op) {
           case 0x00: s.kind = Step::Nothing; s.pop = 0; break;
-          case 0x01: return unknown("reading a texture");
+          case 0x01:
+            s.kind = Step::Read; s.pop = 0;
+            if (std::string e = readLooks(w0, ((w1 >> 10 & 7) | (w1 >> 16 & 8)) + 1, s); !e.empty()) return e;
+            break;
           case 0x02: case 0x03: return unknown("reading vertices by itself");
           case 0x05: s.kind = Step::LoopEnd; s.pop = 0; break;
           case 0x06: case 0x07: s.kind = Step::LoopStart; s.pop = 0; break;
@@ -463,26 +514,32 @@ std::string Translator::group(const Group& g) {
   struct Result { const Alu* op; Id bits; };
   std::vector<Result> results;
   std::vector<std::pair<uint32_t, Id>> addresses;
-  Id newLast[5]{}, newPredicate = 0, dot = 0;
+  Id newLast[5]{}, newPredicate = 0, dot = 0, side[4]{};
   for (const Alu& a : g.ops) {
     Id r = 0, b = 0;
     const OpInfo* info = a.three ? nullptr : op2(a.op);
     if (info && info->unit == 'R') {  // all four units work on one answer
       if (!dot) {
-        if (a.op == OP2_CUBE) return unknown(a.name);
         const Alu* four[4]{};
         for (const Alu& o : g.ops) if (!o.fifth && !o.three && o.op == a.op) four[o.part] = &o;
         for (int k = 0; k < 4; k++) {
           if (!four[k]) return "damaged shader: " + std::string(a.name) + " without all four parts";
           for (uint32_t n = 0; n < a.inputs; n++) if (const uint32_t s = four[k]->in[n].select; s >= 192 && s < 248) return unknown("input " + hex(s) + " of " + a.name);
             else if (s >= 128 && s < 192 && !step_->locked[s >= 160]) return "damaged shader: a uniform block that was not prepared";
+          if (a.op == OP2_CUBE) continue;
           const Id x = real(*four[k], 0);
           if (a.op == OP2_MAX4) { dot = k ? choose(w.real(), compare(2, 'f', dot, x), dot, x) : x; continue; }
           const Id y = real(*four[k], 1), product = a.op == OP2_DOT4 ? times(*four[k], x, y) : w.make(FMul, w.real(), {x, y});
           dot = k ? w.make(FAdd, w.real(), {dot, product}) : product;
         }
       } else if (g.ops[0].op != a.op) return "damaged shader: two different instructions for all four units";
-      r = dot;
+      if (a.op == OP2_CUBE && !side[0]) {
+        const Alu* four[4];
+        for (const Alu& o : g.ops) if (!o.fifth) four[o.part] = &o;
+        cube(four, side);
+        dot = side[0];
+      }
+      r = a.op == OP2_CUBE ? side[a.part] : dot;
     } else if (std::string e = calculate(a, r, b); !e.empty()) return e;
 
     const Id applies = a.onlyIf ? w.make(a.onlyIf == 2 ? IEqual : INotEqual, w.boolean(), {w.load(w.uint(), predicate_), w.u(0)}) : 0;
@@ -545,6 +602,183 @@ std::string Translator::group(const Group& g) {
   for (const auto& [part, v] : addresses) w.store(address_[part], v);
   if (newPredicate) w.store(predicate_, newPredicate);
   for (int k = 0; k < 5; k++) if (newLast[k]) last_[k] = newLast[k];
+  return "";
+}
+
+// Which side of a cube a direction points at. Gives the place on that side (T, S), twice the longest part, and the number of the side.
+void Translator::cube(const Alu* const four[4], Id out[4]) {
+  const Id F = w.real(), B = w.boolean();
+  const Id x = real(*four[1], 1), y = real(*four[0], 1), z = real(*four[0], 0);  // the program gives z z x y and y x z z
+  const Id ax = w.glsl(FAbs, F, {x}), ay = w.glsl(FAbs, F, {y}), az = w.glsl(FAbs, F, {z}), zero = w.f(0);
+  const Id isZ = both(compare(2, 'f', az, ax), compare(2, 'f', az, ay)), isY = compare(2, 'f', ay, ax);
+  auto less = [&](Id v) { return w.make(FOrdLessThan, B, {v, zero}); };
+  auto minus = [&](Id v) { return w.make(FNegate, F, {v}); };
+  auto pick = [&](Id ofX, Id ofY, Id ofZ) { return choose(F, isZ, ofZ, choose(F, isY, ofY, ofX)); };
+  const Id xl = less(x), yl = less(y), zl = less(z), up = minus(y);
+  out[0] = pick(up, choose(F, yl, minus(z), z), up);
+  out[1] = pick(choose(F, xl, z, minus(z)), x, choose(F, zl, minus(x), x));
+  out[2] = w.make(FMul, F, {pick(x, y, z), w.f(2)});
+  out[3] = pick(choose(F, xl, w.f(1), w.f(0)), choose(F, yl, w.f(3), w.f(2)), choose(F, zl, w.f(5), w.f(4)));
+}
+
+// Reads a picture. The chip also calculates for points that do not take part, because their neighbours need to know how far apart they are.
+// So this is not inside of an `if`: everybody reads, and only those who take part keep the answer.
+std::string Translator::look(const Look& l) {
+  const Id F = w.real(), U = w.uint(), S = w.sint(), F4 = w.vector(F, 4);
+  auto input = [&](int n) { return l.in[n] < 4 ? readRegister(l.from, l.in[n]) : w.u(l.in[n] == 5 ? 0x3F800000 : 0); };
+  auto inputReal = [&](int n) { return toReal(input(n)); };
+  Id answer[4]{}, one = w.u(0x3F800000);
+  auto fourReals = [&](Id v) { for (uint32_t c = 0; c < 4; c++) answer[c] = toBits(w.make(CompositeExtract, F, {v, c})); };
+  auto keep = [&] {
+    for (uint32_t c = 0; c < 4; c++) {
+      if (l.out[c] == 7) continue;
+      const Id place = registerAt(l.to, c), v = l.out[c] < 4 ? answer[l.out[c]] : l.out[c] == 5 ? one : w.u(0);
+      w.store(place, masks_ ? choose(U, active(), v, w.load(U, place)) : v);
+    }
+  };
+  if (l.op == GET_GRADIENTS_H || l.op == GET_GRADIENTS_V) {
+    if (!pixel_) return "damaged shader: a vertex shader with neighbours";
+    const Id a = inputReal(0), b = inputReal(1), c = inputReal(2), d = inputReal(3);
+    fourReals(w.make(l.op == GET_GRADIENTS_H ? DPdx : DPdy, F4, {w.make(CompositeConstruct, F4, {a, b, c, d})}));
+    keep();
+    return "";
+  }
+  if (l.op == SET_GRADIENTS_H || l.op == SET_GRADIENTS_V) {
+    for (int c = 0; c < 3; c++) {
+      Id& place = gradients_[l.op - SET_GRADIENTS_H][c];
+      if (!place) place = w.local(F);
+      const Id v = inputReal(c);
+      w.store(place, masks_ ? choose(F, active(), v, w.load(F, place)) : v);
+    }
+    return "";
+  }
+
+  const TextureKind kind = (pixel_ ? pixel_->textures : vertex_->textures)[l.texture];
+  if (!kind.shape) return "a shader reads texture " + std::to_string(l.texture) + ", but the program did not set it";
+  const bool compares = l.op >= SAMPLE_C, isCube = kind.shape == TextureKind::Cube, list = kind.shape == TextureKind::Flats, solid = kind.shape == TextureKind::Solid;
+  const uint32_t sides = solid ? 3 : 2, all = isCube || solid || list ? 3 : 2;  // how many parts have a size, and how many a coordinate has. A 1D picture is a 2D one with one line
+  const Id number = kind.numbers == TextureKind::Real ? F : kind.numbers == TextureKind::Whole ? U : S;
+  if (compares && kind.numbers != TextureKind::Real) return unknown("comparing with a texture of whole numbers");
+  if (compares && solid) return unknown("comparing with a 3D texture");
+  const Sampling want{uint8_t(l.texture), uint8_t(l.sampler), compares};
+  size_t which = std::find(samplings_.begin(), samplings_.end(), want) - samplings_.begin();
+  if (which == samplings_.size()) {
+    const Id image = w.type(TypeImage, {number, isCube ? 3u : solid ? 2u : 1u, compares, list, 0, 1, 0}), both = w.type(TypeSampledImage, {image}), v = w.global(Constants, both);
+    w.decorate(v, DescriptorSet, {pixel_ ? 1u : 0u});
+    w.decorate(v, Binding, {TEXTURE_BINDING + uint32_t(which)});
+    samplings_.push_back(want);
+    handles_.push_back({v, both, image});
+  }
+  const Handle h = handles_[which];
+  const Id texture = w.load(h.type, h.variable);
+  auto plain = [&] { return w.make(ImageOf, h.image, {texture}); };
+  auto sizes = [&](Id level) { w.asksImages = true; return w.make(ImageQuerySizeLod, w.vector(S, all == 3 && !isCube ? 3 : 2), {plain(), level}); };
+  auto levels = [&] { w.asksImages = true; return w.make(ImageQueryLevels, S, {plain()}); };
+  auto nearLevel = [&](Id v) { return w.glsl(SMin, S, {w.glsl(SMax, S, {v, w.constant(S, 0)}), w.make(ISub, S, {levels(), w.constant(S, 1)})}); };
+  auto fourParts = [&](Id v) { for (uint32_t c = 0; c < 4; c++) { const Id part = w.make(CompositeExtract, number, {v, c}); answer[c] = number == U ? part : toBits(part); } };
+  const bool shifted = l.shift[0] || l.shift[1] || l.shift[2];
+  if (shifted && isCube) return unknown("reading a cube texture some points further");
+
+  if (l.op == GET_TEXTURE_RESINFO) {
+    const Id size = sizes(nearLevel(w.make(Bitcast, S, {input(3)})));
+    for (uint32_t c = 0; c < 3; c++) answer[c] = c < (all == 3 && !isCube ? 3u : 2u) && !(c == 1 && kind.shape == TextureKind::Line) ? toBits(w.make(CompositeExtract, S, {size, c})) : w.u(0);
+    answer[3] = toBits(levels());
+    one = w.u(1);
+    keep();
+    return "";
+  }
+  if (l.op == LD) {
+    if (isCube) return unknown("reading single points of a cube texture");
+    Id at[3];
+    for (uint32_t c = 0; c < all; c++) {
+      at[c] = c == 1 && kind.shape == TextureKind::Line ? w.constant(S, 0) : w.make(Bitcast, S, {input(int(c))});
+      if (l.shift[c]) at[c] = w.make(IAdd, S, {at[c], w.constant(S, uint32_t(l.shift[c]))});
+    }
+    const Id type = w.vector(S, all), place = all == 3 ? w.make(CompositeConstruct, type, {at[0], at[1], at[2]}) : w.make(CompositeConstruct, type, {at[0], at[1]});
+    const Id level = nearLevel(w.make(Bitcast, S, {input(3)}));
+    fourParts(w.make(ImageFetch, w.vector(number, 4), {plain(), place, 2, level}));
+    keep();
+    return "";
+  }
+
+  // Everything else takes a place between 0 and 1.
+  Id at[3]{}, size = 0;
+  for (uint32_t c = 0; c < all; c++) {
+    at[c] = c == 1 && kind.shape == TextureKind::Line ? w.f(.5f) : inputReal(int(c));
+    if (c >= sides || (c == 1 && kind.shape == TextureKind::Line) || (!l.points[c] && l.op != FETCH4)) continue;
+    if (isCube) { if (l.points[c]) return unknown("a cube texture read by points"); continue; }
+    if (!size) size = sizes(w.constant(S, 0));
+    const Id length = w.make(ConvertSToF, F, {w.make(CompositeExtract, S, {size, c})});
+    if (l.op == FETCH4) {  // the chip rounds places to 1/256 of a point. Without this, a place exactly between points can fall to the wrong side
+      if (!l.points[c]) at[c] = w.make(FMul, F, {at[c], length});
+      at[c] = w.make(FAdd, F, {at[c], w.f(1.0f / 512)});
+    }
+    at[c] = w.make(FDiv, F, {at[c], length});
+  }
+  if (isCube) {  // back from the side and the place on it to a direction
+    const Id side = w.glsl(RoundEven, F, {at[2]});
+    const Id s = w.make(FMul, F, {w.make(FSub, F, {at[0], w.f(1.5f)}), w.f(2)}), t = w.make(FMul, F, {w.make(FSub, F, {at[1], w.f(1.5f)}), w.f(2)}), S1 = w.make(FNegate, F, {s}), T1 = w.make(FNegate, F, {t}), p = w.f(1), m = w.f(-1);
+    auto pick = [&](Id a, Id b, Id c, Id d, Id e, Id f) {
+      Id v = f;
+      const Id options[] = {a, b, c, d, e};
+      for (int k = 4; k >= 0; k--) v = choose(F, compare(0, 'f', side, w.f(float(k))), options[k], v);
+      return v;
+    };
+    at[0] = pick(p, m, s, s, s, S1); at[1] = pick(T1, T1, p, m, T1, T1); at[2] = pick(S1, s, t, T1, p, m);
+  }
+  const Id type = w.vector(F, all), place = all == 3 ? w.make(CompositeConstruct, type, {at[0], at[1], at[2]}) : w.make(CompositeConstruct, type, {at[0], at[1]});
+  Id shift = 0;
+  if (shifted) {
+    if (sides < 3 && l.shift[2]) return unknown("reading a texture some layers further");
+    const Id kindOfShift = w.vector(S, sides), x = w.constant(S, uint32_t(l.shift[0])), y = w.constant(S, uint32_t(l.shift[1]));
+    shift = sides == 3 ? w.fixed(kindOfShift, {x, y, w.constant(S, uint32_t(l.shift[2]))}) : w.fixed(kindOfShift, {x, y});
+  }
+  if (l.op == GET_COMP_TEX_LOD) {
+    if (!pixel_) return "damaged shader: a vertex shader with neighbours";
+    w.asksImages = true;
+    const Id flatPlace = list ? w.make(CompositeConstruct, w.vector(F, 2), {at[0], at[1]}) : place;
+    const Id level = w.make(CompositeExtract, F, {w.make(ImageQueryLod, w.vector(F, 2), {texture, flatPlace}), 1});
+    const Id last = w.make(ConvertSToF, F, {w.make(ISub, S, {levels(), w.constant(S, 1)})});
+    answer[0] = answer[2] = toBits(level);
+    answer[1] = answer[3] = toBits(w.glsl(ClampNumber, F, {w.glsl(Floor, F, {w.make(FAdd, F, {level, w.f(.5f)})}), w.f(0), last}));
+    keep();
+    return "";
+  }
+  if (l.op == FETCH4) {  // the first part of four neighbours
+    if (solid) return unknown("four neighbours of a 3D texture");
+    const Id v = shift ? w.make(ImageGather, w.vector(number, 4), {texture, place, w.constant(S, 0), 8, shift}) : w.make(ImageGather, w.vector(number, 4), {texture, place, w.constant(S, 0)});
+    fourParts(v);
+    const Id a = answer[0], b = answer[1], c = answer[2];
+    answer[0] = c; answer[1] = a; answer[2] = b;  // Vulkan begins with another corner
+    keep();
+    return "";
+  }
+  // How detailed: nothing (the chip finds out), more or less than that, exactly, or from given distances.
+  std::vector<uint32_t> how{0};
+  const bool given = l.op == SAMPLE_L || l.op == SAMPLE_C_L, moved = l.op == SAMPLE_LB || l.op == SAMPLE_C_LB;
+  if (compares && (given || moved) && all == 3) return unknown("comparing with a list of textures with a detail level");
+  if (moved && !pixel_) return unknown("a vertex shader that chooses the detail of a texture by its neighbours");
+  const bool exact = given || l.op == SAMPLE_LZ || l.op == SAMPLE_C_LZ || l.op == SAMPLE_G || !pixel_;
+  if (l.op == SAMPLE_G) {
+    if (isCube || list || l.points[0] || l.points[1]) return unknown("given distances for a texture that is not 2D or 3D");
+    Id by[2];
+    for (int d = 0; d < 2; d++) {
+      Id v[3];
+      for (uint32_t c = 0; c < all; c++) v[c] = gradients_[d][c] ? w.load(F, gradients_[d][c]) : w.f(0);
+      by[d] = all == 3 ? w.make(CompositeConstruct, type, {v[0], v[1], v[2]}) : w.make(CompositeConstruct, type, {v[0], v[1]});
+    }
+    how[0] = 4; how.push_back(by[0]); how.push_back(by[1]);
+  } else if (moved) how[0] = 1, how.push_back(inputReal(3));
+  else if (exact) how[0] = 2, how.push_back(given ? inputReal(3) : w.f(0));
+  if (shift) how[0] |= 8, how.push_back(shift);
+  std::vector<uint32_t> words{texture, place};
+  if (compares) words.push_back(inputReal(given || moved ? 2 : 3));
+  if (how[0]) words.insert(words.end(), how.begin(), how.end());
+  if (compares) {
+    const Id v = toBits(w.makeLong(exact ? ImageSampleDrefExplicitLod : ImageSampleDrefImplicitLod, F, words));
+    for (Id& a : answer) a = v;
+  } else fourParts(w.makeLong(exact ? ImageSampleExplicitLod : ImageSampleImplicitLod, w.vector(number, 4), words));
+  keep();
   return "";
 }
 
@@ -740,6 +974,7 @@ std::string Translator::run(Shader& out) {
       pop(s.pop);
       break;
     }
+    case Step::Read: for (const Look& l : s.looks) if (std::string e = look(l); !e.empty()) return e; break;
     case Step::Export: {
       const Id after = masks_ ? w.open(active()) : 0;
       if (std::string e = exportStep(s); !e.empty()) return e;
@@ -814,6 +1049,7 @@ std::string Translator::run(Shader& out) {
   for (const auto& [binding, id] : uniforms_) if (binding < 16) out.blocks |= 1u << binding;
   out.registers = registersUsed_;
   out.readsVertices = inputsRead_;
+  out.samplings = samplings_;
   return "";
 }
 
@@ -821,5 +1057,6 @@ std::string Translator::run(Shader& out) {
 
 std::string translateVertexShader(const uint8_t* code, size_t size, const VertexState& state, Shader& out) { return Translator(code, size, &state, nullptr).run(out); }
 std::string translatePixelShader(const uint8_t* code, size_t size, const PixelState& state, Shader& out) { return Translator(code, size, nullptr, &state).run(out); }
+uint32_t texturesOf(const uint8_t* code, size_t size) { const VertexState any; return Translator(code, size, &any, nullptr).textures(); }
 
 }  // namespace rocsu::gfx
