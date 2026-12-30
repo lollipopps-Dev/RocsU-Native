@@ -331,6 +331,16 @@ uint64_t Gpu::printOf(uint32_t address, uint32_t bytes) {
 }
 static uint32_t bytesOf(const Target& t) { const ColorFormat* c = colorFormat(t.pixels); return uint32_t(std::min<uint64_t>(uint64_t(t.width) * t.height * (c ? c->bytes : t.pixels == Pixels::Depth16 ? 2 : t.pixels == Pixels::Depth32Stencil8 ? 8 : 4), (1ull << 32) - t.address)); }
 void Gpu::drawnOn(const Target& t) {
+  auto at = drawn_.find(t.address);
+  if (at == drawn_.end() || !(at->second.target == t)) {
+    // Games use the same memory for several pictures, one after the other. The newest one counts, and what it covers is gone.
+    // So two entries never cover each other, except for layers whose points are mixed: their names are only a few bytes apart.
+    const uint64_t end = uint64_t(t.address) + bytesOf(t);
+    for (auto it = drawn_.lower_bound(t.address > 1u << 26 ? t.address - (1u << 26) : 0); it != drawn_.end() && it->first < end;) {
+      const uint32_t apart = it->first > t.address ? it->first - t.address : t.address - it->first;
+      if (apart >= 16 && uint64_t(it->first) + bytesOf(it->second.target) > t.address) it = drawn_.erase(it); else ++it;
+    }
+  }
   Drawn& d = drawn_[t.address];
   d.version = ++versions_;
   if (d.target == t && d.lookedAt == batch_) return;
@@ -363,6 +373,7 @@ std::string Gpu::drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use
   auto size = [](uint32_t v, uint32_t level) { return std::max(1u, v >> level); };
   auto odd = [](Points p) { return p == Points::Rgb565 || p == Points::Rgb5A1 || p == Points::Rgba4; };  // Vulkan has these in another order
   const bool one = i.levels == 1 && i.layers == 1 && (i.shape == TextureKind::Flat || i.shape == TextureKind::Flats);
+  std::string stranger;
   const uint32_t last = i.firstLevel + i.levels, only = one ? partOf(i, i.firstLevel, i.firstLayer) : 0;
   for (const Drawn* x : all) {
     const Target& t = x->target;
@@ -382,9 +393,12 @@ std::string Gpu::drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use
     }
     const bool fits = c ? c->points == i.points || (c->bytes == bitsOf(i.format) / 8 && !odd(c->points) && !odd(i.points)) : t.pixels == Pixels::Depth16 ? i.format == 5 : i.format == (t.pixels == Pixels::Depth24Stencil8 ? 0x11u : t.pixels == Pixels::Depth32 ? 0xEu : 0x1Cu);
     if (found && !seen) continue;
-    if (!found || !fits || t.width != size(i.width, level) || t.height != size(i.height, level)) return notYet("reading a picture of " + std::to_string(t.width) + "x" + std::to_string(t.height) + " " + name(t.pixels) + " that it drew as a texture of " + std::to_string(i.width) + "x" + std::to_string(i.height) + ", format " + hex(i.format) + (found ? ", size " + std::to_string(level) + ", layer " + std::to_string(layer) : ""));
+    // Not a part of it, but in the same memory: something from before, or its neighbour. If the program drew nothing else here, we do not know what it wants to see.
+    if (!found) { if (stranger.empty()) stranger = notYet("reading memory where it drew something else: " + std::to_string(t.width) + "x" + std::to_string(t.height) + " " + name(t.pixels) + " at " + hex(t.address) + ", now read as " + std::to_string(i.width) + "x" + std::to_string(i.height) + "x" + std::to_string(i.depth) + ", format " + hex(i.format) + ", " + std::to_string(last) + " sizes, layout " + std::to_string(i.mode) + ", at " + hex(i.address) + " and " + hex(i.smaller)); continue; }
+    if (!fits || t.width != size(i.width, level) || t.height != size(i.height, level)) return notYet("reading a picture of " + std::to_string(t.width) + "x" + std::to_string(t.height) + " " + name(t.pixels) + " that it drew as a texture of " + std::to_string(i.width) + "x" + std::to_string(i.height) + ", format " + hex(i.format) + ", size " + std::to_string(level) + ", layer " + std::to_string(layer));
     use.parts.push_back({t, level - i.firstLevel, i.shape == TextureKind::Solid ? layer : layer - i.firstLayer, x->version});
   }
+  if (use.parts.empty()) return stranger;
   return "";
 }
 
@@ -494,7 +508,9 @@ std::string Gpu::copy(const uint32_t* a) {
   const uint32_t block = isPacked(to.s.format) ? 4 : 1, width = std::max(1u, to.s.width >> to.level), height = std::max(1u, to.s.height >> to.level);
 
   // Did the program draw the source? Then it is in the graphics chip's memory.
-  for (const Drawn* x : drawnIn(from.at, from.size)) {
+  std::vector<Drawn*> there = drawnIn(from.at, from.size);
+  std::stable_partition(there.begin(), there.end(), [&](const Drawn* x) { return x->target.address == from.part; });  // the picture itself before anything else in its memory
+  for (const Drawn* x : there) {
     const Target t = x->target;
     Target into{to.part, width, height, from.s.forDepth || t.pixels >= Pixels::Depth16 ? depthPixels(to.s.format) : colorPixels(to.s.format)};
     bool other = false;

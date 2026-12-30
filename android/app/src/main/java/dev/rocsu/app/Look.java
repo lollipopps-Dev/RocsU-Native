@@ -92,7 +92,7 @@ final class Look {
         @Override public boolean isStateful() { return true; }
         @Override protected boolean onStateChange(int[] state) {
             open = on = false;
-            for (int s : state) { open |= s == android.R.attr.state_selected; on |= s == android.R.attr.state_focused || s == android.R.attr.state_pressed; }
+            for (int s : state) { open |= s == android.R.attr.state_selected; on |= s == android.R.attr.state_focused || s == android.R.attr.state_activated || s == android.R.attr.state_pressed; }
             invalidateSelf();
             return true;
         }
@@ -147,7 +147,7 @@ final class Look {
         @Override public boolean isStateful() { return true; }
         @Override protected boolean onStateChange(int[] state) {
             boolean f = false, p = false;
-            for (int s : state) { f |= s == android.R.attr.state_focused; p |= s == android.R.attr.state_pressed; }
+            for (int s : state) { f |= s == android.R.attr.state_focused || s == android.R.attr.state_activated; p |= s == android.R.attr.state_pressed; }
             boolean changed = f != on || p != pressed;
             on = f;
             pressed = p;

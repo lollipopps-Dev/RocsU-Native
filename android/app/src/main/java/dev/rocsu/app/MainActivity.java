@@ -1462,7 +1462,15 @@ public class MainActivity extends Activity {
     /** Opens the screen that programs draw on. Its result comes back in onActivityResult. */
     private void onScreen(String... command) {
         screenText().delete();
-        startActivityForResult(new Intent(this, GameActivity.class).putExtra(GameActivity.COMMAND, command).putExtra(GameActivity.TEXT, screenText().getPath()), SCREEN);
+        Intent i = new Intent(this, GameActivity.class).putExtra(GameActivity.COMMAND, command).putExtra(GameActivity.TEXT, screenText().getPath());
+        File before = new File(getCacheDir(), "before.txt"), cover = new File(getCacheDir(), "cover.png");
+        cover.delete();
+        try {
+            Files.write(before.toPath(), log.toString().getBytes("UTF-8"));  // so that the log can be shared from inside the game
+            if (game != null && entry != null && entry.cover != null) try (java.io.OutputStream out = Files.newOutputStream(cover.toPath())) { entry.cover.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out); }
+        } catch (IOException e) { note("The menu in the game will lack something: " + e.getMessage()); }
+        if (game != null) i.putExtra(GameActivity.TITLE, game.title);
+        startActivityForResult(i.putExtra(GameActivity.LOG, before.getPath()).putExtra(GameActivity.COVER, cover.getPath()), SCREEN);
     }
     private static final int SCREEN = 7;
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -1473,7 +1481,7 @@ public class MainActivity extends Activity {
         add(text.length() > 100_000 ? text.substring(0, 60_000) + "\n(too much text: a part is left out here)\n" + text.substring(text.length() - 40_000) : text);  // the end says how far it came
         int code = result - GameActivity.ENDED;
         boolean test = game == null;
-        outputTitle = result == GameActivity.LEFT ? "Stopped, because you left the screen" : result == RESULT_CANCELED ? (test ? "The graphics test crashed" : "The program crashed")
+        outputTitle = result == GameActivity.LEFT ? "You stopped it" : result == RESULT_CANCELED ? (test ? "The graphics test crashed" : "The program crashed")
                 : code != 0 ? (test ? "The graphics test failed" : ended("Run", code)) : test ? "The graphics test passed" : "The program finished";
         if (test && result != GameActivity.LEFT) remember("graphicsTest", result == GameActivity.ENDED);
         if (test && result != GameActivity.LEFT) add((result == GameActivity.ENDED ? "PASSED" : "FAILED") + ": the picture on this screen\n");

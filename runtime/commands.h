@@ -14,7 +14,14 @@ struct Host {
   // A window, if there is one. See VulkanOptions.
   const char* windowExtension = nullptr;
   std::function<uint64_t(void*, void*)> makeWindow;
-  std::function<void(std::function<void()>)> reporter;  // gets a function that writes down how far the run is. Any thread may call it
+  // What the user can do with a running program, from any thread. It gets this when the program starts, and empty ones when it ends.
+  struct Numbers { double seconds; uint32_t pictures; uint64_t draws, leftOut; };
+  struct Controls {
+    std::function<void()> report;  // writes down how far the run is
+    std::function<void(bool)> pause;
+    std::function<Numbers()> numbers;
+  };
+  std::function<void(Controls)> controls;
   Pad* pad = nullptr;  // buttons and sticks, from any thread
   std::function<void(gfx::VulkanRenderer*)> started;  // the renderer is ready; and with nullptr: it is about to go away
 };

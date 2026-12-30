@@ -23,6 +23,13 @@ class VulkanRenderer : public Renderer {
   std::function<std::string(VulkanRenderer&, uint32_t number)> afterSwap;
   // The window is about to go away. When this returns, it is not used any more; pictures are still made, but not shown.
   virtual void loseWindow() = 0;
+  // Another window, made as in VulkanOptions. Any thread may call this.
+  virtual void newWindow(const std::function<uint64_t(void*, void*)>& make) = 0;
+  // How the TV's picture fills the window. Any thread may call this.
+  enum class Shape { Whole, Stretched, Filled };  // all of it with black bars; pulled to the window's shape; or without bars, and its edges are cut off
+  virtual void look(Shape shape, bool sharp) = 0;
+  // Shows the last picture once more if the window or the look is new. For while the program rests; only its own thread may call this.
+  virtual std::string again() = 0;
   virtual uint32_t swaps() const = 0, shown() const = 0;  // finished pictures, and how many of them went to the window
   virtual std::string about() const = 0;  // the graphics chip and its driver
 };
