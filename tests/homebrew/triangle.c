@@ -50,7 +50,11 @@ int start(void) {
 
   /* 179 pictures with a turning triangle */
   for (int n = 0; n < 179; n++) {
+#ifdef AGAIN
+    Vertex* v = turning;  /* the same memory for every picture, so the program must wait until the graphics chip has read it */
+#else
     Vertex* v = turning + 3 * n;
+#endif
     const f32 back = .5f + .5f * wave(n / 179.f);
     for (int k = 0; k < 3; k++) {
       const f32 t = n / 120.f + k / 3.f;
@@ -63,6 +67,11 @@ int start(void) {
     GX2ClearColor(color, .02f, .05f + .05f * back, .12f + .1f * back, 1); GX2ClearDepthStencilEx(depth, 1, 0, 3);
     GX2SetAttribBuffer(0, 3 * sizeof *v, sizeof *v, v); GX2DrawEx(4, 3, 0, 1);
     show();
+#ifdef AGAIN
+    if (n & 1) { if (!GX2DrawDone()) FAIL("the graphics did not finish\n"); }
+    else for (;;) { u32 asked, shown; long long when[2]; GX2GetSwapStatus(&asked, &shown, &when[0], &when[1]); if (shown == asked) break; GX2WaitForFlip(); }
+    for (int k = 0; k < 3; k++) v[k].x = v[k].y = v[k].r = 77;
+#endif
   }
 
   /* The still picture, 60 times. Its drawing is in a display list, like most things in a game. */

@@ -169,11 +169,13 @@ class Vulkan final : public VulkanRenderer {
   Target renderingDepth_;
   std::map<uint32_t, Image> pictures_;              // by address in the program's memory
   std::map<std::string, Way> pipelines_;
+  struct { VkPipeline pipeline; VkViewport view; VkRect2D box; std::array<float, 4> blend; std::array<float, 3> offset; std::array<StencilSide, 2> stencil; bool stencilSet; } last_{};  // what this list has been told
+  bool settled_ = false;  // last_ is about this list
   std::map<VkFormat, bool> mixes_;  // can the chip mix the points of such textures?
   Image tv_, gamepad_;
   Image between_[2];  // on the way to the TV and the GamePad, for changing to sRGB or back
   std::string complaints_, about_;
-  uint32_t swaps_ = 0, shown_ = 0;
+  std::atomic<uint32_t> swaps_{0}, shown_{0};  // another thread reads them
 
   std::recursive_mutex queueLock_;                  // the app may take the window away from another thread
   VkSurfaceKHR surface_ = VK_NULL_HANDLE;
@@ -418,6 +420,7 @@ std::string Vulkan::begin() {
   VkCommandBufferBeginInfo b{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
   TRY(check(vk.BeginCommandBuffer(f.commands, &b), "starting a command list"));
   recording_ = true;
+  settled_ = last_.stencilSet = false;
   return "";
 }
 std::string Vulkan::submit(VkSemaphore wait, VkSemaphore signal) {
@@ -921,18 +924,25 @@ std::string Vulkan::draw(const Draw& d) {
     renderingColors_ = targets; renderingDepth_ = d.depth;
   }
   VkCommandBuffer list = commands();
-  vk.CmdBindPipeline(list, VK_PIPELINE_BIND_POINT_GRAPHICS, way.pipeline);
+  // Only what has changed since the last drawing in this list. Every call takes time, and a picture has hundreds of drawings.
+  const auto same = [&](auto& last, const auto& now) { const bool is = settled_ && !memcmp(&last, &now, sizeof now); last = now; return is; };
+  if (!same(last_.pipeline, way.pipeline)) vk.CmdBindPipeline(list, VK_PIPELINE_BIND_POINT_GRAPHICS, way.pipeline);
   TRY(bindUniforms(d, way));
   const VkViewport view{d.viewport[0], d.viewport[1], d.viewport[2], d.viewport[3], std::clamp(d.viewport[4], 0.0f, 1.0f), std::clamp(d.viewport[5], 0.0f, 1.0f)};
-  vk.CmdSetViewport(list, 0, 1, &view);
+  if (!same(last_.view, view)) vk.CmdSetViewport(list, 0, 1, &view);
   const VkRect2D box{{d.scissor[0], d.scissor[1]}, {uint32_t(d.scissor[2]), uint32_t(d.scissor[3])}};
-  vk.CmdSetScissor(list, 0, 1, &box);
-  vk.CmdSetBlendConstants(list, d.blendColor.data());
-  vk.CmdSetDepthBias(list, d.offsetSteps, limitsOffset_ ? d.offsetMost : 0, d.offsetSteep);
-  for (const StencilSide* s : {&d.front, &d.back}) {
+  if (!same(last_.box, box)) vk.CmdSetScissor(list, 0, 1, &box);
+  if (!same(last_.blend, d.blendColor)) vk.CmdSetBlendConstants(list, d.blendColor.data());
+  const std::array<float, 3> offset{d.offsetSteps, limitsOffset_ ? d.offsetMost : 0, d.offsetSteep};
+  if (!same(last_.offset, offset)) vk.CmdSetDepthBias(list, offset[0], offset[1], offset[2]);
+  const std::array<StencilSide, 2> stencil{d.front, d.back};
+  static_assert(sizeof stencil == 2 * 7 * 4, "compared byte by byte");
+  settled_ = true;
+  if (!same(last_.stencil, stencil) || !last_.stencilSet) for (const StencilSide* s : {&d.front, &d.back}) {
     const VkStencilFaceFlags side = s == &d.front ? VK_STENCIL_FACE_FRONT_BIT : VK_STENCIL_FACE_BACK_BIT;
     vk.CmdSetStencilReference(list, side, s->reference); vk.CmdSetStencilCompareMask(list, side, s->mask); vk.CmdSetStencilWriteMask(list, side, s->writeMask);
   }
+  last_.stencilSet = true;
   const struct { float half; uint32_t first; } settings{d.halfZ ? 1.0f : 0.0f, d.firstVertex};
   vk.CmdPushConstants(list, way.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 8, &settings);
   vk.CmdPushConstants(list, way.layout, VK_SHADER_STAGE_FRAGMENT_BIT, PIXEL_CONSTANTS, 4, &d.alphaReference);

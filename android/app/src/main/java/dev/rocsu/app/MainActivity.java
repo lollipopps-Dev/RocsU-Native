@@ -1347,7 +1347,7 @@ public class MainActivity extends Activity {
     }
     /** One of our own test programs? */
     private boolean isOurs(File program) throws IOException {
-        for (String f : new String[] {"hello.rpx", "cancel.rpx", "triangle.rpx", "cube.rpx", "textured.rpx", "states.rpx", "sound.rpx"})
+        for (String f : new String[] {"hello.rpx", "cancel.rpx", "triangle.rpx", "cube.rpx", "textured.rpx", "states.rpx", "sound.rpx", "mix.rpx"})
             try (InputStream in = getAssets().open("tests/" + f)) { if (Arrays.equals(in.readAllBytes(), Files.readAllBytes(program.toPath()))) return true; }
         return false;
     }

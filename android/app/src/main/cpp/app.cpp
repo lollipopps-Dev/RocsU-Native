@@ -1,15 +1,19 @@
 // The bridge between the Android screen (Java) and the C++ core.
 #include <jni.h>
+#include <aaudio/AAudio.h>
 #include <android/native_window_jni.h>
 #include <fcntl.h>
 #include <unistd.h>
 #define VK_USE_PLATFORM_ANDROID_KHR
 #include <vulkan/vulkan.h>
+#include <atomic>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 #include "../../../../../core/os/pad.h"
+#include "../../../../../core/os/speaker.h"
 #include "../../../../../core/selftest.h"
 #include "../../../../../runtime/commands.h"
 #include "../../../../../runtime/gfx/vulkan.h"
@@ -53,10 +57,53 @@ static rocsu::gfx::VulkanRenderer* renderer;
 static ANativeWindow* window;       // the one to draw on, or nullptr
 static int windowNumber, usedNumber;  // every change of window counts; the one that the renderer knows
 static rocsu::Host::Controls controls;
-static bool resting;
+static bool resting, started;
 static rocsu::gfx::VulkanRenderer::Shape shape;
 static bool sharp;
 static rocsu::Pad pad;
+
+// Android asks for sound when it needs some, on its own thread.
+static rocsu::Speaker speaker;
+static std::mutex soundLock;
+static AAudioStream* stream;
+static bool soundWanted;
+static void openSound();
+static void changeSound(bool on) {
+  std::lock_guard hold(soundLock);
+  soundWanted = on;
+  if (on && !stream) openSound();
+  else if (stream) on ? AAudioStream_requestStart(stream) : AAudioStream_requestPause(stream);
+}
+static void openSound() {  // with soundLock held
+  AAudioStreamBuilder* b;
+  if (AAudio_createStreamBuilder(&b) != AAUDIO_OK) { fprintf(stderr, "NOTE: no sound: Android gives no access to the speaker\n"); return; }
+  AAudioStreamBuilder_setSampleRate(b, rocsu::Speaker::RATE);
+  AAudioStreamBuilder_setChannelCount(b, 2);
+  AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
+  AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+  AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_GAME);
+  AAudioStreamBuilder_setDataCallback(b, [](AAudioStream*, void*, void* to, int32_t count) -> aaudio_data_callback_result_t {
+    speaker.take(static_cast<int16_t*>(to), uint32_t(count));
+    return AAUDIO_CALLBACK_RESULT_CONTINUE;
+  }, nullptr);
+  AAudioStreamBuilder_setErrorCallback(b, [](AAudioStream* gone, void*, aaudio_result_t) {  // for example: headphones were plugged in. A new one must come from another thread
+    std::thread([gone] {
+      std::lock_guard hold(soundLock);
+      if (stream != gone) return;
+      AAudioStream_close(stream);
+      stream = nullptr;
+      if (soundWanted) openSound();
+    }).detach();
+  }, nullptr);
+  aaudio_result_t r = AAudioStreamBuilder_openStream(b, &stream);
+  AAudioStreamBuilder_delete(b);
+  if (r == AAUDIO_OK) {
+    AAudioStream_setBufferSizeInFrames(stream, 3 * AAudioStream_getFramesPerBurst(stream));
+    r = AAudioStream_requestStart(stream);
+    fprintf(stderr, "sound: %d times in a second, %d at once\n", AAudioStream_getSampleRate(stream), AAudioStream_getFramesPerBurst(stream));
+  } else stream = nullptr;
+  if (r != AAUDIO_OK) fprintf(stderr, "NOTE: no sound: %s\n", AAudio_convertResultToText(r));
+}
 
 static uint64_t surfaceFor(void* instance, void* find) {
   VkInstance vk = static_cast<VkInstance>(instance);
@@ -94,6 +141,8 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* en
   { std::lock_guard hold(windowLock); if (!windowNumber++) window = ANativeWindow_fromSurface(env, surface); }
   rocsu::Host host;
   host.pad = &pad;
+  host.speaker = &speaker;
+  { std::lock_guard hold(windowLock); started = true; if (!resting) changeSound(true); }
   host.leave = [=](int code) {
     fflush(stdout);
     JNIEnv* mine;
@@ -142,6 +191,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_newWindow(JNIE
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_pause(JNIEnv*, jobject, jboolean on) {
   std::lock_guard hold(windowLock);
   resting = on;
+  if (started) changeSound(!on);  // not before the log is there
   if (controls.pause) controls.pause(on);
 }
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_look(JNIEnv*, jobject, jint how, jboolean hard) {

@@ -64,6 +64,8 @@ class System {
   // The program rests, and its clock stands still, until pause(false). Any thread may call this.
   void pause(bool on) { { std::lock_guard hold(restLock_); pause_ = on; } rest_.notify_all(); }
   bool paused() const { return pause_; }
+  std::function<void(const int16_t*, uint32_t)> speaker;  // gets the finished sound for the TV: left and right, 48000 times in a second
+  std::atomic<uint32_t> loudest[2] = {};                  // of the TV and the GamePad since somebody set this to 0. The most is 32768
   std::function<std::string()> whileResting;  // called by the program's thread, several times a second, while the program rests
   void tellThreads() { tell_ = true; }  // writes down soon what every thread waits for. Any thread may call this
   std::string play();           // runs the program to its end. Returns an error text, or ""
@@ -88,6 +90,7 @@ class System {
   void fail(const std::string& why) { if (error_.empty()) error_ = why; }
   void exit(int code) { exited_ = true; exitCode_ = code; }
   bool range(uint32_t a, uint64_t size) { if (a + size <= 1ull << 32) return true; fail("a memory function got a size that is too large"); return false; }
+  void graphicsNews(bool all);                     // an error of the thread for graphics is our error. all: when it has done everything so far
   void touched(uint32_t address, uint64_t bytes);  // this memory has changed, and the graphics chip should see it
   void message(const std::string& s);
   std::string text(uint32_t a, size_t most = 4096) const;
