@@ -47,6 +47,7 @@ Target Gpu::depth() const {
 }
 
 std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
+  if (!depth) batch_++;
   if (depth > 8) return "display lists call each other without an end";
   while (left) {
     if (*p == FILLER) { p++; left--; continue; }
@@ -71,6 +72,7 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
       case SET_CONTEXT_REG: base = CONTEXT_BASE; break;
       case SET_ALU_CONST: base = ALU_BASE; break;
       case SET_RESOURCE: base = RESOURCE_BASE; break;
+      case SET_SAMPLER: base = SAMPLER_BASE; break;
       case SET_CTL_CONST: base = CTL_BASE; break;
       case INDEX_TYPE: indexType_ = a[0]; break;
       case NUM_INSTANCES: instances_ = a[0]; break;
@@ -83,7 +85,11 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
         e = run(list.data(), list.size(), depth + 1);
         break;
       }
-      case OUR_SWAP: e = renderer_.swap(); break;
+      case OUR_SWAP:
+        e = renderer_.swap();
+        swaps_++;
+        std::erase_if(textures_, [&](const auto& t) { const bool old = t.second.usedAt + 120 < swaps_; if (old && t.second.texture) renderer_.forget(t.second.texture->id); return old; });  // not used for two seconds
+        break;
       case OUR_SHOW: {
         const Target t{a[0], a[1], a[2], Pixels(a[3])};
         if (a[4] & ~5u) return notYet("a scan target of number " + hex(a[4]));
@@ -95,6 +101,8 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
         const Target color{a[1], a[2], a[3], Pixels(a[4])}, depthTarget{a[5], a[6], a[7], Pixels(a[8])};
         const float rgba[4] = {asFloat(a[9]), asFloat(a[10]), asFloat(a[11]), asFloat(a[12])}, z = asFloat(a[13]);
         e = renderer_.clear(color, a[0] & 1 ? rgba : nullptr, depthTarget, a[0] & 2 ? &z : nullptr, a[0] & 4 ? &a[14] : nullptr);
+        if (a[0] & 1) drawnOn(color);
+        if (a[0] & 6) drawnOn(depthTarget);
         break;
       }
       default: return notYet("graphics command " + hex(command));
@@ -193,14 +201,21 @@ void Gpu::collect(Draw& d, const std::vector<Input>& inputs, uint32_t lowest, ui
   }
 }
 
-std::string Gpu::shader(uint32_t start, const char* kind, const VertexState* vertex, const PixelState* pixel, const Shader*& out) {
+std::string Gpu::shader(uint32_t start, const char* kind, VertexState* vertex, PixelState* pixel, const Shader*& out) {
   const uint32_t at = regs_[start] << 8, size = regs_[start + 1] << 3;
   if (!at || !size || size > 1 << 20 || uint64_t(at) + size > 1ull << 32) return std::string("a draw without a ") + kind + " shader";
   Program*& p = places_[uint64_t(at) << 32 | size];
   if (!p || memcmp(p->code.data(), mem_ + at, size)) {
     const std::string print = sha(mem_ + at, size);
     p = &programs_[print];
-    if (p->code.empty()) p->code.assign(mem_ + at, mem_ + at + size), p->name = print.substr(0, 16);
+    if (p->code.empty()) p->code.assign(mem_ + at, mem_ + at + size), p->name = print.substr(0, 16), p->textures = texturesOf(p->code.data(), size);
+  }
+  // The translation depends on what kind of texture the program has set, but only for those that this shader reads.
+  for (uint32_t n = 0; n < TEXTURES; n++) {
+    if (!(p->textures >> n & 1)) continue;
+    TextureInfo info;
+    if (std::string e = readTextureRegisters(&regs_[(vertex ? VERTEX_TEXTURES : PIXEL_TEXTURES) + 7 * n], info); !e.empty()) return e;
+    (vertex ? vertex->textures : pixel->textures)[n] = info.kind();
   }
   std::string key(vertex ? "v" : "p");
   if (vertex) key.append(reinterpret_cast<const char*>(vertex), sizeof *vertex); else key.append(reinterpret_cast<const char*>(pixel), sizeof *pixel);
@@ -214,8 +229,75 @@ std::string Gpu::shader(uint32_t start, const char* kind, const VertexState* ver
   return "";
 }
 
-std::string Gpu::shaders(Draw& d, const VertexState& state) {
-  static_assert(sizeof(VertexState) == 32 * 5 && sizeof(PixelInput) == 5 && sizeof(PixelState) == 1 + 32 * 5 + 8 + 4, "they are compared byte by byte");
+// A quick fingerprint of memory, only to see whether it changed.
+uint64_t Gpu::printOf(uint32_t address, uint32_t bytes) {
+  uint64_t h[4] = {1, 2, 3, 4};
+  const uint8_t* p = mem_ + address;
+  auto mix = [](uint64_t& to, uint64_t v) { to = (to ^ v) * 0x9E3779B97F4A7C15ull; to ^= to >> 29; };
+  uint32_t k = 0;
+  for (; k + 32 <= bytes; k += 32) for (int n = 0; n < 4; n++) { uint64_t v; memcpy(&v, p + k + 8 * n, 8); mix(h[n], v); }
+  for (; k < bytes; k++) mix(h[0], p[k]);
+  mix(h[0], h[1]); mix(h[2], h[3]); mix(h[0], h[2]);
+  return h[0];
+}
+static uint32_t bytesOf(const Target& t) { return uint32_t(std::min<uint64_t>(uint64_t(t.width) * t.height * (t.pixels == Pixels::Depth16 ? 2 : t.pixels == Pixels::Depth32Stencil8 ? 8 : 4), (1ull << 32) - t.address)); }
+void Gpu::drawnOn(const Target& t) {
+  Drawn& d = drawn_[t.address];
+  if (d.target == t && d.lookedAt == batch_) return;
+  const uint64_t print = printOf(t.address, bytesOf(t));
+  d = {t, print, batch_};
+}
+// Did the program draw the picture that it wants to read now?
+const Target* Gpu::drawnAt(const TextureInfo& i, std::string& error) {
+  for (auto it = drawn_.lower_bound(i.address > 1u << 26 ? i.address - (1u << 26) : 0); it != drawn_.end() && it->first < uint64_t(i.address) + i.bytes;) {
+    Drawn& d = it->second;
+    if (uint64_t(it->first) + bytesOf(d.target) <= i.address) { ++it; continue; }
+    if (d.lookedAt != batch_) {
+      if (printOf(it->first, bytesOf(d.target)) != d.print) { it = drawn_.erase(it); continue; }  // something else is there now
+      d.lookedAt = batch_;
+    }
+    const Target& t = d.target;
+    const bool color = t.pixels == Pixels::Rgba8 || t.pixels == Pixels::Rgba8Srgb;
+    const bool fits = color ? i.format == 0x1A && (i.numbers == Form::Unorm || i.numbers == Form::Srgb) : i.format == (t.pixels == Pixels::Depth16 ? 5u : t.pixels == Pixels::Depth24Stencil8 ? 0x11u : t.pixels == Pixels::Depth32 ? 0xEu : 0x1Cu) && i.numbers != Form::Uint && i.numbers != Form::Snorm;
+    if (t.address != i.address || t.width != i.width || t.height != i.height || i.shape != TextureKind::Flat || i.firstLevel || !fits) error = notYet("reading a picture of " + std::to_string(t.width) + "x" + std::to_string(t.height) + " " + name(t.pixels) + " that it drew as a texture of " + std::to_string(i.width) + "x" + std::to_string(i.height) + ", format " + hex(i.format));
+    else if (i.levels > 1) error = notYet("reading the smaller sizes of a picture that it drew");
+    return &t;
+  }
+  return nullptr;
+}
+
+std::string Gpu::texture(uint32_t stage, const Sampling& s, TextureUse& use) {
+  const uint32_t* r = &regs_[(stage ? PIXEL_TEXTURES : VERTEX_TEXTURES) + 7 * s.texture];
+  TextureInfo info;
+  if (std::string e = readTextureRegisters(r, info); !e.empty()) return e;
+  use.order = info.order;
+  use.compares = s.compares;
+  if (s.sampler != NO_SAMPLER) {
+    float border[4];
+    for (int k = 0; k < 4; k++) border[k] = asFloat(regs_[(stage ? PIXEL_BORDER_COLORS : VERTEX_BORDER_COLORS) + 4 * s.sampler + k]);
+    if (std::string e = readSamplerRegisters(&regs_[(stage ? PIXEL_SAMPLERS : VERTEX_SAMPLERS) + 3 * s.sampler], border, s.compares, use.sampler); !e.empty()) return e;
+  } else use.sampler.levels = 1, use.sampler.highest = 16;
+  std::string error;
+  if (const Target* t = drawnAt(info, error)) { use.drawn = *t; use.srgb = info.numbers == Form::Srgb; return error; }
+  Kept& k = textures_[{r[0], r[1], r[2], r[3], r[4] & 0xF000FFFF, r[5] & 0x3FFFFFFF, s.compares, 0}];
+  k.usedAt = swaps_;
+  if (k.lookedAt != batch_ || !k.texture) {
+    k.lookedAt = batch_;
+    const uint64_t print = printOf(info.address, info.bytes), smaller = printOf(info.smaller, info.smallerBytes);
+    if (!k.texture || print != k.print || smaller != k.smallerPrint) {
+      if (k.texture) renderer_.forget(k.texture->id);
+      k.texture = std::make_unique<Texture>();
+      k.texture->id = nextTexture_++;
+      k.print = print; k.smallerPrint = smaller;
+      if (std::string e = loadTexture(mem_, info, s.compares, *k.texture); !e.empty()) { k.texture.reset(); return e; }
+    }
+  }
+  use.texture = k.texture.get();
+  return "";
+}
+
+std::string Gpu::shaders(Draw& d, VertexState& state) {
+  static_assert(sizeof(VertexState) == 32 * 5 + 36 && sizeof(PixelInput) == 5 && sizeof(PixelState) == 1 + 32 * 5 + 8 + 4 + 36, "they are compared byte by byte");
   const uint32_t outside = regs_[PA_CL_VS_OUT_CNTL], z = regs_[DB_SHADER_CONTROL], in0 = regs_[SPI_PS_IN_CONTROL_0], in1 = regs_[SPI_PS_IN_CONTROL_1], alpha = regs_[SX_ALPHA_TEST_CONTROL];
   if (regs_[PA_CL_VTE_CNTL] != 0x43F) return notYet("positions that are already points of the screen");
   if (outside & 0xFFFF) return notYet("planes that cut off a drawing");
@@ -255,6 +337,12 @@ std::string Gpu::shaders(Draw& d, const VertexState& state) {
       if (!r[0]) return "a shader needs uniform block " + std::to_string(n) + ", but the program did not set it";
       if (uint64_t(r[0]) + size > 1ull << 32) return "a uniform block outside of the memory";
       d.uniforms.push_back({stage, n, mem_ + r[0], size});  // the program has already put these numbers in the chip's byte order
+    }
+    for (uint32_t n = 0; n < s.samplings.size(); n++) {
+      TextureUse use;
+      use.stage = stage; use.binding = TEXTURE_BINDING + n;
+      if (std::string e = texture(stage, s.samplings[n], use); !e.empty()) return e + ". It is for the " + (stage ? "pixel" : "vertex") + " shader " + s.name;
+      d.textures.push_back(use);
     }
   }
   return "";
@@ -330,7 +418,11 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
   for (int k = 0; k < 4; k++) d.blendColor[k] = asFloat(regs_[CB_BLEND_RED + k]);
   if (d.depth.address) { d.depthTest = z & 2; d.depthWrite = d.depthTest && z & 4; d.depthCompare = z >> 4 & 7; }
   d.cullFront = mode & 1; d.cullBack = mode & 2; d.clockwise = mode & 4;
-  return renderer_.draw(d);
+  for (const TextureUse& u : d.textures) if (!u.texture && (u.drawn.address == d.color.address || u.drawn.address == d.depth.address)) return notYet("reading the picture that it is drawing on");
+  if (std::string e = renderer_.draw(d); !e.empty()) return e;
+  drawnOn(d.color);
+  if (d.depth.address) drawnOn(d.depth);
+  return "";
 }
 
 namespace {
@@ -354,6 +446,14 @@ class Recorder : public Renderer {
     if (d.instanceStride) s += ", for each instance " + sha(d.perInstance.data(), d.perInstance.size()).substr(0, 16) + " size " + std::to_string(d.instanceStride);
     if (!d.uniforms.empty()) s += "\n  uniforms";
     for (const Uniform& u : d.uniforms) s += std::string(u.stage ? " p" : " v") + std::to_string(u.binding) + "/" + std::to_string(u.size) + "/" + sha(u.data, u.size).substr(0, 16);
+    for (const TextureUse& u : d.textures) {
+      const Sampler& a = u.sampler;
+      s += std::string("\n  texture ") + (u.stage ? "p" : "v") + std::to_string(u.binding - TEXTURE_BINDING) + " ";
+      if (u.texture) s += std::to_string(u.texture->shape) + " " + std::to_string(u.texture->width) + "x" + std::to_string(u.texture->height) + "x" + std::to_string(u.texture->depth * u.texture->layers) + " in " + std::to_string(u.texture->levels.size()) + " sizes, format " + std::to_string(int(u.texture->points)) + "/" + std::to_string(int(u.texture->numbers)) + " " + sha(u.texture->bytes.data(), u.texture->bytes.size()).substr(0, 16);
+      else s += "drawn " + text(u.drawn) + (u.srgb ? " as srgb" : "");
+      s += ", order " + std::to_string(u.order[0]) + std::to_string(u.order[1]) + std::to_string(u.order[2]) + std::to_string(u.order[3]) + ", outside " + std::to_string(a.outside[0]) + std::to_string(a.outside[1]) + std::to_string(a.outside[2]) + "/" + std::to_string(a.border)
+         + ", mixed " + std::to_string(a.larger) + std::to_string(a.smaller) + std::to_string(a.levels) + std::to_string(a.slanted) + (a.compares ? ", compares " + std::to_string(a.compare) : "") + numbers(&a.lowest, 3);
+    }
     if (!d.indices.empty()) { s += ", indices"; for (size_t k = 0; k < std::min<size_t>(12, d.indices.size()); k++) s += " " + std::to_string(d.indices[k]); }
     s += "\n  viewport" + numbers(d.viewport.data(), 6) + (d.halfZ ? " halfZ" : "") + ", scissor";
     for (int32_t v : d.scissor) s += " " + std::to_string(v);
@@ -363,6 +463,7 @@ class Recorder : public Renderer {
     return "";
   }
   std::string show(const Target& c, bool gamepad, uint32_t w, uint32_t h) override { line_("show " + text(c) + (gamepad ? " on the GamePad " : " on the TV ") + std::to_string(w) + "x" + std::to_string(h)); return ""; }
+  void forget(uint64_t) override {}
   std::string swap() override { line_("swap"); return ""; }
   std::string finish() override { return ""; }
 

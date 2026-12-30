@@ -1343,7 +1343,7 @@ public class MainActivity extends Activity {
 
     /** One of our own test programs? */
     private boolean isOurs(File program) throws IOException {
-        for (String f : new String[] {"hello.rpx", "cancel.rpx", "triangle.rpx", "cube.rpx"})
+        for (String f : new String[] {"hello.rpx", "cancel.rpx", "triangle.rpx", "cube.rpx", "textured.rpx"})
             try (InputStream in = getAssets().open("tests/" + f)) { if (Arrays.equals(in.readAllBytes(), Files.readAllBytes(program.toPath()))) return true; }
         return false;
     }
@@ -1438,19 +1438,19 @@ public class MainActivity extends Activity {
         try (InputStream in = getAssets().open("tests/" + name)) { Files.copy(in, new File(to, name).toPath(), StandardCopyOption.REPLACE_EXISTING); }
     }
 
-    /** Our cube program, on the screen. Its last picture must be exactly the one we calculated on Linux. */
+    /** Our program with textures, on the screen. Its last picture must be exactly the one we calculated on Linux. */
     private void testGraphics() {
         begin("Testing the graphics");
         game = null;
-        File files = new File(getFilesDir(), "tests"), program = new File(files, "cube.rpx"), build = new File(files, "cube.rocsu");
+        File files = new File(getFilesDir(), "tests"), program = new File(files, "textured.rpx"), build = new File(files, "textured.rocsu");
         int[] code = {0};
         work(false, Page.OUTPUT, () -> {
-            unpack("cube.rpx", files);
-            unpack("cube.ppm", files);
+            unpack("textured.rpx", files);
+            unpack("textured.ppm", files);
             code[0] = newTool().run(this::addLater, "build", program.getPath(), build.getPath());
         }, () -> {
             if (noticeIsBad || code[0] != 0) { outputTitle = noticeIsBad ? notice : ended("Build", code[0]); show(Page.OUTPUT); return; }
-            onScreen("play", program.getPath(), build.getPath(), "messages", "graphics=vulkan", "compare=150:" + new File(files, "cube.ppm").getPath());
+            onScreen("play", program.getPath(), build.getPath(), "messages", "graphics=vulkan", "compare=150:" + new File(files, "textured.ppm").getPath());
         });
     }
 

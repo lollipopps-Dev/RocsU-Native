@@ -14,7 +14,7 @@
 #define DEVICE_FUNCTIONS(F) F(DestroyDevice) F(GetDeviceQueue) F(DeviceWaitIdle) F(CreateCommandPool) F(DestroyCommandPool) F(AllocateCommandBuffers) F(ResetCommandBuffer) F(BeginCommandBuffer) F(EndCommandBuffer) \
   F(CreateFence) F(DestroyFence) F(WaitForFences) F(ResetFences) F(CreateSemaphore) F(DestroySemaphore) F(QueueSubmit) F(CreateBuffer) F(DestroyBuffer) F(GetBufferMemoryRequirements) F(BindBufferMemory) \
   F(CreateImage) F(DestroyImage) F(GetImageMemoryRequirements) F(BindImageMemory) F(CreateImageView) F(DestroyImageView) F(AllocateMemory) F(FreeMemory) F(MapMemory) F(CreateShaderModule) F(DestroyShaderModule) \
-  F(CreatePipelineLayout) F(DestroyPipelineLayout) F(CreateGraphicsPipelines) F(DestroyPipeline) F(CmdPipelineBarrier) F(CmdClearColorImage) F(CmdClearDepthStencilImage) F(CmdBlitImage) F(CmdCopyImageToBuffer) \
+  F(CreatePipelineLayout) F(DestroyPipelineLayout) F(CreateGraphicsPipelines) F(DestroyPipeline) F(CmdPipelineBarrier) F(CmdClearColorImage) F(CmdClearDepthStencilImage) F(CmdBlitImage) F(CmdCopyImageToBuffer) F(CmdCopyBufferToImage) F(CreateSampler) F(DestroySampler) \
   F(CmdBeginRendering) F(CmdEndRendering) F(CmdBindPipeline) F(CmdSetViewport) F(CmdSetScissor) F(CmdSetBlendConstants) F(CmdPushConstants) F(CmdBindVertexBuffers) F(CmdBindIndexBuffer) \
   F(CreateDescriptorSetLayout) F(DestroyDescriptorSetLayout) F(CreateDescriptorPool) F(DestroyDescriptorPool) F(ResetDescriptorPool) F(AllocateDescriptorSets) F(UpdateDescriptorSets) F(CmdBindDescriptorSets) F(CmdDraw) F(CmdDrawIndexed)
 #define WINDOW_FUNCTIONS(F) F(CreateSwapchainKHR) F(DestroySwapchainKHR) F(GetSwapchainImagesKHR) F(AcquireNextImageKHR) F(QueuePresentKHR)
@@ -40,6 +40,8 @@ struct Image {
   VkImageAspectFlags aspect = 0;
   uint32_t width = 0, height = 0;
   Pixels pixels = Pixels::None;
+  uint32_t levels = 1, layers = 1;
+  std::map<uint32_t, VkImageView> views;  // ways a shader looks at it, by the order of its parts
 };
 struct Frame {
   VkCommandBuffer commands = VK_NULL_HANDLE;
@@ -62,6 +64,23 @@ VkFormat formatOf(Pixels p) {
   }
   return VK_FORMAT_UNDEFINED;
 }
+VkFormat formatOf(Points p, Form n) {
+  static constexpr VkFormat NO = VK_FORMAT_UNDEFINED;
+#define ALL(size) {VK_FORMAT_##size##_UNORM, VK_FORMAT_##size##_SNORM, VK_FORMAT_##size##_UINT, VK_FORMAT_##size##_SINT, VK_FORMAT_##size##_SFLOAT, NO}
+#define BIG(size) {NO, NO, VK_FORMAT_##size##_UINT, VK_FORMAT_##size##_SINT, VK_FORMAT_##size##_SFLOAT, NO}
+  static constexpr VkFormat TABLE[][6] = {  // Unorm, Snorm, Uint, Sint, Float, Srgb
+    {NO, NO, NO, NO, NO, NO}, {VK_FORMAT_R8_UNORM, VK_FORMAT_R8_SNORM, VK_FORMAT_R8_UINT, VK_FORMAT_R8_SINT, NO, NO}, {VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8_SNORM, VK_FORMAT_R8G8_UINT, VK_FORMAT_R8G8_SINT, NO, NO},
+    {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SNORM, VK_FORMAT_R8G8B8A8_UINT, VK_FORMAT_R8G8B8A8_SINT, NO, VK_FORMAT_R8G8B8A8_SRGB},
+    {VK_FORMAT_R5G6B5_UNORM_PACK16, NO, NO, NO, NO, NO}, {VK_FORMAT_A1R5G5B5_UNORM_PACK16, NO, NO, NO, NO, NO}, {VK_FORMAT_B4G4R4A4_UNORM_PACK16, NO, NO, NO, NO, NO},
+    ALL(R16), ALL(R16G16), ALL(R16G16B16A16), BIG(R32), BIG(R32G32), BIG(R32G32B32A32),
+    {VK_FORMAT_A2B10G10R10_UNORM_PACK32, NO, VK_FORMAT_A2B10G10R10_UINT_PACK32, NO, NO, NO}, {NO, NO, NO, NO, VK_FORMAT_B10G11R11_UFLOAT_PACK32, NO},
+    {VK_FORMAT_BC1_RGBA_UNORM_BLOCK, NO, NO, NO, NO, VK_FORMAT_BC1_RGBA_SRGB_BLOCK}, {VK_FORMAT_BC2_UNORM_BLOCK, NO, NO, NO, NO, VK_FORMAT_BC2_SRGB_BLOCK}, {VK_FORMAT_BC3_UNORM_BLOCK, NO, NO, NO, NO, VK_FORMAT_BC3_SRGB_BLOCK},
+    {VK_FORMAT_BC4_UNORM_BLOCK, VK_FORMAT_BC4_SNORM_BLOCK, NO, NO, NO, NO}, {VK_FORMAT_BC5_UNORM_BLOCK, VK_FORMAT_BC5_SNORM_BLOCK, NO, NO, NO, NO},
+    {VK_FORMAT_D16_UNORM, NO, NO, NO, NO, NO}, {NO, NO, NO, NO, VK_FORMAT_D32_SFLOAT, NO}};
+#undef ALL
+#undef BIG
+  return TABLE[int(p)][int(n)];
+}
 VkFormat viewOf(Pixels p) { return p == Pixels::Rgba8Srgb ? VK_FORMAT_R8G8B8A8_SRGB : formatOf(p); }
 
 class Vulkan final : public VulkanRenderer {
@@ -72,6 +91,7 @@ class Vulkan final : public VulkanRenderer {
   std::string draw(const Draw& d) override;
   std::string show(const Target& color, bool gamepad, uint32_t width, uint32_t height) override;
   std::string swap() override;
+  void forget(uint64_t texture) override;
   std::string finish() override;
   std::string read(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) override;
   void loseWindow() override;
@@ -91,13 +111,13 @@ class Vulkan final : public VulkanRenderer {
   std::string makeBuffer(VkDeviceSize size, VkBufferUsageFlags use, Buffer& out);
   std::string makeImage(uint32_t width, uint32_t height, Pixels pixels, Image& out);
   void destroy(Buffer& b) { vk.DestroyBuffer(device_, b.buffer, nullptr); vk.FreeMemory(device_, b.memory.memory, nullptr); b = {}; }
-  void destroy(Image& i) { vk.DestroyImageView(device_, i.view, nullptr); vk.DestroyImage(device_, i.image, nullptr); vk.FreeMemory(device_, i.memory.memory, nullptr); i = {}; }
+  void destroy(Image& i) { for (auto& [order, v] : i.views) vk.DestroyImageView(device_, v, nullptr); vk.DestroyImageView(device_, i.view, nullptr); vk.DestroyImage(device_, i.image, nullptr); vk.FreeMemory(device_, i.memory.memory, nullptr); i = {}; }
   std::string begin();                              // commands can be recorded after this
   std::string submit(VkSemaphore wait, VkSemaphore signal);
   std::string waitFor(Frame& f);
   void endRendering() { if (rendering_) vk.CmdEndRendering(commands()); rendering_ = false; }
   VkCommandBuffer commands() { return frames_[frame_].commands; }
-  void barrier(VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to);
+  void barrier(VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to, uint32_t levels = 1, uint32_t layers = 1);
   void to(Image& i, VkImageLayout layout);
   std::string picture(const Target& t, Image*& out);
   std::string upload(const void* data, size_t size, VkBuffer& buffer, VkDeviceSize& offset);
@@ -105,6 +125,9 @@ class Vulkan final : public VulkanRenderer {
   std::string pipeline(const Draw& d, Way& out);
   std::string setLayout(uint32_t stage, const Shader& s, VkDescriptorSetLayout& out);
   std::string bindUniforms(const Draw& d, const Way& way);
+  std::string prepareTexture(const TextureUse& u, VkDescriptorImageInfo& out);
+  std::string makeTexture(const Texture& t, Image& out);
+  std::string sampler(const Sampler& s, bool whole, VkSampler& out);
   std::string makeSwapchain();
   void destroySwapchain();
   std::string present();
@@ -119,9 +142,14 @@ class Vulkan final : public VulkanRenderer {
   VkQueue queue_ = VK_NULL_HANDLE;
   uint32_t family_ = 0;
   VkCommandPool pool_ = VK_NULL_HANDLE;
-  std::map<std::pair<uint32_t, uint32_t>, VkDescriptorSetLayout> setLayouts_;   // by stage and which bindings
+  std::map<std::array<uint32_t, 3>, VkDescriptorSetLayout> setLayouts_;   // by stage, which uniform bindings, and how many textures
   std::map<std::pair<VkDescriptorSetLayout, VkDescriptorSetLayout>, VkPipelineLayout> layouts_;
   uint32_t uniformLimit_ = 65536;
+  float slantedLimit_ = 1, movedLimit_ = 0;
+  bool packed_ = false, mirrorsOnce_ = false;       // BC formats, and one way of reading outside of a texture
+  std::map<uint64_t, Image> textures_;              // by Texture::id
+  std::map<std::string, VkSampler> samplers_;
+  std::vector<VkDescriptorImageInfo> looks_;        // of the draw that is being recorded
   Frame frames_[3];
   int frame_ = 0;
   bool recording_ = false, rendering_ = false;
@@ -196,10 +224,13 @@ std::string Vulkan::start(const VulkanOptions& options) {
     vk.GetPhysicalDeviceProperties(c, &p);
     const std::string version = std::to_string(VK_API_VERSION_MAJOR(p.apiVersion)) + "." + std::to_string(VK_API_VERSION_MINOR(p.apiVersion)) + "." + std::to_string(VK_API_VERSION_PATCH(p.apiVersion));
     if (p.apiVersion < VK_API_VERSION_1_3) { why = std::string(p.deviceName) + " has Vulkan " + version + ", but 1.3 is needed"; continue; }
-    VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &f12};
     VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13, {}};
     vk.GetPhysicalDeviceFeatures2(c, &f);
     uniformLimit_ = std::min(65536u, p.limits.maxUniformBufferRange);
+    packed_ = f.features.textureCompressionBC; mirrorsOnce_ = f12.samplerMirrorClampToEdge;
+    slantedLimit_ = f.features.samplerAnisotropy ? p.limits.maxSamplerAnisotropy : 1; movedLimit_ = p.limits.maxSamplerLodBias;
     if (!f13.dynamicRendering) { why = std::string(p.deviceName) + " cannot do dynamic rendering"; continue; }
     vk.GetPhysicalDeviceQueueFamilyProperties(c, &n, nullptr);
     std::vector<VkQueueFamilyProperties> families(n);
@@ -213,7 +244,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
     VkPhysicalDeviceVulkan12Properties p12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
     VkPhysicalDeviceProperties2 more{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p12, {}};
     vk.GetPhysicalDeviceProperties2(c, &more);
-    about_ = std::string(p.deviceName) + ", Vulkan " + version + ", driver " + std::to_string(p.driverVersion) + (p12.shaderSignedZeroInfNanPreserveFloat32 ? ", can keep endless numbers" : ", cannot keep endless numbers");
+    about_ = std::string(p.deviceName) + ", Vulkan " + version + ", driver " + std::to_string(p.driverVersion) + (p12.shaderSignedZeroInfNanPreserveFloat32 ? ", can keep endless numbers" : ", cannot keep endless numbers") + (packed_ ? "" : ", no packed textures (BC)");
     break;
   }
   if (!chip_) return "graphics: " + why;
@@ -224,11 +255,17 @@ std::string Vulkan::start(const VulkanOptions& options) {
   queue.queueFamilyIndex = family_; queue.queueCount = 1; queue.pQueuePriorities = &priority;
   VkPhysicalDeviceVulkan13Features want{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
   want.dynamicRendering = VK_TRUE;
+  want.robustImageAccess = VK_TRUE;    // the same for points outside of a texture. Every Vulkan 1.3 device can do this too
+  VkPhysicalDeviceVulkan12Features want12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+  want12.samplerMirrorClampToEdge = mirrorsOnce_;
+  want.pNext = &want12;
   const char* swapchain = "VK_KHR_swapchain";
   VkDeviceCreateInfo device{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &want};
   device.queueCreateInfoCount = 1; device.pQueueCreateInfos = &queue;
   VkPhysicalDeviceFeatures basic{};
   basic.robustBufferAccess = VK_TRUE;  // reading behind the end of a uniform block must not crash the chip. Every Vulkan device can do this
+  basic.textureCompressionBC = packed_;
+  basic.samplerAnisotropy = slantedLimit_ > 1;
   device.pEnabledFeatures = &basic;
   if (surface_) device.enabledExtensionCount = 1, device.ppEnabledExtensionNames = &swapchain;
   TRY(check(vk.CreateDevice(chip_, &device, nullptr, &device_), "starting the graphics chip"));
@@ -255,6 +292,8 @@ Vulkan::~Vulkan() {
     vk.DeviceWaitIdle(device_);
     destroySwapchain();
     for (auto& [address, i] : pictures_) destroy(i);
+    for (auto& [id, i] : textures_) destroy(i);
+    for (auto& [key, x] : samplers_) vk.DestroySampler(device_, x, nullptr);
     destroy(tv_); destroy(gamepad_);
     for (auto& [key, p] : pipelines_) vk.DestroyPipeline(device_, p.pipeline, nullptr);
     for (Frame& f : frames_) {
@@ -306,14 +345,14 @@ std::string Vulkan::makeImage(uint32_t width, uint32_t height, Pixels pixels, Im
   vk.GetPhysicalDeviceFormatProperties(chip_, out.format, &can);
   if (!(can.optimalTilingFeatures & (color ? VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT : VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))) return std::string("graphics: this chip cannot draw on ") + name(pixels);
   VkImageCreateInfo i{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-  i.flags = pixels == Pixels::Rgba8Srgb ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0;
+  i.flags = color ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0;
   i.imageType = VK_IMAGE_TYPE_2D;
   i.format = out.format;
   i.extent = {width, height, 1};
   i.mipLevels = i.arrayLayers = 1;
   i.samples = VK_SAMPLE_COUNT_1_BIT;
   i.tiling = VK_IMAGE_TILING_OPTIMAL;
-  i.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (color ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+  i.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | (color ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
   TRY(check(vk.CreateImage(device_, &i, nullptr, &out.image), "making a picture"));
   VkMemoryRequirements need;
   vk.GetImageMemoryRequirements(device_, out.image, &need);
@@ -378,17 +417,17 @@ std::string Vulkan::submit(VkSemaphore wait, VkSemaphore signal) {
 std::string Vulkan::finish() { return submit(VK_NULL_HANDLE, VK_NULL_HANDLE); }
 
 // Simple and safe: everything before is done before anything after starts. Making this finer is a matter of speed, for later.
-void Vulkan::barrier(VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to) {
+void Vulkan::barrier(VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to, uint32_t levels, uint32_t layers) {
   VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
   b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
   b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
   b.oldLayout = from; b.newLayout = to;
   b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   b.image = image;
-  b.subresourceRange = {aspect, 0, 1, 0, 1};
+  b.subresourceRange = {aspect, 0, levels, 0, layers};
   vk.CmdPipelineBarrier(commands(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
-void Vulkan::to(Image& i, VkImageLayout layout) { barrier(i.image, i.aspect, i.layout, layout); i.layout = layout; }
+void Vulkan::to(Image& i, VkImageLayout layout) { barrier(i.image, i.aspect, i.layout, layout, i.levels, i.layers); i.layout = layout; }
 
 std::string Vulkan::picture(const Target& t, Image*& out) {
   Image& i = pictures_[t.address];
@@ -434,7 +473,7 @@ std::string Vulkan::upload(const void* data, size_t size, VkBuffer& buffer, VkDe
   auto b = std::find_if(all.begin(), all.end(), [&](const Buffer& x) { return x.used + size <= x.size; });
   if (b == all.end()) {
     Buffer fresh;
-    TRY(makeBuffer(std::max<VkDeviceSize>(4 << 20, size), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, fresh));
+    TRY(makeBuffer(std::max<VkDeviceSize>(4 << 20, size), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, fresh));
     all.push_back(fresh);
     b = all.end() - 1;
   }
@@ -462,10 +501,11 @@ VkBlendFactor factor(uint32_t f, bool& known) {
 
 std::string Vulkan::setLayout(uint32_t stage, const Shader& s, VkDescriptorSetLayout& out) {
   const uint32_t which = s.blocks | (s.registers ? 1u << REGISTER_BINDING : 0);
-  VkDescriptorSetLayout& l = setLayouts_[{stage, which}];
+  VkDescriptorSetLayout& l = setLayouts_[{stage, which, uint32_t(s.samplings.size())}];
   if (!l) {
     std::vector<VkDescriptorSetLayoutBinding> all;
     for (uint32_t n = 0; n <= REGISTER_BINDING; n++) if (which >> n & 1) all.push_back({n, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VkShaderStageFlags(stage ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT), nullptr});
+    for (uint32_t n = 0; n < s.samplings.size(); n++) all.push_back({TEXTURE_BINDING + n, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VkShaderStageFlags(stage ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT), nullptr});
     VkDescriptorSetLayoutCreateInfo i{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     i.bindingCount = uint32_t(all.size()); i.pBindings = all.data();
     TRY(check(vk.CreateDescriptorSetLayout(device_, &i, nullptr, &l), "describing what a shader reads"));
@@ -474,14 +514,14 @@ std::string Vulkan::setLayout(uint32_t stage, const Shader& s, VkDescriptorSetLa
   return "";
 }
 std::string Vulkan::bindUniforms(const Draw& d, const Way& way) {
-  if (d.uniforms.empty()) return "";
+  if (d.uniforms.empty() && d.textures.empty()) return "";
   Frame& f = frames_[frame_];
   VkDescriptorSet sets[2];
   for (int k = 0;; k++) {
     if (f.pool == f.pools.size()) {
-      const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4096};
+      const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4096}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096}};
       VkDescriptorPoolCreateInfo p{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-      p.maxSets = 1024; p.poolSizeCount = 1; p.pPoolSizes = &size;
+      p.maxSets = 1024; p.poolSizeCount = 2; p.pPoolSizes = sizes;
       VkDescriptorPool fresh;
       TRY(check(vk.CreateDescriptorPool(device_, &p, nullptr, &fresh), "making a descriptor pool"));
       f.pools.push_back(fresh);
@@ -502,9 +542,132 @@ std::string Vulkan::bindUniforms(const Draw& d, const Way& way) {
     w.dstSet = sets[u.stage]; w.dstBinding = u.binding; w.descriptorCount = 1; w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w.pBufferInfo = &places[n];
     writes.push_back(w);
   }
+  for (size_t n = 0; n < d.textures.size(); n++) {
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w.dstSet = sets[d.textures[n].stage]; w.dstBinding = d.textures[n].binding; w.descriptorCount = 1; w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &looks_[n];
+    writes.push_back(w);
+  }
   vk.UpdateDescriptorSets(device_, uint32_t(writes.size()), writes.data(), 0, nullptr);
   vk.CmdBindDescriptorSets(commands(), VK_PIPELINE_BIND_POINT_GRAPHICS, way.layout, 0, 2, sets, 0, nullptr);
   return "";
+}
+
+// --- textures --------------------------------------------------------------------------------------
+
+std::string Vulkan::makeTexture(const Texture& t, Image& out) {
+  const VkFormat format = formatOf(t.points, t.numbers);
+  const bool block = t.points >= Points::Bc1 && t.points <= Points::Bc5, solid = t.shape == TextureKind::Solid, depth = t.points >= Points::Depth16;
+  const std::string what = "textures of format " + std::to_string(int(t.points)) + "/" + std::to_string(int(t.numbers));
+  if (block && !packed_) return "graphics: this chip cannot read packed textures (BC)";
+  VkFormatProperties can;
+  vk.GetPhysicalDeviceFormatProperties(chip_, format, &can);
+  if (!(can.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) || !(can.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_DST_BIT)) return "graphics: this chip cannot read " + what;
+  out.width = t.width; out.height = t.height; out.format = format;
+  out.levels = uint32_t(t.levels.size()); out.layers = t.layers;
+  out.aspect = depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+  VkImageCreateInfo i{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  i.flags = t.shape == TextureKind::Cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
+  i.imageType = solid ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
+  i.format = format;
+  i.extent = {t.width, t.height, t.depth};
+  i.mipLevels = out.levels; i.arrayLayers = out.layers;
+  i.samples = VK_SAMPLE_COUNT_1_BIT;
+  i.tiling = VK_IMAGE_TILING_OPTIMAL;
+  i.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+  TRY(check(vk.CreateImage(device_, &i, nullptr, &out.image), "making a texture"));
+  VkMemoryRequirements need;
+  vk.GetImageMemoryRequirements(device_, out.image, &need);
+  TRY(allocate(need, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, out.memory));
+  TRY(check(vk.BindImageMemory(device_, out.image, out.memory.memory, 0), "placing a texture"));
+  VkBuffer buffer;
+  VkDeviceSize start;
+  TRY(upload(t.bytes.data(), t.bytes.size(), buffer, start));
+  to(out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+  std::vector<VkBufferImageCopy> parts;
+  for (uint32_t n = 0; n < out.levels; n++) {
+    VkBufferImageCopy c{};
+    c.bufferOffset = start + t.levels[n];
+    c.imageSubresource = {out.aspect, n, 0, out.layers};
+    c.imageExtent = {std::max(1u, t.width >> n), std::max(1u, t.height >> n), std::max(1u, t.depth >> n)};
+    parts.push_back(c);
+  }
+  vk.CmdCopyBufferToImage(commands(), buffer, out.image, out.layout, uint32_t(parts.size()), parts.data());
+  to(out, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  t.bytes = {};
+  return "";
+}
+
+std::string Vulkan::sampler(const Sampler& s, bool whole, VkSampler& out) {
+  VkSamplerCreateInfo i{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  VkSamplerAddressMode modes[3];
+  for (int k = 0; k < 3; k++) switch (s.outside[k]) {
+    case 0: modes[k] = VK_SAMPLER_ADDRESS_MODE_REPEAT; break;
+    case 1: modes[k] = VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT; break;
+    case 2: modes[k] = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; break;
+    case 3: if (!mirrorsOnce_) return "graphics: this chip cannot mirror a texture only once"; modes[k] = VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE; break;
+    default: modes[k] = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+  }
+  i.addressModeU = modes[0]; i.addressModeV = modes[1]; i.addressModeW = modes[2];
+  i.magFilter = s.larger && !whole ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;  // whole numbers are never mixed
+  i.minFilter = s.smaller && !whole ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+  i.mipmapMode = s.levels == 2 && !whole ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+  i.mipLodBias = std::clamp(s.moved, -movedLimit_, movedLimit_);
+  const float slanted = std::min(float(1 << s.slanted), slantedLimit_);
+  i.anisotropyEnable = slanted > 1 && !whole; i.maxAnisotropy = i.anisotropyEnable ? slanted : 1;
+  i.compareEnable = s.compares; i.compareOp = VkCompareOp(s.compare);  // the same numbers
+  i.minLod = s.levels ? s.lowest : 0; i.maxLod = s.levels ? s.highest : 0.25f;  // with 0.25 the chip still knows whether the texture is made larger or smaller
+  static constexpr VkBorderColor BORDERS[2][3] = {{VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK, VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE}, {VK_BORDER_COLOR_INT_TRANSPARENT_BLACK, VK_BORDER_COLOR_INT_OPAQUE_BLACK, VK_BORDER_COLOR_INT_OPAQUE_WHITE}};
+  i.borderColor = BORDERS[whole][s.border];
+  std::string key;
+  auto add = [&](const auto& v) { key.append(reinterpret_cast<const char*>(&v), sizeof v); };
+  add(modes); add(i.magFilter); add(i.minFilter); add(i.mipmapMode); add(i.mipLodBias); add(i.maxAnisotropy); add(i.compareEnable); add(i.compareOp); add(i.minLod); add(i.maxLod); add(i.borderColor);
+  VkSampler& x = samplers_[key];
+  if (!x) TRY(check(vk.CreateSampler(device_, &i, nullptr, &x), "making a way of reading textures"));
+  out = x;
+  return "";
+}
+
+std::string Vulkan::prepareTexture(const TextureUse& u, VkDescriptorImageInfo& out) {
+  Image* i;
+  if (u.texture) {
+    i = &textures_[u.texture->id];
+    if (!i->image) { endRendering(); TRY(makeTexture(*u.texture, *i)); }
+  } else {
+    TRY(picture(u.drawn, i));
+    const bool depth = i->aspect & VK_IMAGE_ASPECT_DEPTH_BIT;
+    if (u.compares && !depth) return "this program cannot draw yet: comparing with a picture that has no depth";
+    const VkImageLayout layout = depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    if (i->layout != layout) { endRendering(); to(*i, layout); }
+  }
+  // Which part of a point goes where. A drawn picture can also be seen with and without sRGB.
+  const uint32_t key = u.order[0] | u.order[1] << 3 | u.order[2] << 6 | u.order[3] << 9 | uint32_t(u.srgb) << 12;
+  VkImageView& view = i->views[key];
+  if (!view) {
+    static constexpr VkComponentSwizzle PARTS[] = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_A, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ONE};
+    VkImageViewCreateInfo v{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    v.image = i->image;
+    const TextureKind::Shape shape = u.texture ? u.texture->shape : TextureKind::Flat;
+    v.viewType = shape == TextureKind::Solid ? VK_IMAGE_VIEW_TYPE_3D : shape == TextureKind::Cube ? VK_IMAGE_VIEW_TYPE_CUBE : shape == TextureKind::Flats ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+    v.format = u.srgb ? VK_FORMAT_R8G8B8A8_SRGB : i->format;
+    v.components = {PARTS[u.order[0]], PARTS[u.order[1]], PARTS[u.order[2]], PARTS[u.order[3]]};
+    v.subresourceRange = {i->aspect & (VK_IMAGE_ASPECT_COLOR_BIT | VK_IMAGE_ASPECT_DEPTH_BIT), 0, i->levels, 0, i->layers};
+    TRY(check(vk.CreateImageView(device_, &v, nullptr, &view), "looking at a texture"));
+  }
+  const bool whole = u.texture && (u.texture->numbers == Form::Uint || u.texture->numbers == Form::Sint);
+  if ((u.sampler.larger || u.sampler.smaller || u.sampler.levels == 2) && !whole) {
+    VkFormatProperties can;
+    vk.GetPhysicalDeviceFormatProperties(chip_, i->format, &can);
+    if (!(can.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) return "graphics: this chip cannot mix the points of a texture of Vulkan format " + std::to_string(i->format);
+  }
+  out.imageView = view; out.imageLayout = i->layout;
+  return sampler(u.sampler, whole, out.sampler);
+}
+
+void Vulkan::forget(uint64_t texture) {
+  const auto i = textures_.find(texture);
+  if (i == textures_.end()) return;
+  if (begin().empty()) frames_[frame_].old.push_back(i->second);  // the chip may still be reading it. An error of begin() comes again with the next draw
+  textures_.erase(i);
 }
 
 VkFormat vertexFormat(const Attribute& a) {
@@ -616,6 +779,8 @@ std::string Vulkan::draw(const Draw& d) {
   Image *color, *depth = nullptr;
   TRY(picture(d.color, color));
   if (d.depth.address) TRY(picture(d.depth, depth));
+  looks_.resize(d.textures.size());
+  for (size_t n = 0; n < d.textures.size(); n++) TRY(prepareTexture(d.textures[n], looks_[n]));  // before drawing starts, because pictures cannot be copied in the middle of it
   if (!rendering_ || !(renderingColor_ == d.color) || !(renderingDepth_ == d.depth)) {
     endRendering();
     to(*color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);

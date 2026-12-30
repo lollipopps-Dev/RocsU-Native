@@ -1,0 +1,149 @@
+clear 11194000 256x256 rgba8 to 0.4 0.2 0.1 1
+clear 111D4800 256x256 d32 depth 1 stencil 0
+draw a0842d0348346cda bcd3349c6177ef3d primitive 4 count 36 x1 on 11194000 256x256 rgba8 with 111D4800 256x256 d32
+  vertices b0e516c9abcef046 size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/3df9eb485fd14148
+  texture p0 2 64x64x1 in 1 sizes, format 3/0 44575548b3ed9968, order 0123, outside 000/0, mixed 0010 0 15.9844 0
+  viewport 0 256 256 -256 0 1, scissor 0 0 256 256
+  channels 15, blend off, depth test 1 write, cull back
+clear 10A2DB00 1280x720 rgba8 to 0.02 0.07 0.16 1
+clear 10DB1C00 1280x720 d32 depth 1 stencil 0
+draw a0842d0348346cda bcd3349c6177ef3d primitive 4 count 36 x1 on 10A2DB00 1280x720 rgba8 with 10DB1C00 1280x720 d32
+  vertices b0e516c9abcef046 size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/5bfec201db15cf6c
+  texture p0 2 64x64x1 in 1 sizes, format 3/0 44575548b3ed9968, order 0123, outside 000/0, mixed 0010 0 15.9844 0
+  viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
+  channels 15, blend off, depth test 1 write, cull back
+draw a0842d0348346cda bcd3349c6177ef3d primitive 4 count 36 x1 on 10A2DB00 1280x720 rgba8 with 10DB1C00 1280x720 d32
+  vertices b0e516c9abcef046 size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/2f9322dfac9a19ff
+  texture p0 2 64x64x1 in 1 sizes, format 15/0 210fb98f6ec1049f, order 0123, outside 000/0, mixed 0010 0 15.9844 0
+  viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
+  channels 15, blend off, depth test 1 write, cull back
+draw a0842d0348346cda bcd3349c6177ef3d primitive 4 count 36 x1 on 10A2DB00 1280x720 rgba8 with 10DB1C00 1280x720 d32
+  vertices b0e516c9abcef046 size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/9ec7c8040f0f7d5c
+  texture p0 2 64x64x1 in 1 sizes, format 1/0 8f78ad45be027bc2, order 0005, outside 000/0, mixed 0010 0 15.9844 0
+  viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
+  channels 15, blend off, depth test 1 write, cull back
+draw a0842d0348346cda bcd3349c6177ef3d primitive 6 count 4 x1 on 10A2DB00 1280x720 rgba8 with 10DB1C00 1280x720 d32
+  vertices 7de2566fcced095f size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/8c7b5f871cf7dfeb
+  texture p0 drawn 11194000 256x256 rgba8, order 0123, outside 000/0, mixed 0010 0 15.9844 0
+  viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
+  channels 15, blend off, depth off, cull
+draw a0842d0348346cda bcd3349c6177ef3d primitive 6 count 4 x1 on 10A2DB00 1280x720 rgba8 with 10DB1C00 1280x720 d32
+  vertices 7de2566fcced095f size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/f4b8b6254daf1015
+  texture p0 2 256x256x1 in 3 sizes, format 3/0 637fd7293719c0d5, order 0123, outside 222/0, mixed 0010 0 13 0
+  viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
+  channels 15, blend off, depth off, cull
+draw a0842d0348346cda bcd3349c6177ef3d primitive 6 count 4 x1 on 10A2DB00 1280x720 rgba8 with 10DB1C00 1280x720 d32
+  vertices 7de2566fcced095f size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/67a3d84792cde72c
+  texture p0 2 256x256x1 in 3 sizes, format 3/0 637fd7293719c0d5, order 0123, outside 222/0, mixed 0010 0 13 0
+  viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
+  channels 15, blend off, depth off, cull
+show 10A2DB00 1280x720 rgba8 on the TV 1280x720
+show 10A2DB00 1280x720 rgba8 on the GamePad 854x480
+swap
+clear 11194000 256x256 rgba8 to 0.4 0.2 0.1 1
+clear 111D4800 256x256 d32 depth 1 stencil 0
+draw a0842d0348346cda bcd3349c6177ef3d primitive 4 count 36 x1 on 11194000 256x256 rgba8 with 111D4800 256x256 d32
+  vertices b0e516c9abcef046 size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/d88f9feb3813d4da
+  texture p0 2 64x64x1 in 1 sizes, format 3/0 44575548b3ed9968, order 0123, outside 000/0, mixed 0010 0 15.9844 0
+  viewport 0 256 256 -256 0 1, scissor 0 0 256 256
+  channels 15, blend off, depth test 1 write, cull back
+clear 10A2DB00 1280x720 rgba8 to 0.02 0.07 0.16 1
+clear 10DB1C00 1280x720 d32 depth 1 stencil 0
+draw a0842d0348346cda bcd3349c6177ef3d primitive 4 count 36 x1 on 10A2DB00 1280x720 rgba8 with 10DB1C00 1280x720 d32
+  vertices b0e516c9abcef046 size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/6cc25b3007cfbaf0
+  texture p0 2 64x64x1 in 1 sizes, format 3/0 44575548b3ed9968, order 0123, outside 000/0, mixed 0010 0 15.9844 0
+  viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
+  channels 15, blend off, depth test 1 write, cull back
+draw a0842d0348346cda bcd3349c6177ef3d primitive 4 count 36 x1 on 10A2DB00 1280x720 rgba8 with 10DB1C00 1280x720 d32
+  vertices b0e516c9abcef046 size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/94c2a46c02098771
+  texture p0 2 64x64x1 in 1 sizes, format 15/0 210fb98f6ec1049f, order 0123, outside 000/0, mixed 0010 0 15.9844 0
+  viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
+  channels 15, blend off, depth test 1 write, cull back
+draw a0842d0348346cda bcd3349c6177ef3d primitive 4 count 36 x1 on 10A2DB00 1280x720 rgba8 with 10DB1C00 1280x720 d32
+  vertices b0e516c9abcef046 size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/7581a33054c52436
+  texture p0 2 64x64x1 in 1 sizes, format 1/0 8f78ad45be027bc2, order 0005, outside 000/0, mixed 0010 0 15.9844 0
+  viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
+  channels 15, blend off, depth test 1 write, cull back
+draw a0842d0348346cda bcd3349c6177ef3d primitive 6 count 4 x1 on 10A2DB00 1280x720 rgba8 with 10DB1C00 1280x720 d32
+  vertices 7de2566fcced095f size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/8c7b5f871cf7dfeb
+  texture p0 drawn 11194000 256x256 rgba8, order 0123, outside 000/0, mixed 0010 0 15.9844 0
+  viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
+  channels 15, blend off, depth off, cull
+draw a0842d0348346cda bcd3349c6177ef3d primitive 6 count 4 x1 on 10A2DB00 1280x720 rgba8 with 10DB1C00 1280x720 d32
+  vertices 7de2566fcced095f size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/f4b8b6254daf1015
+  texture p0 2 256x256x1 in 3 sizes, format 3/0 637fd7293719c0d5, order 0123, outside 222/0, mixed 0010 0 13 0
+  viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
+  channels 15, blend off, depth off, cull
+draw a0842d0348346cda bcd3349c6177ef3d primitive 6 count 4 x1 on 10A2DB00 1280x720 rgba8 with 10DB1C00 1280x720 d32
+  vertices 7de2566fcced095f size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/67a3d84792cde72c
+  texture p0 2 256x256x1 in 3 sizes, format 3/0 637fd7293719c0d5, order 0123, outside 222/0, mixed 0010 0 13 0
+  viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
+  channels 15, blend off, depth off, cull
+show 10A2DB00 1280x720 rgba8 on the TV 1280x720
+show 10A2DB00 1280x720 rgba8 on the GamePad 854x480
+swap
+...
+clear 11194000 256x256 rgba8 to 0.4 0.2 0.1 1
+clear 111D4800 256x256 d32 depth 1 stencil 0
+draw a0842d0348346cda bcd3349c6177ef3d primitive 4 count 36 x1 on 11194000 256x256 rgba8 with 111D4800 256x256 d32
+  vertices b0e516c9abcef046 size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/3df9eb485fd14148
+  texture p0 2 64x64x1 in 1 sizes, format 3/0 44575548b3ed9968, order 0123, outside 000/0, mixed 0010 0 15.9844 0
+  viewport 0 256 256 -256 0 1, scissor 0 0 256 256
+  channels 15, blend off, depth test 1 write, cull back
+clear 10A2DB00 1280x720 rgba8 to 0.02 0.07 0.16 1
+clear 10DB1C00 1280x720 d32 depth 1 stencil 0
+draw a0842d0348346cda bcd3349c6177ef3d primitive 4 count 36 x1 on 10A2DB00 1280x720 rgba8 with 10DB1C00 1280x720 d32
+  vertices b0e516c9abcef046 size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/5bfec201db15cf6c
+  texture p0 2 64x64x1 in 1 sizes, format 3/0 44575548b3ed9968, order 0123, outside 000/0, mixed 0010 0 15.9844 0
+  viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
+  channels 15, blend off, depth test 1 write, cull back
+draw a0842d0348346cda bcd3349c6177ef3d primitive 4 count 36 x1 on 10A2DB00 1280x720 rgba8 with 10DB1C00 1280x720 d32
+  vertices b0e516c9abcef046 size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/2f9322dfac9a19ff
+  texture p0 2 64x64x1 in 1 sizes, format 15/0 210fb98f6ec1049f, order 0123, outside 000/0, mixed 0010 0 15.9844 0
+  viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
+  channels 15, blend off, depth test 1 write, cull back
+draw a0842d0348346cda bcd3349c6177ef3d primitive 4 count 36 x1 on 10A2DB00 1280x720 rgba8 with 10DB1C00 1280x720 d32
+  vertices b0e516c9abcef046 size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/9ec7c8040f0f7d5c
+  texture p0 2 64x64x1 in 1 sizes, format 1/0 8f78ad45be027bc2, order 0005, outside 000/0, mixed 0010 0 15.9844 0
+  viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
+  channels 15, blend off, depth test 1 write, cull back
+draw a0842d0348346cda bcd3349c6177ef3d primitive 6 count 4 x1 on 10A2DB00 1280x720 rgba8 with 10DB1C00 1280x720 d32
+  vertices 7de2566fcced095f size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/8c7b5f871cf7dfeb
+  texture p0 drawn 11194000 256x256 rgba8, order 0123, outside 000/0, mixed 0010 0 15.9844 0
+  viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
+  channels 15, blend off, depth off, cull
+draw a0842d0348346cda bcd3349c6177ef3d primitive 6 count 4 x1 on 10A2DB00 1280x720 rgba8 with 10DB1C00 1280x720 d32
+  vertices 7de2566fcced095f size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/f4b8b6254daf1015
+  texture p0 2 256x256x1 in 3 sizes, format 3/0 637fd7293719c0d5, order 0123, outside 222/0, mixed 0010 0 13 0
+  viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
+  channels 15, blend off, depth off, cull
+draw a0842d0348346cda bcd3349c6177ef3d primitive 6 count 4 x1 on 10A2DB00 1280x720 rgba8 with 10DB1C00 1280x720 d32
+  vertices 7de2566fcced095f size 32: 0/0/32x4f 1/16/32x4f
+  uniforms v16/64/67a3d84792cde72c
+  texture p0 2 256x256x1 in 3 sizes, format 3/0 637fd7293719c0d5, order 0123, outside 222/0, mixed 0010 0 13 0
+  viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
+  channels 15, blend off, depth off, cull
+show 10A2DB00 1280x720 rgba8 on the TV 1280x720
+show 10A2DB00 1280x720 rgba8 on the GamePad 854x480
+swap
+2bd3d18303c864bc9492c727d2486334bcd9ca00451cd1a3b71c7a3c5be3f549  -

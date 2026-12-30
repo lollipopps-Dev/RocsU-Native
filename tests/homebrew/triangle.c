@@ -8,7 +8,7 @@ static u8 fetchCode[256] __attribute__((aligned(256))), list[1024] __attribute__
    Vertex: call the fetch shader; position = R1; parameter 0 = R2, end. Pixel: color 0 = R0, end. */
 static u32 vertexCode[] __attribute__((aligned(256))) = {0, LE(0x89800000u), LE(0x0000A03Cu), LE(0x94000688u), LE(0x00014000u), LE(0x94200688u)};
 #ifdef SHADER
-static u32 pixelCode[] __attribute__((aligned(256))) = {LE(0x00000003u), LE(0x80800000u), 0, LE(0x94200688u), 0, 0, 0x12345678u, 0, 0, 0};  /* it reads a texture: RocsU cannot do that yet */
+static u32 pixelCode[] __attribute__((aligned(256))) = {LE(0x00000003u), LE(0x81000000u), 0, LE(0x94200688u), 0, 0, 0x12345678u, 0, 0, 0};  /* it reads vertices by itself: RocsU cannot do that yet */
 #else
 static u32 pixelCode[] __attribute__((aligned(256))) = {0, LE(0x94200688u)};
 #endif

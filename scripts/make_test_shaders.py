@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes tests/shaders/compiled.inc from cases.h and cube.inc from cube.h: shaders made by LLVM's compiler for AMD's R700 chips (clang, opt, llc 18).
+"""Makes tests/shaders/compiled.inc from cases.h and cube.inc from cube.h, textured.inc from textured.h: shaders made by LLVM's compiler for AMD's R700 chips (clang, opt, llc 18).
 RocsU's translator is tested against somebody else's idea of these chips this way. The results are committed, so the tests do not need LLVM."""
 import os, re, struct, subprocess, sys, tempfile
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -85,13 +85,15 @@ with tempfile.TemporaryDirectory() as d:
         if "-v" in sys.argv: print(n, len(w)); print(run("llc", "-O2", "-mtriple=r600", "-mcpu=rv770", f"{d}/o.ll", "-o", "-").decode())
 open(f"{root}/tests/shaders/compiled.inc", "w").write(out)
 
-out = "/* Made by scripts/make_test_shaders.py from tests/shaders/cube.h. Do not change by hand. */\n"
-with tempfile.TemporaryDirectory() as d:
-    run("clang", *CLANG, f"{root}/tests/shaders/cube.h", "-o", f"{d}/c.ll")
-    for name, inputs in ("vertex", 4), ("pixel", 2):
-        v = [f"<4 x float> inreg %r{k}" for k in range(inputs)]
-        with open(f"{d}/w.ll", "w") as f:
-            f.write(f"declare void @cube_{name}({', '.join(['<4 x float>'] * inputs)}) alwaysinline\ndefine amdgpu_{name[0]}s void @main({', '.join(v)}) {{\n  call void @cube_{name}({', '.join(x.replace(' inreg', '') for x in v)})\n  ret void\n}}\n")
-        w = compiled(d)
-        out += array(f"{name}Blocks", "u32", w) + array(f"{name}Registers", "u32", registers(w))
-open(f"{root}/tests/shaders/cube.inc", "w").write(out)
+for program, stages in ("cube", (("vertex", 4), ("pixel", 2))), ("textured", (("vertex", 3), ("pixel", 1))):
+    out = f"/* Made by scripts/make_test_shaders.py from tests/shaders/{program}.h. Do not change by hand. */\n"
+    with tempfile.TemporaryDirectory() as d:
+        run("clang", *CLANG, f"{root}/tests/shaders/{program}.h", "-o", f"{d}/c.ll")
+        for name, inputs in stages:
+            v = [f"<4 x float> inreg %r{k}" for k in range(inputs)]
+            with open(f"{d}/w.ll", "w") as f:
+                f.write(f"declare void @{program}_{name}({', '.join(['<4 x float>'] * inputs)}) alwaysinline\ndefine amdgpu_{name[0]}s void @main({', '.join(v)}) {{\n  call void @{program}_{name}({', '.join(x.replace(' inreg', '') for x in v)})\n  ret void\n}}\n")
+            w = compiled(d)
+            if program == "cube": out += array(f"{name}Blocks", "u32", w)
+            out += array(f"{name}Registers", "u32", registers(w))
+    open(f"{root}/tests/shaders/{program}.inc", "w").write(out)

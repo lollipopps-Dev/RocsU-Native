@@ -15,7 +15,14 @@ struct VertexInput {
   std::array<uint8_t, 4> order{0, 1, 2, 3};    // 0-3: that part, 4: zero, 5: one, 7: leave the register alone
 };
 constexpr uint8_t PACKED_SIGNED_ONE = VertexInput::Packed + VertexInput::SintToFloat + 1;
-struct VertexState { std::array<VertexInput, 32> inputs; };  // input n arrives in register n + 1
+// What kind of picture is in each of the 18 texture places of a shader. Only filled in for those that it reads (see texturesOf).
+struct TextureKind {
+  enum Shape : uint8_t { None, Line, Flat, Solid, Cube, Flats };  // 1D, 2D, 3D, six sides of a cube, a list of 2D ones
+  enum Numbers : uint8_t { Real, Whole, WholeSigned };
+  uint8_t shape = None, numbers = Real;
+};
+constexpr uint32_t TEXTURES = 18;
+struct VertexState { std::array<VertexInput, 32> inputs; std::array<TextureKind, TEXTURES> textures; };  // input n arrives in register n + 1
 
 struct PixelInput {
   enum : uint8_t { Position = 0xFE, Nothing = 0xFF };
@@ -30,7 +37,15 @@ struct PixelState {
   uint8_t alphaTest = 7;                           // never, less, equal, less or equal, greater, not equal, greater or equal, always
   uint8_t face = 0;                                // 1: +1.0 for the front and -1.0 for the back, 2: the whole numbers 1 and 0
   uint8_t faceRegister = 0, facePart = 0;
+  std::array<TextureKind, TEXTURES> textures;
 };
+
+struct Sampling {           // a picture together with a way of reading it
+  uint8_t texture = 0, sampler = 0;
+  bool compares = false;    // it does not read the depth but compares with it
+  bool operator==(const Sampling&) const = default;
+};
+constexpr uint8_t NO_SAMPLER = 0xFF;  // reads single points by their number
 
 struct Shader {
   std::vector<uint32_t> code;   // SPIR-V
@@ -38,16 +53,19 @@ struct Shader {
   uint32_t blocks = 0;          // which of the 16 uniform blocks it reads
   uint32_t registers = 0;       // how many uniform registers it may read (0 to 256)
   bool readsVertices = false;
+  std::vector<Sampling> samplings;  // number n is at binding TEXTURE_BINDING + n
   uint32_t outputs = 0;         // vertex shader: which outputs it writes. Pixel shader: which pictures it paints on
 };
 
-// In a vertex shader, uniform things are in descriptor set 0, in a pixel shader in set 1. Binding 0-15: the blocks, 16: the registers.
-constexpr uint32_t REGISTER_BINDING = 16;
+// In a vertex shader, uniform things are in descriptor set 0, in a pixel shader in set 1. Binding 0-15: the blocks, 16: the registers, from 32: pictures.
+constexpr uint32_t REGISTER_BINDING = 16, TEXTURE_BINDING = 32;
 // Push constants. Vertex shader: { float halfZ; uint firstVertex; } at 0. Pixel shader: { float alphaReference; } at 16.
 constexpr uint32_t PIXEL_CONSTANTS = 16;
 
 // Returns an error text, or "". Never guesses: what it does not know, it refuses by name.
 std::string translateVertexShader(const uint8_t* code, size_t size, const VertexState& state, Shader& out);
 std::string translatePixelShader(const uint8_t* code, size_t size, const PixelState& state, Shader& out);
+
+uint32_t texturesOf(const uint8_t* code, size_t size);  // bit n: the shader reads texture n
 
 }  // namespace rocsu::gfx

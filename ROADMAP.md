@@ -1,7 +1,7 @@
 # Roadmap
 
 Same goals and order as the [README](README.md#roadmap). README's 0.0.1 to 0.0.3 keep their meaning but are split
-into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). 0.0.2-a passed on a Thor Max (2026-12-28). So did 0.0.2-b. 0.0.2-c could not open the user's games on the Thor. 0.0.2-d fixes that for `.wua` files and needs a run on the Thor. The user's real game then built on the Thor with 0.0.2-e or later (2026-12-29), but cannot run: system functions are missing. 0.0.3-a is done on Linux. 0.0.3-b gave its report for Captain Toad on the Thor (2026-12-29). The user chose to go on (2026-12-29). 0.0.5 is done on Linux (2026-12-29), and its app passed all 13 tests on the Thor Max. 0.0.4 is only partly shown: see below. 0.0.6 passed on the Thor Max (2026-12-29). The user asked for updates from inside the app: 0.0.7-a. 0.0.7-b, the first graphics, passed on the Thor Max (2026-12-29), and so did updating from inside the app. The user asked for a new look of settings and updates: 0.0.7-c. It passed on the Thor Max too (2026-12-29). 0.0.8 is split: 0.0.8-a, shaders, drew the right pictures on the Thor Max (2026-12-29) but failed one test there; 0.0.8-b fixes that and needs a run on the Thor; 0.0.8-c, textures, is next.** Steps without a mark are not started.
+into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). 0.0.2-a passed on a Thor Max (2026-12-28). So did 0.0.2-b. 0.0.2-c could not open the user's games on the Thor. 0.0.2-d fixes that for `.wua` files and needs a run on the Thor. The user's real game then built on the Thor with 0.0.2-e or later (2026-12-29), but cannot run: system functions are missing. 0.0.3-a is done on Linux. 0.0.3-b gave its report for Captain Toad on the Thor (2026-12-29). The user chose to go on (2026-12-29). 0.0.5 is done on Linux (2026-12-29), and its app passed all 13 tests on the Thor Max. 0.0.4 is only partly shown: see below. 0.0.6 passed on the Thor Max (2026-12-29). The user asked for updates from inside the app: 0.0.7-a. 0.0.7-b, the first graphics, passed on the Thor Max (2026-12-29), and so did updating from inside the app. The user asked for a new look of settings and updates: 0.0.7-c. It passed on the Thor Max too (2026-12-29). 0.0.8 is split: 0.0.8-a, shaders, drew the right pictures on the Thor Max (2026-12-29) but failed one test there; 0.0.8-b fixes that and needs a run on the Thor. 0.0.8-c, textures, is done on Linux (2026-12-30) and needs a run on the Thor. Next is 0.0.9.** Steps without a mark are not started.
 
 Rules: do one step at a time. **Pass** means every part of the test passes. If a step fails, fix it or change the plan
 together; do not skip it. 🐧 = tested on Linux. 📱 = you test it on the Thor.
@@ -121,6 +121,13 @@ supported, `tests/homebrew/cube.c` is a program with real, compiled shaders. Sha
 1 / square root of minus zero, where Adreno's driver forgets the sign. 0.0.8-b works that case out itself. 610 more answers with endless numbers or
 "not a number" differ from what we expect of the console; 0.0.8-b lists which ones. Captain Toad now misses 122 system functions.
 Seen in the same log, for later: Minecraft: Story Mode cannot be opened ("relocation type 68").
+
+**Result of 0.0.8-c on Linux (2026-12-30):** where the points of shuffled pictures are was compared with Cemu and decaf-emu: 99,991 pictures, 137,660,416 points, no difference.
+`test_texture draw` reads every supported format, shape and way of reading with shaders: 86,627 answers, all right, no complaint of Vulkan's checker.
+`tests/homebrew/textured.c` shuffles its pictures with its own code, also reads a picture that it drew itself, and matches the calculated picture. All 12 mistakes
+planted on purpose were found. Damaged shaders found one real mistake (comparing with a 3D texture), now refused.
+Known limits, each refused by name: smoothed edges (AA), lists of 1D or cube textures, borders in other colors than black and white, reading a drawing in another size
+or format, reading its smaller sizes. Drawing is still only on 8-bit colors, and shapes made of four corners ("quads") are missing.
 
 **Result of 0.0.5 (2026-12-29, Linux):** `tests/homebrew/system.c` tests memory, threads, locks, timers and files. 100 of 100 runs passed with
 the interpreter on a PC, and 100 of 100 translated under QEMU. Every run lets the threads take turns in another order. Of 12 bugs planted on

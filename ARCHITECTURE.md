@@ -115,7 +115,12 @@ repeated exactly. Tests pass `shuffle=<number>` to get another order. The progra
   from C, and the answers must be those of the same C code on the processor.
 - The final form of a shader depends on settings seen only during play. Shaders are therefore translated on
   first use (saving them for the next start comes later). Expect stutter on a first play.
-- **Texture layout ("tiling"):** Wii U textures are shuffled in memory. Adapt Cemu's or decaf's unshuffling code.
+- **Texture layout ("tiling"):** Wii U textures are shuffled in memory. `runtime/gfx/tiling.cpp` (adapted from Cemu, MPL-2.0) knows where every point is;
+  `scripts/compare_tiling.sh` compares it with Cemu and decaf-emu. `texture.cpp` turns the chip's registers and the shuffled memory into plain pictures for Vulkan.
+- **When a texture changes:** after each batch of commands, a quick fingerprint of its memory says whether it must be read again. This is simple and safe, and
+  not fast yet: speed comes after correct pictures.
+- **Reading what was drawn:** a drawing stays in the graphics chip's memory. If a program reads that place as a texture, it gets the drawing, as long as the
+  console's memory there has not changed. Reading it in another size or format is refused by name for now.
 
 ### 8. Game files
 Input is a decrypted dump folder with `code/`, `content/` and `meta/`, or a `.wua` file, Cemu's archive of such a folder.
