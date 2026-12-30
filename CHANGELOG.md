@@ -5,6 +5,18 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.9-b (build 18)
+
+A repair, thanks to the first try with Captain Toad: Treasure Tracker on a Thor. It came through the setup of the graphics, then stopped with "a thread function got an address that is not a thread".
+
+- **Fixed:** a game may prepare a thread (a part of the program that runs at the same time as the others) before it creates it. RocsU refused that
+- **Better:** if a thread function still gets something wrong, the log now also says the address
+
+**Do not expect to play yet.** The next stop is likely. Press "Run", wait a minute, press B if it is still running, and share the log.
+
+**Tested:** on Linux, with our own test program doing the same as the game.
+**Not tested:** Captain Toad with this version, and this version on a handheld.
+
 ## 0.0.9-a (build 17)
 
 The first real try to play. All system functions that Captain Toad: Treasure Tracker asks for now exist, so its gold button now says "Run".

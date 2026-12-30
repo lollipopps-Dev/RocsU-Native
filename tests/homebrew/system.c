@@ -144,6 +144,13 @@ static void threading(void) {
   started = 0; run(0, suspended, 0, 0, 5, 1); while (!started) OSSleepTicks(TICKS_PER_MS / 4); untilSuspended(0); CHECK(counter == 6); CHECK(OSResumeThread(&threads[0]) == 1); join(0); CHECK(counter == 77);
   OSSetThreadName(&threads[0], "name"); CHECK(same(OSGetThreadName(&threads[0]), "name"));
   CHECK(!OSCreateThread(&threads[0], note, 0, 0, stacks[1], 4096, 32, 0));
+  /* a game may set up a thread before it creates it, also where another one was before */
+  static Thread later; Thread* both[2] = {&later, &threads[0]}; memset(&threads[0], 0, sizeof(Thread));
+  for (int i = 0; i < 2; i++) {
+    Thread* x = both[i];
+    CHECK(OSSetThreadAffinity(x, 4) == 1 && ((u8*)x)[0x325] == 4 && ((u8*)x)[0x324] == 0); CHECK(OSSetThreadPriority(x, 9) == 1 && OSGetThreadPriority(x) == 9); CHECK(OSIsThreadTerminated(x) && OSResumeThread(x) == 0);
+  }
+  run(0, whichCore, 1, 0, 16, 2); join(0);
   __cpp_exception_init_ptr = beginThread; __cpp_exception_cleanup_ptr = endThread; run(0, leave, 1, 0, 16, ANY); CHECK(join(0) == 2); __cpp_exception_init_ptr = 0; __cpp_exception_cleanup_ptr = 0; CHECK(exceptions == 101);
   end();
 }
