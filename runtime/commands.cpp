@@ -310,6 +310,11 @@ int command(int argc, char** argv, const Host& host) {
     for (const std::string& n : console.stubs()) fprintf(stderr, " %s", n.c_str());
     fprintf(stderr, "\n");
   }
+  if (!console.lookedUp.empty()) {
+    fprintf(stderr, "looked up while running, and missing:");
+    for (const std::string& n : console.lookedUp) fprintf(stderr, " %s", n.c_str());
+    fprintf(stderr, "\n");
+  }
   if (list) fprintf(stderr, "%s\n", console.used().c_str());
   if (!error.empty()) { fail(error); fprintf(stderr, "%s\n", console.trail().c_str()); host.leave(1); }
   if (console.reached()) {

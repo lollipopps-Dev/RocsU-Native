@@ -1,5 +1,5 @@
 // The smaller system libraries that a game uses while it starts: switching between apps (proc_ui), accounts (nn_act),
-// saves (nn_save), the GamePad (vpad, vpadbase), Wii Remotes (padscore) and the microphone (mic).
+// saves (nn_save), the GamePad (vpad, vpadbase), Wii Remotes (padscore), the microphone (mic) and error messages (erreula).
 // Layouts and numbers: wut's headers. Behaviour: learned from Cemu's libraries with the same names.
 #include <algorithm>
 #include <cstring>
@@ -134,13 +134,34 @@ const System::Function MIC[] = {
   {"MICGetStatus", micClosed}, {"MICSetDataConsumed", micClosed},
   {nullptr, nullptr}};
 
+// --- erreula: the console's window for error messages. It is hidden until the game shows a message, and we cannot draw it yet ---
+void showError(System& o, Thread& t) {  // kind, -, -, -, number. The texts of the game are not written down
+  const uint32_t kind = o.r32(arg(t, 0)), number = o.r32(arg(t, 0) + 16);
+  char s[160];
+  snprintf(s, sizeof s, "the game wants to show an error message, which RocsU cannot do yet: kind %u, number %03u-%04u", kind, number / 10000, number % 10000);
+  o.fail(s);
+}
+void none(System&, Thread& t) { answer(t, uint32_t(-1)); }  // no button was chosen
+const System::Function ERREULA[] = {
+  {"ErrEulaCreate__3RplFPUcQ3_2nn7erreula10RegionTypeQ3_2nn7erreula8LangTypeP8FSClient", nothing}, {"ErrEulaDestroy__3RplFv", nothing},
+  {"ErrEulaSetVersion__3RplFi", nothing}, {"ErrEulaChangeLang__3RplFQ3_2nn7erreula8LangType", nothing}, {"ErrEulaSetControllerRemo__3RplFQ3_2nn7erreula14ControllerType", nothing}, {"ErrEulaPlayAppearSE__3RplFb", nothing},
+  {"ErrEulaAppearError__3RplFRCQ3_2nn7erreula9AppearArg", showError}, {"ErrEulaDisappearError__3RplFv", nothing},
+  // Nothing is ever visible, so there is nothing to move or draw, and nobody chose anything.
+  {"ErrEulaCalc__3RplFRCQ3_2nn7erreula14ControllerInfo", nothing}, {"ErrEulaDrawTV__3RplFv", nothing}, {"ErrEulaDrawDRC__3RplFv", nothing}, {"ErrEulaGetStateErrorViewer__3RplFv", zero},
+  {"ErrEulaIsDecideSelectButtonError__3RplFv", zero}, {"ErrEulaIsDecideSelectLeftButtonError__3RplFv", zero}, {"ErrEulaIsDecideSelectRightButtonError__3RplFv", zero}, {"ErrEulaIsSelectCursorActive__3RplFv", zero},
+  {"ErrEulaGetResultType__3RplFv", zero}, {"ErrEulaGetResultCode__3RplFv", none}, {"ErrEulaGetSelectButtonNumError__3RplFv", none}, {"ErrEulaJump__3RplFPCcUi", zero, true},
+  // The small sign "you cannot open the HOME menu now". Not drawn yet.
+  {"ErrEulaAppearHomeNixSign__3RplFRCQ3_2nn7erreula14HomeNixSignArg", [](System& o, Thread&) { o.homeSign = true; }, true},
+  {"ErrEulaIsAppearHomeNixSign__3RplFv", [](System& o, Thread& t) { answer(t, o.homeSign); }}, {"ErrEulaDisappearHomeNixSign__3RplFv", [](System& o, Thread&) { o.homeSign = false; }},
+  {nullptr, nullptr}};
+
 const System::Function HELPERS[] = {{"rocsuProcUINext", nextProcUi}, {nullptr, nullptr}};
 
 }  // namespace
 
 const System::Library LIBRARIES[] = {
   {"coreinit", THREAD_FUNCTIONS}, {"coreinit", LOCK_FUNCTIONS}, {"coreinit", MEMORY_FUNCTIONS}, {"coreinit", FILE_FUNCTIONS}, {"coreinit", RUNTIME_FUNCTIONS}, {"coreinit", HELPERS}, {"coreinit", SOUND_HELPERS},
-  {"proc_ui", PROC_UI}, {"nn_act", NN_ACT}, {"nn_save", NN_SAVE}, {"vpad", VPAD}, {"vpadbase", VPADBASE}, {"padscore", PADSCORE}, {"mic", MIC}, {"gx2", GX2_FUNCTIONS},
+  {"proc_ui", PROC_UI}, {"nn_act", NN_ACT}, {"nn_save", NN_SAVE}, {"vpad", VPAD}, {"vpadbase", VPADBASE}, {"padscore", PADSCORE}, {"mic", MIC}, {"erreula", ERREULA}, {"gx2", GX2_FUNCTIONS},
   {"snd_core", SOUND_FUNCTIONS}, {"sndcore2", SOUND_FUNCTIONS}, {"snd_user", EFFECT_FUNCTIONS}, {"snduser2", EFFECT_FUNCTIONS},
   {nullptr, nullptr}};
 
