@@ -237,7 +237,7 @@ struct Drawer {
   std::vector<Row> done;
   int skipped = 0;
   uint32_t y = 0, room = 0x10000000;
-  explicit Drawer(bool strict) : stage(512), strict(strict) { stage.maySkip = !strict; }
+  explicit Drawer(bool strict) : stage(1024), strict(strict) { stage.maySkip = !strict; }
   using In8 = std::array<float, 8>;
   void put(Picture& p) {
     p.address = room; p.smaller = (p.address + p.l.size + 0xFFFF) & ~0xFFFFu; room = (p.smaller + p.l.smallerSize + 0xFFFF) & ~0xFFFFu;
@@ -524,6 +524,65 @@ static int drawAll(bool strict) {
     d.row("a picture that was drawn", in, all(.8, .003), [&](Asm& s) { s.look(READ, 0, 0, 0, {0, 1, 2, 3}, 3); s.lookClause(); return R(3, 0); });
     write(d.stage.mem, p); d.texture(p);
     d.row("something else in its place", in, std::vector<Check>(256, checkOf(pointAt(p, 0, 0, 32, 16), 0x1A, 0)), [&](Asm& s) { s.look(READ, 0, 0, 0, {0, 1, 2, 3}, 3); s.lookClause(); return R(3, 0); });
+  }
+
+  // Every format that can be drawn on: a cleared picture, then points drawn on it and mixed with it, then all of it read as a texture.
+  static const uint32_t CANVAS[] = {0x1A, 0x41A, 0x21A, 1, 0x201, 7, 0x207, 8, 0xA, 0x19, 5, 0xF, 0x20F, 0x1F, 0x21F, 0x806, 0x810, 0x820, 0x80E, 0x81E, 0x823, 0x816};
+  uint32_t canvas = 0x6000000;
+  for (uint32_t format : CANVAS) {
+    const uint32_t f = format & 0x3F, extent = (WIDTH - 1) | (d.stage.height - 1) << 16;
+    const std::vector<uint8_t>& sizes = PARTS.at(f);
+    const bool point = format & 0x800, isSigned = format & 0x200 || (point && f != 0x16);
+    canvas += 0x800000;
+    // What the format makes of a number, and how exactly.
+    auto kept = [&](double v, uint32_t part) { if (part >= sizes.size()) return part == 3 ? 1.0 : 0.0; v = std::max(v, isSigned ? point ? -1e9 : -1.0 : 0.0); return point ? v : std::min(v, 1.0); };
+    auto close = [&](uint32_t part) { const int n = part < sizes.size() ? sizes[part] : 32; return point ? n < 16 ? 0.05 : 0.004 : (format & 0x400 && part < 3 ? 0.012 : 0) + 1.05 / double((1ull << (n - (isSigned ? 1 : 0))) - 1) + 1e-6; };
+    const float ground[4] = {.75f, .25f, .5f, 1};
+    std::vector<Drawer::In8> in; std::vector<std::array<double, 4>> is;
+    for (int k = 0; k < 256; k++) {
+      Drawer::In8 v{};
+      for (int c = 0; c < 4; c++) v[size_t(c)] = float(int(pick(513)) - (k & 1 ? 128 : 0)) / (k & 2 ? 128.0f : 512.0f);
+      in.push_back(v); is.push_back({v[0], v[1], v[2], v[3]});
+    }
+    char name[64]; snprintf(name, sizeof name, "drawing on format %X", format);
+    d.stage.now = name;
+    std::vector<uint32_t>& list = d.stage.list;
+    for (uint32_t w : {header(OUR_CLEAR, 17), 1u, canvas, WIDTH, d.stage.height, uint32_t(colorPixels(format)), 0u, 0u, 0u, 0u, B(ground[0]), B(ground[1]), B(ground[2]), B(ground[3]), 0u, 0u, 0u, 0u}) list.push_back(w);
+    d.stage.run();
+    if (!d.stage.refused.empty()) { d.skipped++; printf("note: %s: %s\n", name, d.stage.refused.c_str()); continue; }
+    d.stage.set(CB_COLOR0_BASE, {canvas}); d.stage.set(CB_COLOR0_INFO, {f << 2 | (point ? 7u : format & 0x400 ? 6u : format & 0x200 ? 1u : 0u) << 12}); d.stage.set(OUR_COLOR0_EXTENT, {extent});
+    Asm s; s.output(0, 0, 0, true);
+    d.stage.row(0, s.finish(), in);
+    d.stage.set(CB_COLOR_CONTROL, {0xCC0100}); d.stage.set(CB_BLEND0_CONTROL, {4 | 5 << 8 | 1u << 29 | 1 << 16});  // color: by how much alpha, the rest stays. Alpha: the new one
+    d.stage.maySkip = !d.strict || format & 0x200 || sizes[0] == 32 || f == 5 || f == 0xF || f == 0x1F;  // Vulkan does not promise mixing for these
+    d.stage.row(1, s.finish(), in);
+    d.stage.maySkip = !d.strict;
+    const bool mixes = d.stage.refused.empty();
+    if (!mixes) d.skipped++, printf("note: %s, mixed: %s\n", name, d.stage.refused.c_str());
+    d.stage.set(CB_COLOR_CONTROL, {0xCC0000}); d.stage.set(CB_COLOR0_BASE, {Stage::COLOR}); d.stage.set(CB_COLOR0_INFO, {0x1A << 2}); d.stage.set(OUR_COLOR0_EXTENT, {extent});
+    Picture p = makePicture(Shape::Flat, WIDTH, d.stage.height, 1, 1, format, 4, 0);
+    p.address = canvas; d.texture(p);
+    // On the screen
+    std::vector<uint8_t> seen; uint32_t w = 0, h = 0;
+    std::string e = d.stage.chip->show({canvas, WIDTH, d.stage.height, colorPixels(format)}, false, WIDTH, d.stage.height);
+    if (e.empty()) e = d.stage.chip->read(seen, w, h);
+    CHECK(e.empty() && w == WIDTH && h == d.stage.height);
+    if (!(format & 0x400)) for (uint32_t x = 0; x < 256; x++) for (uint32_t part = 0; part < 4; part++) CHECK(std::fabs(seen[4 * x + part] / 255.0 - std::clamp(kept(is[x][part], part), 0.0, 1.0)) <= close(part) + 0.004);
+    for (uint32_t row = 0; row < 3; row++) for (uint32_t part = 0; part < 4; part++) {
+      if (row == 1 && !mixes) continue;
+      std::vector<Drawer::In8> from; std::vector<Check> right;
+      for (uint32_t x = 0; x < 256; x++) {
+        from.push_back({(float(x) + .5f) / WIDTH, (float(row) + .5f) / float(d.stage.height)});
+        double v = is[x][part], c = close(part);
+        if (row == 2) v = ground[part];
+        // A chip limits a color to what the format can hold before it mixes, unless the format has a point. The last part of a 4-part number says how much.
+        if (row == 1 && part < 3) { const double a = point ? is[x][3] : std::clamp(is[x][3], isSigned ? -1.0 : 0.0, 1.0); v = (point && part < sizes.size() ? v : kept(v, part)) * a + kept(ground[part], part) * (1 - a); c = 2 * c + (point ? std::fabs(v) * 0.01 + 0.01 : 0); if (format & 0x400) c += 0.01; }
+        v = kept(v, part);
+        if (part >= sizes.size()) c = 1e-6;
+        right.push_back({0, v, c + (point && f == 0x16 ? std::fabs(v) * 0.04 : 0), false});
+      }
+      d.row(std::string(name) + (row == 2 ? ", cleared" : row ? ", mixed" : "") + ", part " + std::to_string(part), from, right, [&](Asm& a) { a.look(READ, 0, 0, 0, {0, 1, 2, 3}, 3); a.lookClause(); return R(3, part); });
+    }
   }
 
   // A vertex shader can read one too.
