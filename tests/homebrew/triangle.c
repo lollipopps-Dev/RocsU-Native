@@ -74,6 +74,23 @@ int start(void) {
 #endif
   }
 
+#ifdef OFTEN
+  /* What stays the same for a few pictures may be kept, but every change must be seen: vertices, then indices, then vertices without a place. */
+  static u16 order[6] __attribute__((aligned(64)));
+  for (int n = 0; n < 96; n++) {
+    if (n % 6 == 0) { for (int k = 0; k < 4; k++) turning[k].x = (k & 1 ? 300 : 100) + n, turning[k].y = k & 2 ? 500 : 200, turning[k].z = 0, turning[k].r = turning[k].a = 1; place(turning, 4); GX2Invalidate(0x40, turning, 4 * sizeof *turning); }
+    if (n % 9 == 0) { for (int k = 0; k < 6; k++) order[k] = (u16)((k * (n / 9 + 1) + n) % 4); GX2Invalidate(0x40, order, sizeof order); }
+    Vertex* alone = turning + 600;  /* changes only twice, and the program names no address */
+    if (n == 0) { for (int k = 0; k < 3; k++) alone[k].x = 700 + 100 * (k == 1), alone[k].y = 200 + 100 * (k == 2), alone[k].z = 0, alone[k].g = alone[k].a = 1; place(alone, 3); GX2Invalidate(0x40, alone, 3 * sizeof *alone); }
+    if (n == 39 || n == 78) { alone[1].x += .25f; GX2Invalidate(0x40, 0, 0xFFFFFFFF); }
+    state();
+    GX2ClearColor(color, 0, 0, 0, 1);
+    GX2SetAttribBuffer(0, 4 * sizeof *turning, sizeof *turning, turning); GX2DrawIndexedEx(4, 6, 4, order, 0, 1);
+    GX2SetAttribBuffer(0, 3 * sizeof *alone, sizeof *alone, alone); GX2DrawEx(4, 3, 0, 1);
+    show();
+    if (!GX2DrawDone()) FAIL("the graphics did not finish\n");
+  }
+#endif
   /* The still picture, 60 times. Its drawing is in a display list, like most things in a game. */
 #ifdef WRONG
   still[2].x = 879;  /* one point too narrow */
@@ -95,5 +112,9 @@ int start(void) {
     GX2CallDisplayList(list, used);
     show();
   }
+#ifdef OFTEN
+  finish(336);
+#else
   finish(240);
+#endif
 }

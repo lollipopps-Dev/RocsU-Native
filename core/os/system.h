@@ -59,12 +59,16 @@ class System {
   gfx::Renderer* renderer = nullptr;  // makes the pictures. Without one, a program that draws stops at GX2Init
   Pad* pad = nullptr;           // the user's hands. Without them, nobody touches the GamePad
   bool skipDraws = false;       // leave out what we cannot draw yet, and write it down, instead of stopping
+  bool doubts = false;          // for tests: the graphics check what they have kept
   std::function<void(const std::string&)> firstSkip;
   std::function<void(Graphics&)> graphicsStarted;
   // The program rests, and its clock stands still, until pause(false). Any thread may call this.
   void pause(bool on) { { std::lock_guard hold(restLock_); pause_ = on; } rest_.notify_all(); }
   bool paused() const { return pause_; }
   std::function<void(const int16_t*, uint32_t)> speaker;  // gets the finished sound for the TV: left and right, 48000 times in a second
+  // For the log: how far the sound comes, since somebody set these to 0. Voices that started, the most at a time that play or wait for the end of a change,
+  // how often the program was told that something is being changed, and the loudest sample in the sound data, after the voices' volume, and all together.
+  struct SoundCounts { std::atomic<uint32_t> started, playing, waiting, busy, data, voices, mixed; } soundCounts{};
   std::atomic<uint32_t> loudest[2] = {};                  // of the TV and the GamePad since somebody set this to 0. The most is 32768
   std::function<std::string()> whileResting;  // called by the program's thread, several times a second, while the program rests
   void tellThreads() { tell_ = true; }  // writes down soon what every thread waits for. Any thread may call this
@@ -82,6 +86,7 @@ class System {
   int exitCode() const { return exitCode_; }
   unsigned messageCount() const { return messageCount_; }
   const std::vector<std::string>& stubs() const { return stubs_; }
+  std::function<void(const char*)> firstStub;                 // hears about each of them when it is used for the first time
 
   // --- for the system functions -----------------------------------------------------------------
   uint8_t* const mem;

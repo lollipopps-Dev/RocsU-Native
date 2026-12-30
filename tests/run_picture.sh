@@ -18,6 +18,14 @@ run $name & a=$!; run $name-wrong & b=$!; run $name -window window & d=$!  # als
   python3 $root/tests/make_triangle.py $t/srgb.ppm srgb
   timeout 100 $cli slow $hb/triangle-srgb.rpx messages graphics=checked compare=$at:$t/srgb.ppm > $t/triangle-srgb.out 2> $t/triangle-srgb.err & f=$!
 }
+[ $name != triangle ] || {  # vertices and indices that change now and then
+  timeout 100 $cli slow $hb/triangle-often.rpx messages skip graphics=checked compare=300:$t/right.ppm > $t/triangle-often.out 2> $t/triangle-often.err || say "a kept mesh is wrong" $t/triangle-often.err
+  grep -q "^picture 300 is right" $t/triangle-often.out && [ "$(sed -n 's/.*Meshes used again: \([0-9]*\) of.*/\1/p' $t/triangle-often.err | sort -n | tail -1)" -ge 2 ] || say "no mesh was kept" $t/triangle-often.err
+}
+[ $name != states ] || for n in new again damaged; do  # the driver's own work, kept for the next run
+  [ $n != damaged ] || printf 'xxxx' | dd of=$t/kept bs=1 seek=20 conv=notrunc 2> /dev/null
+  run states -kept-$n shaders=$t/kept && [ -s $t/kept ] || say "kept shaders, $n" $t/states-kept-$n.err
+done
 wait $a || say "the picture test failed" $t/$name.err
 wait $d && grep -q "^picture $at is right" $t/$name-window.out && grep -q "^pictures: $all, shown in the window: $all$" $t/$name-window.out || say "the window test failed" <(cat $t/$name-window.*)
 [ $name != textured ] || { wait $e && grep -q "^picture $at is right" $t/$name-disturbed.out && grep -q "^pictures: $all" $t/$name-disturbed.out; } || say "the test with pauses and new windows failed" <(cat $t/$name-disturbed.*)

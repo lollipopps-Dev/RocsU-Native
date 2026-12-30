@@ -42,7 +42,7 @@ program() { # source, name, options...
   "$root/build/wut-tools/elf2rpl" $name.elf $name.rpx
 }
 program system.c system
-program triangle.c triangle; program triangle.c triangle-wrong -DWRONG; program triangle.c triangle-shader -DSHADER; program triangle.c triangle-srgb -DSRGB; program triangle.c triangle-again -DAGAIN
+program triangle.c triangle; program triangle.c triangle-wrong -DWRONG; program triangle.c triangle-shader -DSHADER; program triangle.c triangle-srgb -DSRGB; program triangle.c triangle-again -DAGAIN; program triangle.c triangle-often -DOFTEN
 program cube.c cube; program cube.c cube-wrong -DWRONG
 program textured.c textured; program textured.c textured-wrong -DWRONG; program textured.c heavy -DHEAVY
 program states.c states; program states.c states-wrong -DWRONG; program states.c states-leaveout -DLEAVEOUT

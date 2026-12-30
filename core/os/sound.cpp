@@ -86,6 +86,7 @@ int16_t next(const uint8_t* mem, Sound::Play& p, Sound::Tone& t, bool& on) {
   } else on = false;
   return int16_t(v);
 }
+void most(std::atomic<uint32_t>& all, uint32_t n) { if (n > all) all = n; }
 void louder(Sound::Level& l, float* x, const float* from, bool add) {
   float v = float(l.now) / 32768;
   const float step = float(l.step) / 32768;
@@ -102,7 +103,11 @@ void mix(System& o, const Sound::Play& from, Sound::Tone& t) {
     for (part += p.plain ? 0x10000 : p.ratio; part >= 0x10000; part -= 0x10000) { t.before = t.last; t.last = on ? next(o.mem, p, t, on) : 0; }
     v = p.plain ? t.last * 256.0f : (float(t.before) * float(0x10000 - part) + float(t.last) * float(part)) / 256;  // everything is 256 times larger until the end
   }
+  float data = 0, loud = 0;
+  for (float v : x) data = std::max(data, std::abs(v));
   louder(t.volume, x, x, false);
+  for (float v : x) loud = std::max(loud, std::abs(v));
+  most(o.soundCounts.data, uint32_t(data / 256)); most(o.soundCounts.voices, uint32_t(std::min(loud / 256, 1e9f)));
   if (t.filter.on) for (float& v : x) {
     auto& f = t.filter;
     const float in = v, out = f.b0 * in + f.b1 * f.x1 + f.b2 * f.x2 + f.a1 * f.y1 + f.a2 * f.y2;
@@ -158,6 +163,7 @@ void merge(System& o) {
       }
       s.history[d][c] = int32_t(whole(before));
     }
+    for (uint32_t k = 0; k < LOUD * CHANNELS[d]; k++) most(o.soundCounts.mixed, uint32_t(std::abs(int64_t(int32_t(o.r32(s.ready + 4 * (LOUD * 6 * d + k)))))));
   }
   s.turn = 1 - s.turn;
 }
@@ -179,24 +185,26 @@ void startPiece(System& o) {
   Sound& s = *o.sound;
   s.pieces++;
   memset(s.main, 0, sizeof s.main);
+  uint32_t playing = 0, waiting = 0;
   for (uint32_t n = 0; n < Sound::VOICES; n++) {
     Sound::Voice& v = s.voices[n];
     const uint32_t at = s.at + VOICE_SIZE * n;
     if (!o.r32(at + PRIORITY)) continue;
     if (!v.protectedBy) {
-      if (v.newState) v.playing.state = v.asked.state;
+      if (v.newState) { if (v.asked.state == 1 && v.playing.state != 1) o.soundCounts.started++; v.playing.state = v.asked.state; }
       if (v.newPlace) { const Sound::Play was = v.playing; v.playing = v.asked; v.playing.state = was.state; v.playing.ratio = was.ratio; v.playing.part = was.part; v.playing.plain = was.plain; }
       if (v.newSpeed) v.playing.ratio = v.asked.ratio, v.playing.plain = v.asked.plain;
       if (v.newPart) v.playing.part = v.asked.part;
       v.newState = v.newPlace = v.newSpeed = v.newPart = false;
       takeOver(v);
     }
-    if (v.playing.state == 1) mix(o, v.playing, v.tone), moveOn(v.playing);
-    if (v.protectedBy) continue;
+    if (v.playing.state == 1) mix(o, v.playing, v.tone), moveOn(v.playing), playing++;
+    if (v.protectedBy) { waiting++; continue; }
     v.asked = v.playing;
     o.w32(at + STATE, v.playing.state);
     o.w32(at + PLACE + 12, v.playing.at);
   }
+  most(o.soundCounts.playing, playing); most(o.soundCounts.waiting, waiting);
   // The second GamePad does not exist: its effects get silence.
   memset(o.mem + s.silence, 0, 8 * 144 * 4);
   for (uint32_t d = 0; d < 3; d++) for (uint32_t b = 0; b < 3; b++) {
@@ -478,7 +486,9 @@ void userEnd(System& o, Thread& t) {
   }
   answer(t, left);
 }
-void userProtected(System& o, Thread& t) { if (sound(o)) answer(t, inPiece(o, t) || o.sound->users.count(t.addr)); }
+// Is any thread in the middle of its changes? A program asks this in its own sound function and leaves all voices alone when the answer is yes.
+// So only being in that function must not count: then no sound would ever start.
+void userProtected(System& o, Thread& t) { if (!sound(o)) return; const bool yes = !o.sound->users.empty(); if (yes) o.soundCounts.busy++; answer(t, yes); }
 
 // --- the TV, the GamePad, and functions of the program ----------------------------------------------
 
@@ -495,8 +505,8 @@ void deviceMix(System& o, Thread& t) {
   answer(t, 0);
 }
 void deviceMode(System& o, Thread& t) { if (const uint32_t e = badDevice(arg(t, 0), 0)) return answer(t, e); o.w32(arg(t, 1), 0); answer(t, 0); }  // two channels
-void setLastMix(System& o, Thread& t) { if (!sound(o)) return; if (arg(t, 0) > 1) return answer(t, uint32_t(-1)); o.sound->lastMix[arg(t, 0)] = arg(t, 1); answer(t, 0); }
-void getLastMix(System& o, Thread& t) { if (!sound(o)) return; if (arg(t, 0) > 1) return answer(t, uint32_t(-1)); o.w32(arg(t, 1), o.sound->lastMix[arg(t, 0)]); answer(t, 0); }
+void setLastMix(System& o, Thread& t) { if (!sound(o)) return; if (arg(t, 0) > 2) return answer(t, uint32_t(-1)); o.sound->lastMix[arg(t, 0)] = arg(t, 1); answer(t, 0); }
+void getLastMix(System& o, Thread& t) { if (!sound(o)) return; if (arg(t, 0) > 2) return answer(t, uint32_t(-1)); o.w32(arg(t, 1), o.sound->lastMix[arg(t, 0)]); answer(t, 0); }
 uint32_t badBus(const Thread& t) { const uint32_t e = badDevice(arg(t, 0), arg(t, 1)); return e ? e : arg(t, 0) == 2 ? uint32_t(-1) : arg(t, 2) > 2 ? uint32_t(-5) : 0; }
 void setBus(System& o, Thread& t) {
   if (!sound(o)) return;

@@ -270,7 +270,7 @@ std::string System::turn(Thread& t) {
     if (!f) return "this game cannot run yet: the system function " + imports_[n].module + "." + imports_[n].name + " is missing";
     if (f->stub) {
       if (told_.size() <= n) told_.resize(n + 1);
-      if (!told_[n]) { told_[n] = true; stubs_.push_back(f->name); }
+      if (!told_[n]) { told_[n] = true; stubs_.push_back(f->name); if (firstStub) firstStub(f->name); }
     }
     const uint32_t pc = t.s.pc;
     f->run(*this, t);

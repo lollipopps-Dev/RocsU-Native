@@ -13,6 +13,7 @@ struct VulkanOptions {
   // For a window: the instance extension it needs, and a function that makes the VkSurfaceKHR (instance, address of vkGetInstanceProcAddr) -> surface, or 0.
   const char* windowExtension = nullptr;
   std::function<uint64_t(void*, void*)> makeWindow;
+  std::string keep;            // a file for the work that the driver does with shaders. The next run of the same game then need not wait for it again
 };
 
 class VulkanRenderer : public Renderer {
@@ -31,6 +32,7 @@ class VulkanRenderer : public Renderer {
   // Shows the last picture once more if the window or the look is new. For while the program rests; only its own thread may call this.
   virtual std::string again() = 0;
   virtual uint32_t swaps() const = 0, shown() const = 0;  // finished pictures, and how many of them went to the window
+  virtual void save() = 0;  // writes VulkanOptions::keep if there is something new. Call it once in a while, from any thread
   virtual std::string about() const = 0;  // the graphics chip and its driver
 };
 

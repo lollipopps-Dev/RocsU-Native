@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include "shader.h"
 #include "texture.h"
@@ -68,6 +69,8 @@ struct Draw {
   uint32_t firstVertex = 0;               // the number of the first of these vertices, as the program counts
   float alphaReference = 0;
   std::vector<uint32_t> indices;          // empty: the vertices one after the other
+  uint64_t mesh = 0;                      // not 0: vertices and indices are the same whenever this number is. The renderer may keep them
+  bool meshKept = false;                  // the renderer has them already (Renderer::hasMesh), and they are left out here
   uint32_t count = 0, instances = 1;
   std::array<float, 6> viewport{};        // x, y, width, height (negative: up side down), nearest and farthest depth
   std::array<int32_t, 4> scissor{};       // left, top, width, height
@@ -93,6 +96,9 @@ class Renderer {  // every function returns an error text, or ""
   virtual std::string show(const Target& color, bool gamepad, uint32_t width, uint32_t height, bool srgb = false) = 0;  // copies it to the TV's or the GamePad's picture. srgb: that holds sRGB
   virtual std::string copy(const Target& from, const Target& to) = 0;  // the same size and kind of points
   virtual void forget(uint64_t texture) = 0;  // it will not be used again
+  virtual bool keepsMeshes() const { return false; }
+  virtual bool hasMesh(uint64_t) const { return false; }
+  virtual void forgetMesh(uint64_t) {}
   virtual std::string swap() = 0;    // the copied pictures become visible
   virtual std::string finish() = 0;  // gives everything so far to the graphics chip
 };
@@ -113,6 +119,8 @@ class Gpu {
 
   // What we cannot draw yet stops the program. With `skips`, it is left out and written down: a game then shows what works, and the list says what is missing.
   bool skips = false;
+  bool doubts = false;  // for tests: makes every kept mesh again and compares. A difference is an error
+  std::atomic<uint64_t> meshesUsedAgain{0}, everything{0};  // everything: how often the program said that all memory may have changed
   std::function<void(const std::string&)> firstSkip;  // hears of everything once
   std::string skipped() const;                        // the list. May be called by another thread
   std::atomic<uint64_t> draws{0}, leftOut{0};
@@ -125,13 +133,19 @@ class Gpu {
   Target depth() const;
   struct Input { Attribute to; uint32_t buffer, offset, stride, size, bytes, swap, every; };
   std::string readFetchShader(VertexState& state, std::vector<Input>& inputs);
+  static void describe(Draw& d, const std::vector<Input>& inputs);
   void collect(Draw& d, const std::vector<Input>& inputs, uint32_t lowest, uint32_t number);
+  // Most of what a game draws is the same in every picture. Then its vertices and indices stay in the graphics chip's memory.
+  struct Range { uint32_t address, bytes; uint64_t version; };
+  struct Mesh { std::vector<uint32_t> key; uint64_t id = 0, usedAt = 0, print = 0; std::vector<Range> ranges; uint32_t count = 0, primitive = 0, first = 0, changes = 0; uint64_t restUntil = 0; bool strange = false; };
+  std::string mesh(Draw& d, const std::vector<Input>& inputs, uint32_t count, bool indexed, uint32_t indices);
+  std::string gather(Draw& d, const std::vector<Input>& inputs, uint32_t count, bool indexed, uint32_t indices, uint32_t& number);
   std::string shaders(Draw& d, VertexState& state);
   std::string shader(uint32_t start, const char* kind, VertexState* vertex, PixelState* pixel, const Shader*& out);
   std::string texture(uint32_t stage, const Sampling& s, const Draw& d, TextureUse& out);
   struct Drawn { Target target; uint64_t memory = 0, version = 0; };
   uint64_t printOf(uint32_t address, uint32_t bytes);
-  uint64_t memoryVersion(uint32_t address, uint32_t bytes);  // another number whenever this memory has changed
+  uint64_t memoryVersion(uint32_t address, uint32_t bytes, bool rarely = false);  // another number whenever this memory has changed
   void drawnOn(const Target& t);
   std::vector<Drawn*> drawnIn(uint32_t address, uint32_t bytes);
   struct Kept { std::unique_ptr<Texture> texture; uint64_t memory = 0, smallerMemory = 0, usedAt = 0, sample = 0, notDrawn = 0; uint32_t touch = 0; std::map<uint32_t, std::pair<uint32_t, uint32_t>> places; };  // notDrawn: nothing was drawn in its memory, when drawnPlaces_ had this value
@@ -160,14 +174,15 @@ class Gpu {
   std::map<uint32_t, Drawn> drawn_;
   uint64_t versions_ = 0, drawnPlaces_ = 1;  // drawnPlaces_ changes when there is a drawing in a new place
   std::vector<uint8_t> roomForVertices_, roomForInstances_;  // kept from draw to draw, because asking for memory takes time
-  std::vector<uint32_t> roomForIndices_;
-  struct Look { uint64_t print = 0, few = 0, version = 0, sampledAt = 0, usedAt = 0; uint32_t seen = 0; };
-  std::map<std::pair<uint32_t, uint32_t>, Look> looks_;  // by address and size
+  std::vector<uint32_t> roomForIndices_, meshKey_;
+  struct Look { uint64_t print = 0, few = 0, version = 0, sampledAt = 0, usedAt = 0, everything = 0; uint32_t seen = 0; };
+  std::map<std::pair<uint32_t, uint32_t>, Look> looks_, rareLooks_;  // by address and size. rareLooks_: vertices and indices
   std::vector<uint32_t> touches_;                        // for every 4 kB: when the program last said that it changed this
   std::vector<uint32_t> rough_;                          // the same for every MB, to look faster
   uint32_t touch_ = 1;
   uint64_t memoryVersions_ = 0, samples_ = 1;
-  uint64_t swaps_ = 0, nextTexture_ = 1;
+  uint64_t swaps_ = 0, nextTexture_ = 1, nextMesh_ = 1;
+  std::unordered_map<uint64_t, Mesh> meshes_;            // by a fingerprint of the key
   mutable std::mutex skippedLock_;
   std::map<std::string, uint64_t> skipped_;
 };
