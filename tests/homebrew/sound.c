@@ -13,13 +13,14 @@ extern void AXComputeLpfCoefs(u32, u16*, u16*); extern int AXDecodeAdpcmData(con
 
 static s16 samples[4096] __attribute__((aligned(64)));
 static volatile u32 pieces, played, inside;    /* since the start of the program; while `watched` played; what AXUserBegin says inside of a callback */
-static Voice* volatile watched; static volatile u32 stopAt, place, loops;
+static Voice* volatile watched; static volatile u32 stopAt, place, loops, first;
 static void piece(void) {
   pieces++;
   if (AXUserBegin() == -2 && AXUserEnd() == -2 && AXUserIsProtected()) inside++;
   Voice* v = watched;
   if (!v || played == stopAt) return;
   if (v->w[1] != 1) { if (played) { stopAt = played; place = v->w[(0x34 + 12) / 4]; } return; }
+  if (!played && AXGetVoiceCurrentOffsetEx(v, samples) == first) return;   /* asked to play, but AXUserEnd was not there yet */
   loops = AXGetVoiceLoopCount(v);
   if (++played == stopAt) place = AXGetVoiceCurrentOffsetEx(v, samples);
 }
@@ -29,12 +30,12 @@ static void waitPieces(u32 n) { const u32 from = pieces; const s64 start = OSGet
 static void play(u32 format, u32 again, u32 loop, u32 end, u32 at, f32 speed, u32 stop) {
   Voice* v = AXAcquireVoiceEx(5, 0, 0); if (!v || v->w[1]) FAIL("no voice\n");
   const Offsets o = {format, again, loop, end, at, samples};
-  watched = 0; played = 0; stopAt = stop;
+  watched = 0; played = 0; stopAt = stop; first = at;
   if (AXUserBegin() != 1) FAIL("AXUserBegin\n");
   AXSetVoiceOffsets(v, &o); AXSetVoiceSrcRatio(v, speed); AXSetVoiceState(v, 1);
   watched = v;
   waitPieces(3); if (AXGetVoiceCurrentOffsetEx(v, samples) != at) FAIL("it started before AXUserEnd\n");
-  played = 0; watched = 0; waitPieces(1); watched = v;   /* the program already sees "playing" */
+  if (played || v->w[1] != 1) FAIL("%u pieces were counted before AXUserEnd\n", played);   /* the program already sees "playing" */
   if (AXUserEnd()) FAIL("AXUserEnd\n");
   const s64 start = OSGetSystemTime();
   while (played < stopAt) { OSSleepTicks(SECOND / 500); if (OSGetSystemTime() - start > 60 * SECOND) FAIL("a voice stands still: %u of %u\n", played, stopAt); }

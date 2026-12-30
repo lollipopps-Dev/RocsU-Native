@@ -11,7 +11,7 @@ The next step with Captain Toad: Treasure Tracker. On a Thor, 0.0.9-b came more 
 
 - **New:** the library for that window, all 23 functions. It stays hidden, as long as nothing is wrong. If the game really wants to show an error, RocsU stops and writes its number into the log
 - **Better:** the log now lists every function that a game looks up while it runs and that RocsU does not have, so several can be repaired at once
-- **Fixed:** the sound test in "Test this device" could fail by chance on a busy device
+- **Partly fixed:** the sound test in "Test this device" could fail by chance on a busy device. One of two reasons is repaired; the other one follows in the next version. If it fails, run it again
 
 **Do not expect to play yet.** Press "Run", wait a minute, press B if it is still running, and share the log.
 
