@@ -22,7 +22,9 @@ struct TextureKind {
   uint8_t shape = None, numbers = Real;
 };
 constexpr uint32_t TEXTURES = 18;
-struct VertexState { std::array<VertexInput, 32> inputs; std::array<TextureKind, TEXTURES> textures; };  // input n arrives in register n + 1
+struct VertexState { std::array<VertexInput, 32> inputs; std::array<TextureKind, TEXTURES> textures;   uint8_t points = 0;       // it draws points of this size. 0: something else. OWN_SIZE: the shader says how large each one is
+  static constexpr uint8_t OWN_SIZE = 0xFF;
+};  // input n arrives in register n + 1
 
 struct PixelInput {
   enum : uint8_t { Position = 0xFE, Nothing = 0xFF };

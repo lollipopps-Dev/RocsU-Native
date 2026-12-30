@@ -735,6 +735,44 @@ static int targets(bool strict) {
     see("reading what it paints on", color, 0x820, 0, right, .01);
   }
 
+  // Entries of a uniform block at places that the pixel shader, and then the vertex shader, calculates. Some are outside of the block: they must not crash.
+  for (int form = 0; form < 2; form++) {
+    std::vector<float> table(4 * 200);
+    for (float& f : table) f = float(int(pick(20001)) - 10000) / 64;
+    const uint32_t at = s.place(table.data(), 4 * table.size()), part = pick(4), further = form ? 0 : 5;
+    usual(); s.set((form ? VERTEX_BLOCKS : PIXEL_BLOCKS) + 7 * 9, {at, uint32_t(4 * table.size() - 1)});
+    std::vector<Drawer::In8> in; std::vector<Check> right;
+    for (int k = 0; k < 256; k++) {
+      const bool outside = k % 32 == 31;
+      const uint32_t n = outside ? uint32_t(rnd()) | 1u << 20 : pick(200 - further);
+      in.push_back({0, 0, F(n)}); right.push_back({0, outside ? 0 : table[4 * (n + further) + part], outside ? 1e30 : 0, false});
+    }
+    if (form) { Asm v; v.step(FETCH_); v.entry(9, 2, 2, 2); v.lookClause(); v.output(1, 60, 1, false); v.output(2, 0, 2, true, 0x688, 2); s.shader(SQ_PGM_START_VS, v.finish()); }
+    d.row(form ? "a table in a vertex shader" : "a table in a pixel shader", in, right, [&](Asm& a) { if (form) return R(0, part); a.entry(9, 0, 2, 3, {0, 1, 2, 3}, further); a.lookClause(); return R(3, part); });
+    if (form) { Asm v; v.step(FETCH_); v.output(1, 60, 1, false); v.output(2, 0, 2, true, 0x688, 2); s.shader(SQ_PGM_START_VS, v.finish()); }
+  }
+
+  // Points: of one size, and with a size that the vertex shader gives.
+  for (int form = 0; form < 3; form++) {
+    const uint32_t color = place += 0x800000, across = form == 0 ? 1 : form == 1 ? 5 : 3;
+    clear(color, 0x820, 0, 0, 0, 0); s.run(); usual(); canvas(0, color, 0x820);
+    std::vector<double> right(256, 0); std::vector<float> all;
+    for (uint32_t x = 4; x < 250; x += 9) {
+      const float value = float(x) / 256;
+      for (float f : {(float(x) + .5f) / WIDTH * 2 - 1, 1 - .5f / float(s.height) * 2, .5f, 1.0f, value, 0.0f, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f}) all.push_back(f);
+      for (uint32_t k = x - across / 2; k <= x + across / 2; k++) right[k] = value;
+    }
+    Asm v; v.step(FETCH_); v.output(1, 60, 1, false); if (form == 2) v.output(1, 61, 3, false); v.output(2, 0, 2, true, 0x688, 2); s.shader(SQ_PGM_START_VS, v.finish());
+    Asm a; a.output(0, 0, 0, true); s.shader(SQ_PGM_START_PS, a.finish());
+    s.set(PA_SU_POINT_SIZE, {8u | 8 * across << 16}); if (form == 2) s.set(PA_SU_POINT_SIZE, {8 | 8 << 16}); s.set(PA_CL_VS_OUT_CNTL, {form == 2 ? 1u << 16 | 1u << 21 : 0u});
+    s.set(VERTEX_BUFFERS, {s.place(all.data(), 4 * all.size()), uint32_t(4 * all.size() - 1), 48 << 11}); s.set(VGT_PRIMITIVE_TYPE, {1});
+    for (uint32_t w : {header(NUM_INSTANCES, 1), 1u, header(DRAW_INDEX_AUTO, 1), uint32_t(all.size() / 12)}) s.list.push_back(w);
+    s.now = "points"; s.run();
+    s.set(VGT_PRIMITIVE_TYPE, {4}); s.set(PA_CL_VS_OUT_CNTL, {0});
+    Asm back; back.step(FETCH_); back.output(1, 60, 1, false); back.output(2, 0, 2, true, 0x688, 2); s.shader(SQ_PGM_START_VS, back.finish());
+    see("points, form " + std::to_string(form), color, 0x820, 0, right, .001);
+  }
+
   // The stencil: many draws with rules by chance, for both sides of triangles.
   {
     const uint32_t color = place += 0x800000, z = place += 0x800000;

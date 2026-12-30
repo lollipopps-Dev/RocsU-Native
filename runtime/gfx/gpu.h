@@ -39,7 +39,7 @@ struct TextureUse {  // one picture that a shader reads
   Target drawn;
   struct Part { Target target; uint32_t level = 0, layer = 0; uint64_t version = 0; };
   std::vector<Part> parts;                // with `texture`: the program drew these parts of it. The same number: nothing was drawn on it since then
-  bool compares = false, srgb = false;    // for `drawn`
+  bool compares = false, srgb = false, list = false;  // for `drawn`. list: the shader wants a list of pictures, with only this one in it
   std::array<uint8_t, 4> order{0, 1, 2, 3};
   Sampler sampler;
 };
@@ -61,7 +61,7 @@ struct Draw {
   std::vector<TextureUse> textures;
   std::vector<Canvas> colors;             // by the number of the shader's output. None: only depth
   Target depth;                           // depth.pixels may be None
-  uint32_t primitive = 4;                 // 2: lines, 3: a strip of lines, 4: triangles, 6: a strip of triangles. Everything else is made of these
+  uint32_t primitive = 4;                 // 1: points, 2: lines, 3: a strip of lines, 4: triangles, 6: a strip of triangles. Everything else is made of these
   std::vector<Attribute> attributes;
   uint32_t stride = 0, instanceStride = 0;
   std::vector<uint8_t> vertices, perInstance;  // already in this machine's byte order
@@ -83,9 +83,11 @@ struct Draw {
   bool cullFront = false, cullBack = false, clockwise = false;
 };
 
+constexpr const char* ROUGHER = "drawn, but simpler than on a console: ";  // how such lines of the list of left out things begin
 class Renderer {  // every function returns an error text, or ""
  public:
   virtual ~Renderer() = default;
+  std::function<bool(const std::string&)> rougher;  // may it do something simpler than the program asked for? It hears what
   virtual std::string clear(const Target& color, const float* rgba, const Target& depth, const float* depthValue, const uint32_t* stencilValue) = 0;
   virtual std::string draw(const Draw& d) = 0;
   virtual std::string show(const Target& color, bool gamepad, uint32_t width, uint32_t height) = 0;  // copies it to the TV's or the GamePad's picture
@@ -97,7 +99,8 @@ class Renderer {  // every function returns an error text, or ""
 
 class Gpu {
  public:
-  Gpu(uint8_t* mem, Renderer& r) : mem_(mem), renderer_(r), regs_(0x10000), kept_(0x10000) {}
+  Gpu(uint8_t* mem, Renderer& r) : mem_(mem), renderer_(r), regs_(0x10000), kept_(0x10000) { renderer_.rougher = [this](const std::string& what) { return rougher(what); }; }
+  ~Gpu() { renderer_.rougher = nullptr; }
   std::string run(const uint32_t* words, size_t count, int depth = 0);
   uint32_t reg(uint32_t n) const { return regs_[n & 0xFFFF]; }
   uint32_t tvWidth = 1280, tvHeight = 720;
@@ -110,6 +113,7 @@ class Gpu {
 
  private:
   bool leaveOut(std::string& error);
+  bool rougher(const std::string& what);
   std::string draw(uint32_t count, bool indexed, uint32_t indices);
   Target color(int n) const;
   Target depth() const;

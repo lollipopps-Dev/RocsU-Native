@@ -152,7 +152,10 @@ thread that holds a lock does not get the priority of the one waiting for it; fi
 
 ## Next: Reach the title screen and menu
 
-**Done on Linux for 0.0.9-e (2026-12-30), not released yet:** several pictures at a time, stencil, polygon offset, depth only. Every size and layer of a picture is a drawing of its own,
+**0.0.9-d on a Thor Max (2026-12-30):** no freeze. 56 seconds, 2,483 pictures (about 44 per second), 60,837 draws, 371,696 left out: mostly polygon offset, several color buffers, parts of
+pictures, formats that Adreno cannot mix (32 bits with a point, depth), shaders that read uniform blocks at a calculated place, and points. 0.0.9-e has all of these.
+
+**Done on Linux for 0.0.9-e (2026-12-30):** several pictures at a time, stencil, polygon offset, depth only. Every size and layer of a picture is a drawing of its own,
 and is put together when a shader reads the whole picture; reading what is being painted on works the same way (`textures_drawn`, "drawn parts"). With `skip`, smoothed edges (AA) are drawn with one value
 for each point, as Cemu does, and the log says so. The controls: all buttons and both sticks (`tests/run_pad.sh`); leaving a game is now + and - held for a second, or "back".
 Not tested on a handheld. Still left out: geometry shaders, stream out, polygons drawn as lines or points, one color for several pictures, shaders that read a smoothed picture.

@@ -5,6 +5,25 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.9-e (build 21)
+
+With 0.0.9-d on a Thor Max, Captain Toad: Treasure Tracker did not freeze any more: it ran for a minute and made about 44 pictures per second. But most of its drawings were left out. This version repairs every reason that was in that log.
+
+**You do not need to build your games again** if you built them with 0.0.9-d.
+
+- **New: the controls.** All buttons and both sticks reach the game, as the Wii U GamePad
+- **Changed:** B now belongs to the game. To leave a game, **hold + and - (Start and Select) for one second**, or go back in Android
+- **New:** painting on several pictures at a time, stencils (masks that say where to paint), depth that is moved a little (for shadows and things on walls), and drawing only depth
+- **New:** painting on one size or layer of a larger picture, and reading a picture while painting on it. Games do this for glow and reflections
+- **New:** shaders that look up a table at a place they calculate, for example for characters that move their arms and legs
+- **New:** drawing single points
+- **Simpler than on a console, and the log says so:** where the graphics chip cannot mix the points of a picture, RocsU takes the nearest one, so some shadows can have hard edges. Smoothed edges (AA) are drawn without the smoothing
+
+Press "Run", wait a minute, try the buttons, then hold + and - to leave. Please share the log, and say what you saw.
+
+**Tested:** on Linux, with our own test programs.
+**Not tested:** Captain Toad with this version, the controls on a real handheld, and this version on a handheld. The picture may still be wrong or black.
+
 ## 0.0.9-d (build 20)
 
 Captain Toad: Treasure Tracker made its first 5 or 6 pictures with 0.0.9-c on a Thor. We could not see them, because the game paints in a kind of color that RocsU did not know. After about 5 seconds, everything froze.
