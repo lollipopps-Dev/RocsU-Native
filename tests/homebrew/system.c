@@ -232,6 +232,10 @@ static void rest(void) {
   begin("rest"); void* m; __ghs_mtx_init(&m); __ghs_mtx_lock(&m); __ghs_mtx_lock(&m); __ghs_mtx_unlock(&m); __ghs_mtx_unlock(&m); __ghs_mtx_dst(&m); CHECK(!m); __gh_set_errno(12); CHECK(__gh_get_errno() == 12);
   CHECK(__gh_FOPEN_MAX == 100); __ghs_flock_file(*__ghs_flock_ptr(&_iob[1])); __ghs_funlock_file(*__ghs_flock_ptr(&_iob[1])); CHECK(OSGetSystemInfo()[0] == 248625000);
   u32 lib; int (*f)(char*, u32, const char*, ...); char b[8]; CHECK(OSDynLoad_Acquire("coreinit.rpl", &lib) == 0 && OSDynLoad_FindExport(lib, 0, "__os_snprintf", &f) == 0); f(b, 8, "%d", 77); CHECK(same(b, "77"));
+  /* the window for error messages: there, and hidden */
+  int (*state)(void) = 0, (*code)(void) = 0; void (*version)(int) = 0; CHECK(OSDynLoad_Acquire("erreula.rpl", &lib) == 0);
+  OSDynLoad_FindExport(lib, 0, "ErrEulaSetVersion__3RplFi", &version); OSDynLoad_FindExport(lib, 0, "ErrEulaGetStateErrorViewer__3RplFv", &state); OSDynLoad_FindExport(lib, 0, "ErrEulaGetResultCode__3RplFv", &code);
+  version(2); CHECK(state() == 0 && code() == -1);
   struct { char name[64]; u32 access, type, error, size; void* to; } s[2]; u32 v[2] = {99, 99}; memset(s, 0, sizeof s); __os_snprintf(s[0].name, 64, "cafe.language"); __os_snprintf(s[1].name, 64, "cafe.nothing"); s[0].size = s[1].size = 4; s[0].to = &v[0]; s[1].to = &v[1];
   int u = UCOpen(); CHECK(UCReadSysConfig(u, 2, s) != 0 && v[0] == 1 && !s[0].error && s[1].error && v[1] == 99); UCClose(u); u8 p[0x46]; CHECK(MCP_GetSysProdSettings(MCP_Open(), p) == 0 && p[3] == 4);  /* our made-up game is European */
   end(); __atexit_cleanup = bye;

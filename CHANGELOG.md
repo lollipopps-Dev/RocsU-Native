@@ -5,6 +5,19 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.9-c (build 19)
+
+The next step with Captain Toad: Treasure Tracker. On a Thor, 0.0.9-b came more than 20 times further into the start of the game (109,539 calls to the system instead of 4,936), then asked for the Wii U's window for error messages.
+
+- **New:** the library for that window, all 23 functions. It stays hidden, as long as nothing is wrong. If the game really wants to show an error, RocsU stops and writes its number into the log
+- **Better:** the log now lists every function that a game looks up while it runs and that RocsU does not have, so several can be repaired at once
+- **Fixed:** the sound test in "Test this device" could fail by chance on a busy device
+
+**Do not expect to play yet.** Press "Run", wait a minute, press B if it is still running, and share the log.
+
+**Tested:** on Linux, with our own test programs.
+**Not tested:** Captain Toad with this version, and this version on a handheld.
+
 ## 0.0.9-b (build 18)
 
 A repair, thanks to the first try with Captain Toad: Treasure Tracker on a Thor. It came through the setup of the graphics, then stopped with "a thread function got an address that is not a thread".

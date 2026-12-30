@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 #include "../loader/rpx.h"
@@ -131,6 +132,8 @@ class System {
   uint64_t nextPad = 0;
   std::shared_ptr<Graphics> gx2;                         // after GX2Init
   std::shared_ptr<Sound> sound;                          // after AXInit
+  bool homeSign = false;        // the "no HOME menu" sign is on
+  std::set<std::string> lookedUp;  // functions that the program asked for while running, and that we do not have
   uint32_t effectMemory[2] = {};                         // the program's functions that give effects their memory
 
   uint32_t baseHeap[3] = {};                             // MEM1, MEM2, foreground

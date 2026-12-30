@@ -99,6 +99,9 @@ const System::Function RUNTIME_FUNCTIONS[] = {
     const std::string name = o.text(arg(t, 2), 256);
     if (arg(t, 1)) return o.fail("this game cannot run yet: the system variable " + o.libraries[n] + "." + name + " is looked up while running");
     o.w32(arg(t, 3), o.functionAddress(o.libraries[n], name));
+    Import i;
+    i.module = o.libraries[n]; i.name = name;
+    if (!systemHas(i)) o.lookedUp.insert(o.libraries[n] + "." + name);
     answer(t, 0);
   }},
 
