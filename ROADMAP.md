@@ -1,7 +1,7 @@
 # Roadmap
 
 Same goals and order as the [README](README.md#roadmap). README's 0.0.1 to 0.0.3 keep their meaning but are split
-into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). 0.0.2-a passed on a Thor Max (2026-12-28). So did 0.0.2-b. 0.0.2-c could not open the user's games on the Thor. 0.0.2-d fixes that for `.wua` files and needs a run on the Thor. The user's real game then built on the Thor with 0.0.2-e or later (2026-12-29), but cannot run: system functions are missing. 0.0.3-a is done on Linux. 0.0.3-b gave its report for Captain Toad on the Thor (2026-12-29). The user chose to go on (2026-12-29). 0.0.5 is done on Linux (2026-12-29), and its app passed all 13 tests on the Thor Max. 0.0.4 is only partly shown: see below. 0.0.6 passed on the Thor Max (2026-12-29). The user asked for updates from inside the app: 0.0.7-a. 0.0.7-b, the first graphics, passed on the Thor Max (2026-12-29), and so did updating from inside the app. The user asked for a new look of settings and updates: 0.0.7-c. It passed on the Thor Max too (2026-12-29). 0.0.8 is split: 0.0.8-a, shaders, drew the right pictures on the Thor Max (2026-12-29) but failed one test there; 0.0.8-b fixes that and needs a run on the Thor. 0.0.8-c, textures, is done on Linux (2026-12-30) and needs a run on the Thor. Next is 0.0.9.** Steps without a mark are not started.
+into small steps, and its "Next" items get numbers. **Now: 0.0.1 is done on Linux (2026-12-28). 0.0.2-a passed on a Thor Max (2026-12-28). So did 0.0.2-b. 0.0.2-c could not open the user's games on the Thor. 0.0.2-d fixes that for `.wua` files and needs a run on the Thor. The user's real game then built on the Thor with 0.0.2-e or later (2026-12-29), but cannot run: system functions are missing. 0.0.3-a is done on Linux. 0.0.3-b gave its report for Captain Toad on the Thor (2026-12-29). The user chose to go on (2026-12-29). 0.0.5 is done on Linux (2026-12-29), and its app passed all 13 tests on the Thor Max. 0.0.4 is only partly shown: see below. 0.0.6 passed on the Thor Max (2026-12-29). The user asked for updates from inside the app: 0.0.7-a. 0.0.7-b, the first graphics, passed on the Thor Max (2026-12-29), and so did updating from inside the app. The user asked for a new look of settings and updates: 0.0.7-c. It passed on the Thor Max too (2026-12-29). 0.0.8 is split: 0.0.8-a, shaders, drew the right pictures on the Thor Max (2026-12-29) but failed one test there; 0.0.8-b fixes that. 0.0.8-c, textures, passed on the Thor Max (2026-12-30), so 0.0.8 is done. Next is 0.0.9.** Steps without a mark are not started.
 
 Rules: do one step at a time. **Pass** means every part of the test passes. If a step fails, fix it or change the plan
 together; do not skip it. 🐧 = tested on Linux. 📱 = you test it on the Thor.
@@ -92,8 +92,8 @@ in this run: the message for an encrypted dump.
 | ✅ **0.0.7-a** 📱 | Updates from inside the app; the rock moves with the D-pad (asked for by the user) | On the Thor, the app finds the next release and installs it over itself; games and builds stay | It finds nothing, or the update fails |
 | ✅ **0.0.7** 🐧📱 | GX2 on Vulkan: clear the screen, draw a triangle (released as 0.0.7-b) | Homebrew image matches the reference on Linux and Thor; no Vulkan validation errors | Wrong image or any error |
 | ✅ **0.0.7-c** 📱 | The update as a card over almost the whole screen; a different rock color for each built game; settings and the game page as cards (asked for by the user) | On the Thor: the update opens by itself; no two of up to 16 built games have the same color; every card can be reached with the D-pad and is explained on the second screen | A repeat, or a card that cannot be reached |
-| **0.0.8-a** 🐧📱 | Shader translation | Each homebrew shader gives valid SPIR-V and the expected image, on Linux and the Thor | Any wrong image or invalid shader |
-| **0.0.8-c** 🐧📱 | Textures, with the console's shuffled layouts | Test textures match exactly; shaders that read them give the expected image | Any mismatch or invalid shader |
+| ✅ **0.0.8-a** 🐧📱 | Shader translation | Each homebrew shader gives valid SPIR-V and the expected image, on Linux and the Thor | Any wrong image or invalid shader |
+| ✅ **0.0.8-c** 🐧📱 | Textures, with the console's shuffled layouts | Test textures match exactly; shaders that read them give the expected image | Any mismatch or invalid shader |
 | **0.0.9** 📱 | **Captain Toad's first frame** | A recognizable picture that matches your console, 5 starts out of 5 | Black or garbage screen |
 
 **0.0.4, what is shown so far:** on the user's Thor Max the whole of Captain Toad builds, and Check game lists no unknown instructions.
@@ -128,6 +128,9 @@ Seen in the same log, for later: Minecraft: Story Mode cannot be opened ("reloca
 planted on purpose were found. Damaged shaders found one real mistake (comparing with a 3D texture), now refused.
 Known limits, each refused by name: smoothed edges (AA), lists of 1D or cube textures, borders in other colors than black and white, reading a drawing in another size
 or format, reading its smaller sizes. Drawing is still only on 8-bit colors, and shapes made of four corners ("quads") are missing.
+
+**Result of 0.0.8-c on the Thor Max (2026-12-30):** the user says that everything passed. The log was not seen, so which of the answers with endless numbers
+or "not a number" differ from the console is still open.
 
 **Result of 0.0.5 (2026-12-29, Linux):** `tests/homebrew/system.c` tests memory, threads, locks, timers and files. 100 of 100 runs passed with
 the interpreter on a PC, and 100 of 100 translated under QEMU. Every run lets the threads take turns in another order. Of 12 bugs planted on
