@@ -727,6 +727,7 @@ public class MainActivity extends Activity {
                 + "\n\nBuild\n" + (built ? size(saved.length()) + ", made on " + day(saved.lastModified()) : "None yet"));
         if (built) row("Back", (Runnable) this::back, "Delete the build", (Runnable) () -> {
             boolean gone = saved.delete();
+            new File(saved.getPath() + ".gpu").delete();  // what the graphics driver made for it
             if (gone) { built = entry.built = false; note("Deleted the build of " + game.title); home.refresh(); }
             say(gone ? "The build is deleted. You can build it again at any time." : "The build cannot be deleted.", !gone);
             show(Page.GAME);

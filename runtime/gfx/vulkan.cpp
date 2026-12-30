@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <unordered_map>
 #include <mutex>
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
@@ -19,7 +20,7 @@
   F(CreateImage) F(DestroyImage) F(GetImageMemoryRequirements) F(BindImageMemory) F(CreateImageView) F(DestroyImageView) F(AllocateMemory) F(FreeMemory) F(MapMemory) F(CreateShaderModule) F(DestroyShaderModule) \
   F(CreatePipelineLayout) F(DestroyPipelineLayout) F(CreateGraphicsPipelines) F(DestroyPipeline) F(CmdPipelineBarrier) F(CmdClearColorImage) F(CmdClearDepthStencilImage) F(CmdBlitImage) F(CmdCopyImage) F(CmdCopyImageToBuffer) F(CmdCopyBufferToImage) F(CreateSampler) F(DestroySampler) \
   F(CmdBeginRendering) F(CmdEndRendering) F(CmdBindPipeline) F(CmdSetViewport) F(CmdSetScissor) F(CmdSetBlendConstants) F(CmdSetDepthBias) F(CmdSetStencilReference) F(CmdSetStencilCompareMask) F(CmdSetStencilWriteMask) F(CmdPushConstants) F(CmdBindVertexBuffers) F(CmdBindIndexBuffer) \
-  F(CreateDescriptorSetLayout) F(DestroyDescriptorSetLayout) F(CreateDescriptorPool) F(DestroyDescriptorPool) F(ResetDescriptorPool) F(AllocateDescriptorSets) F(UpdateDescriptorSets) F(CmdBindDescriptorSets) F(CmdDraw) F(CmdDrawIndexed)
+  F(CreateDescriptorSetLayout) F(DestroyDescriptorSetLayout) F(CreateDescriptorPool) F(DestroyDescriptorPool) F(ResetDescriptorPool) F(AllocateDescriptorSets) F(UpdateDescriptorSets) F(CmdBindDescriptorSets) F(CmdDraw) F(CmdDrawIndexed) F(CreatePipelineCache) F(DestroyPipelineCache) F(GetPipelineCacheData)
 #define WINDOW_FUNCTIONS(F) F(CreateSwapchainKHR) F(DestroySwapchainKHR) F(GetSwapchainImagesKHR) F(AcquireNextImageKHR) F(QueuePresentKHR)
 #define SURFACE_FUNCTIONS(F) F(DestroySurfaceKHR) F(GetPhysicalDeviceSurfaceSupportKHR) F(GetPhysicalDeviceSurfaceCapabilitiesKHR) F(GetPhysicalDeviceSurfaceFormatsKHR)
 
@@ -56,6 +57,7 @@ struct Frame {
   std::vector<VkDescriptorPool> pools;  // room for descriptor sets: which numbers belong to a draw
   size_t pool = 0;
   std::vector<Image> old;       // pictures replaced while the chip may still read them
+  std::vector<Buffer> oldMeshes;
 };
 
 VkFormat formatOf(Points p, Form n) {
@@ -97,6 +99,10 @@ class Vulkan final : public VulkanRenderer {
   std::string show(const Target& color, bool gamepad, uint32_t width, uint32_t height, bool srgb) override;
   std::string swap() override;
   void forget(uint64_t texture) override;
+  bool keepsMeshes() const override { return true; }
+  bool hasMesh(uint64_t id) const override { return meshes_.count(id); }
+  void forgetMesh(uint64_t id) override;
+  void save() override;
   std::string finish() override;
   std::string read(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) override;
   void loseWindow() override;
@@ -131,6 +137,7 @@ class Vulkan final : public VulkanRenderer {
   std::string upload(const void* data, size_t size, VkBuffer& buffer, VkDeviceSize& offset);
   struct Way { VkPipeline pipeline = VK_NULL_HANDLE; VkPipelineLayout layout = VK_NULL_HANDLE; VkDescriptorSetLayout sets[2]{}; };
   std::string pipeline(const Draw& d, Way& out);
+  void openKept();
   std::string setLayout(uint32_t stage, const Shader& s, VkDescriptorSetLayout& out);
   std::string bindUniforms(const Draw& d, const Way& way);
   std::string putTogether(const TextureUse& u, Image& all);
@@ -169,6 +176,20 @@ class Vulkan final : public VulkanRenderer {
   Target renderingDepth_;
   std::map<uint32_t, Image> pictures_;              // by address in the program's memory
   std::map<std::string, Way> pipelines_;
+  std::string keep_;                                // see VulkanOptions
+  VkPipelineCache kept_ = VK_NULL_HANDLE;
+  std::atomic<uint32_t> newWays_{0};                // made since the start
+  uint32_t seenWays_ = 0, savedWays_ = 0;           // only for save()
+  // Vertices and indices that stay the same. Many of them share one piece of memory, which goes away together with the last of them.
+  struct Store { Buffer buffer; uint32_t meshes = 0; };
+  struct KeptMesh { uint32_t store; VkDeviceSize vertices, indices; bool indexed; };
+  static constexpr VkDeviceSize STORE = 8 << 20, MOST_KEPT = 256 << 20;
+  std::map<uint32_t, Store> stores_;
+  uint32_t lastStore_ = 0;
+  VkDeviceSize keptBytes_ = 0;
+  std::unordered_map<uint64_t, KeptMesh> meshes_;
+  std::string keepMesh(const Draw& d);
+  void dropStore(std::map<uint32_t, Store>::iterator s);
   struct { VkPipeline pipeline; VkViewport view; VkRect2D box; std::array<float, 4> blend; std::array<float, 3> offset; std::array<StencilSide, 2> stencil; bool stencilSet; } last_{};  // what this list has been told
   bool settled_ = false;  // last_ is about this list
   std::map<VkFormat, bool> mixes_;  // can the chip mix the points of such textures?
@@ -309,7 +330,43 @@ std::string Vulkan::start(const VulkanOptions& options) {
     VkSemaphoreCreateInfo s{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     TRY(check(vk.CreateSemaphore(device_, &s, nullptr, &f.acquired), "making a semaphore"));
   }
+  keep_ = options.keep;
+  openKept();
   return "";
+}
+
+// The driver's own data. Our header in front of it: a damaged file could make a driver crash.
+struct KeptHeader { char name[8]; uint64_t size, print; };
+static uint64_t printOf(const std::vector<uint8_t>& all) { uint64_t h = 0xCBF29CE484222325ull; for (uint8_t b : all) h = (h ^ b) * 0x100000001B3ull; return h; }
+void Vulkan::openKept() {
+  std::vector<uint8_t> all;
+  if (std::unique_ptr<FILE, int (*)(FILE*)> f(keep_.empty() ? nullptr : fopen(keep_.c_str(), "rb"), fclose); f) {
+    KeptHeader h;
+    if (fread(&h, sizeof h, 1, f.get()) == 1 && !memcmp(h.name, "ROCSUGP1", 8) && h.size < 512u << 20) {
+      all.resize(size_t(h.size));
+      if (fread(all.data(), 1, all.size(), f.get()) != all.size() || printOf(all) != h.print) all.clear();
+    }
+  }
+  VkPipelineCacheCreateInfo c{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, nullptr, 0, all.size(), all.data()};
+  if (vk.CreatePipelineCache(device_, &c, nullptr, &kept_) != VK_SUCCESS) kept_ = VK_NULL_HANDLE;  // then without it. A driver ignores data of another driver by itself
+}
+void Vulkan::save() {
+  const uint32_t now = newWays_;
+  const bool quiet = now == seenWays_;
+  seenWays_ = now;
+  if (keep_.empty() || !kept_ || now == savedWays_ || (!quiet && now < savedWays_ + 100)) return;
+  size_t size = 0;
+  if (vk.GetPipelineCacheData(device_, kept_, &size, nullptr) != VK_SUCCESS || !size) return;
+  std::vector<uint8_t> all(size);
+  if (vk.GetPipelineCacheData(device_, kept_, &size, all.data()) != VK_SUCCESS) return;  // it grew in this moment: the next time
+  all.resize(size);
+  savedWays_ = now;
+  const std::string part = keep_ + ".part";
+  KeptHeader h{{'R', 'O', 'C', 'S', 'U', 'G', 'P', '1'}, all.size(), printOf(all)};
+  FILE* f = fopen(part.c_str(), "wb");
+  if (!f) return;
+  const bool good = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(all.data(), 1, all.size(), f) == all.size();
+  if (fclose(f) || !good || rename(part.c_str(), keep_.c_str())) remove(part.c_str());
 }
 
 Vulkan::~Vulkan() {
@@ -321,8 +378,11 @@ Vulkan::~Vulkan() {
     for (auto& [key, x] : samplers_) vk.DestroySampler(device_, x, nullptr);
     destroy(tv_); destroy(gamepad_); destroy(between_[0]); destroy(between_[1]);
     for (auto& [key, p] : pipelines_) vk.DestroyPipeline(device_, p.pipeline, nullptr);
+    vk.DestroyPipelineCache(device_, kept_, nullptr);
+    for (auto& [number, s] : stores_) destroy(s.buffer);
     for (Frame& f : frames_) {
       for (Buffer& b : f.data) destroy(b);
+      for (Buffer& b : f.oldMeshes) destroy(b);
       for (Image& i : f.old) destroy(i);
       for (VkDescriptorPool p : f.pools) vk.DestroyDescriptorPool(device_, p, nullptr);
       vk.DestroyFence(device_, f.done, nullptr);
@@ -410,6 +470,8 @@ std::string Vulkan::waitFor(Frame& f) {
   f.pool = 0;
   for (Image& i : f.old) destroy(i);
   f.old.clear();
+  for (Buffer& b : f.oldMeshes) destroy(b);
+  f.oldMeshes.clear();
   return "";
 }
 std::string Vulkan::begin() {
@@ -873,9 +935,45 @@ std::string Vulkan::pipeline(const Draw& d, Way& out) {
   g.pVertexInputState = &input; g.pInputAssemblyState = &assembly; g.pViewportState = &view; g.pRasterizationState = &raster; g.pMultisampleState = &samples;
   g.pDepthStencilState = &depth; g.pColorBlendState = &colors; g.pDynamicState = &dynamic;
   g.layout = p.layout;
-  TRY(check(vk.CreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &g, nullptr, &p.pipeline), "preparing a way of drawing"));
+  TRY(check(vk.CreateGraphicsPipelines(device_, kept_, 1, &g, nullptr, &p.pipeline), "preparing a way of drawing"));
+  newWays_++;
   out = p;
   return "";
+}
+
+std::string Vulkan::keepMesh(const Draw& d) {
+  const auto round = [](VkDeviceSize v) { return (v + 15) & ~VkDeviceSize(15); };
+  const VkDeviceSize vertices = round(d.vertices.size()), size = vertices + round(4 * d.indices.size());
+  auto s = stores_.find(lastStore_);
+  if (s == stores_.end() || s->second.buffer.used + size > s->second.buffer.size) {
+    const VkDeviceSize room = std::max(STORE, size);
+    if (keptBytes_ + room > MOST_KEPT) return "";  // no room: it is not kept
+    if (s != stores_.end() && !s->second.meshes) dropStore(s);
+    Store fresh;
+    TRY(makeBuffer(room, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, fresh.buffer));
+    keptBytes_ += room;
+    s = stores_.emplace(++lastStore_, fresh).first;
+  }
+  Buffer& b = s->second.buffer;
+  uint8_t* at = static_cast<uint8_t*>(b.memory.at) + b.used;
+  memcpy(at, d.vertices.data(), d.vertices.size());
+  if (!d.indices.empty()) memcpy(at + vertices, d.indices.data(), 4 * d.indices.size());
+  meshes_[d.mesh] = {s->first, b.used, b.used + vertices, !d.indices.empty()};
+  b.used += size;
+  s->second.meshes++;
+  return "";
+}
+void Vulkan::dropStore(std::map<uint32_t, Store>::iterator s) {
+  keptBytes_ -= s->second.buffer.size;
+  frames_[frame_].oldMeshes.push_back(s->second.buffer);  // the chip may still be reading it
+  stores_.erase(s);
+}
+void Vulkan::forgetMesh(uint64_t id) {
+  const auto m = meshes_.find(id);
+  if (m == meshes_.end()) return;
+  const auto s = stores_.find(m->second.store);
+  meshes_.erase(m);
+  if (!--s->second.meshes && s->first != lastStore_ && begin().empty()) dropStore(s);
 }
 
 std::string Vulkan::draw(const Draw& d) {
@@ -889,9 +987,16 @@ std::string Vulkan::draw(const Draw& d) {
   TRY(pipeline(d, way));
   VkBuffer vertexBuffer = VK_NULL_HANDLE, instanceBuffer = VK_NULL_HANDLE, indexBuffer = VK_NULL_HANDLE;
   VkDeviceSize vertexAt = 0, instanceAt = 0, indexAt = 0;
-  if (d.stride) TRY(upload(d.vertices.data(), d.vertices.size(), vertexBuffer, vertexAt));
+  bool indexed = !d.indices.empty();
+  if (d.mesh && !d.meshKept) TRY(keepMesh(d));
+  const auto kept = d.mesh ? meshes_.find(d.mesh) : meshes_.end();
+  if (d.meshKept && kept == meshes_.end()) return "graphics: a mesh that is not kept";
+  if (kept != meshes_.end()) {
+    vertexBuffer = indexBuffer = stores_[kept->second.store].buffer.buffer;
+    vertexAt = kept->second.vertices; indexAt = kept->second.indices; indexed = kept->second.indexed;
+  } else if (d.stride) TRY(upload(d.vertices.data(), d.vertices.size(), vertexBuffer, vertexAt));
   if (d.instanceStride) TRY(upload(d.perInstance.data(), d.perInstance.size(), instanceBuffer, instanceAt));
-  if (!d.indices.empty()) TRY(upload(d.indices.data(), 4 * d.indices.size(), indexBuffer, indexAt));
+  if (kept == meshes_.end() && indexed) TRY(upload(d.indices.data(), 4 * d.indices.size(), indexBuffer, indexAt));
   Image* depth = nullptr;
   std::vector<Image*> colors(d.colors.size());
   std::vector<Target> targets;
@@ -948,7 +1053,7 @@ std::string Vulkan::draw(const Draw& d) {
   vk.CmdPushConstants(list, way.layout, VK_SHADER_STAGE_FRAGMENT_BIT, PIXEL_CONSTANTS, 4, &d.alphaReference);
   if (vertexBuffer) vk.CmdBindVertexBuffers(list, 0, 1, &vertexBuffer, &vertexAt);
   if (instanceBuffer) vk.CmdBindVertexBuffers(list, 1, 1, &instanceBuffer, &instanceAt);
-  if (d.indices.empty()) vk.CmdDraw(list, d.count, d.instances, 0, 0);
+  if (!indexed) vk.CmdDraw(list, d.count, d.instances, 0, 0);
   else {
     vk.CmdBindIndexBuffer(list, indexBuffer, indexAt, VK_INDEX_TYPE_UINT32);
     vk.CmdDrawIndexed(list, d.count, d.instances, 0, 0, 0);

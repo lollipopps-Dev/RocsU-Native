@@ -5,6 +5,23 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.12 (build 25)
+
+**No sound, and jitter.** On a Thor Max, 0.0.11 made about 45 pictures in a second (0.0.10 made 29) with the right colors. But Captain Toad: Treasure Tracker was completely silent, although 0.0.11 promised sound. Sorry about that.
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **Sound: a mistake of ours is corrected.** RocsU gave a wrong answer when a game asked "may I change my sounds now?". A careful game then never starts a sound. This fits what happened, but we can only be sure when you hear it
+- **Less jitter:** the graphics chip's driver needs time for every new shader (a small program that draws something). RocsU now keeps the result for the next run. **The first run still stutters.** From the second run on, the same places should be smoother
+- **Speed:** 3D shapes that stay the same are now kept in the graphics chip's memory, and not prepared again for every picture. In our test scene, this part takes about 1 ms and not 3 ms
+- **New in the log:** how many sounds the game starts, and how loud they are at each step. If it is still silent, this shows where the sound gets lost
+- **Still missing:** sound that a game plays only on the GamePad, one kind of shader that Captain Toad uses, and settings for frame rate and picture quality
+
+Please play the same place **twice** (close the game in between), press Back and choose "Share log" after the second time. Please also say: do you hear anything? Is the second time smoother?
+
+**Tested:** on Linux, with our own test programs. One of them now starts its sounds as carefully as a game may do.
+**Not tested:** Captain Toad with this version, this version on a handheld, and how much the kept shaders help (our PC's graphics driver keeps nothing there).
+
 ## 0.0.11 (build 24)
 
 **Sound**, and a big step for the speed. With 0.0.10 on a Thor Max, Captain Toad: Treasure Tracker made about 29 pictures in a second (it needs 60) and was silent.

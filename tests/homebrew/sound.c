@@ -16,7 +16,7 @@ static volatile u32 pieces, played, inside;    /* since the start of the program
 static Voice* volatile watched; static volatile u32 stopAt, place, loops, first;
 static void piece(void) {
   pieces++;
-  if (AXUserBegin() == -2 && AXUserEnd() == -2 && AXUserIsProtected()) inside++;
+  if (AXUserBegin() == -2 && AXUserEnd() == -2 && !AXUserIsProtected()) inside++;
   Voice* v = watched;
   if (!v || played == stopAt) return;
   if (v->w[1] != 1) { if (played) { stopAt = played; place = v->w[(0x34 + 12) / 4]; } return; }
@@ -24,6 +24,9 @@ static void piece(void) {
   loops = AXGetVoiceLoopCount(v);
   if (++played == stopAt) place = AXGetVoiceCurrentOffsetEx(v, samples);
 }
+/* Like the sound code of a game: works on its voices in here, but not while another thread is in the middle of a change. */
+static Voice* volatile later; static volatile u32 busy;
+static void careful(void) { if (AXUserIsProtected()) { busy++; return; } if (later) { AXSetVoiceState(later, 1); later = 0; } }
 static void waitPieces(u32 n) { const u32 from = pieces; const s64 start = OSGetSystemTime(); while (pieces - from < n) { OSSleepTicks(SECOND / 500); if (OSGetSystemTime() - start > 60 * SECOND) FAIL("no sound pieces: %u\n", pieces); } }
 
 /* Plays until it ends or until piece `stop`. */
@@ -75,6 +78,13 @@ int start(void) {
   play(0, 0, 0, 16 * 20 - 1, 2, 1, 1); OSReport("packed sound: %u after one piece\n", place);
   play(0, 0, 0, 16 * 20 - 1, 2, 1, 1000); OSReport("packed sound: %u whole pieces\n", played);
   play(0x19, 1, 0, 9, 3, .5f, 7);      OSReport("a very short loop: %u\n", place);
+
+  if (AXRegisterAppFrameCallback(careful)) FAIL("callback\n");
+  { Voice* v = AXAcquireVoiceEx(5, 0, 0); const Offsets o = {0xA, 1, 0, 959, 0, samples}; AXSetVoiceOffsets(v, &o);
+    AXUserBegin(); const u32 was = busy; later = v; waitPieces(5); if (!later || busy - was < 3 || !AXUserIsProtected()) FAIL("changed while another thread was busy\n");
+    AXUserEnd(); waitPieces(6); if (later || v->w[1] != 1 || !AXGetVoiceCurrentOffsetEx(v, samples)) FAIL("the program's own sound function could not start a sound\n"); AXFreeVoice(v); }
+  AXDeregisterAppFrameCallback(careful);
+  OSReport("started by a careful program: ok\n");
 
   Voice* all[96];
   for (int k = 0; k < 96; k++) if (!(all[k] = AXAcquireVoiceEx(k == 40 ? 1 : 3, drop, 1000 + k))) FAIL("only %d voices\n", k);

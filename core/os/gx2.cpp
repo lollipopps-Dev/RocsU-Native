@@ -114,6 +114,7 @@ void init(System& o, Thread&) {
   if (!o.renderer) return o.fail("this program draws, and this run has no graphics");
   o.gx2 = std::make_shared<Graphics>(o.mem, *o.renderer);
   o.gx2->gpu.skips = o.skipDraws;
+  o.gx2->gpu.doubts = o.doubts;
   o.gx2->gpu.firstSkip = o.firstSkip;
   if (o.graphicsStarted) o.graphicsStarted(*o.gx2);
 }
@@ -188,7 +189,7 @@ void setGamepad(System& o, Thread& t) {
   finishAll(o);
   o.gx2->gpu.gamepadSrgb = arg(t, 3) & 0x400;
 }
-void invalidate(System& o, Thread& t) { if (arg(t, 0) & 0x40) o.touched(arg(t, 1), arg(t, 2)); }  // the processor's cache
+void invalidate(System& o, Thread& t) { if (arg(t, 0) & 0x41) o.touched(arg(t, 1), arg(t, 2)); }  // the processor's cache, or vertices
 
 // --- pictures to draw on ---------------------------------------------------------------------------
 

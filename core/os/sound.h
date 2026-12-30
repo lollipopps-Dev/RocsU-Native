@@ -44,7 +44,7 @@ struct Sound {
   struct Call { uint32_t function, a, b, c, data = 0; };  // data: where its sound is, if it gets some. No function: a step of our own, a says which
   std::deque<Call> calls;                 // functions of the program that belong to this piece
   std::vector<uint32_t> everyPiece;
-  uint32_t lastMix[2] = {}, bus[3][3] = {}, busValue[3][3] = {}, busLevel[3][3] = {};  // TV, first GamePad, second GamePad
+  uint32_t lastMix[3] = {}, bus[3][3] = {}, busValue[3][3] = {}, busLevel[3][3] = {};  // TV, first GamePad, second GamePad. The last mix: TV, GamePads, Wii Remotes (only remembered)
   float main[2][4][6][96] = {};           // for the TV and the GamePad: directly and three effects, 6 or 4 channels
   uint32_t effects = 0, ready = 0, turn = 0;  // memory for the program's effects (this piece and the one before take turns) and for finished sound
   int32_t history[2][6] = {};

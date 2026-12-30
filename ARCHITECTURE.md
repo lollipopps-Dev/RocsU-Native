@@ -128,6 +128,9 @@ How it works now: one host thread plays all three cores. The cores take turns. A
 - **Controls:** Android's buttons and sticks go into `core/os/pad.h` from the screen's thread. The game reads them there as the Wii U's GamePad. A press that is shorter than the game's checks still counts once.
 - **Graphics states:** a game keeps several sets of settings in its memory. While one is in use, `gpu.cpp` writes every changed register into it, as the console's chip does.
 - **What we cannot draw yet** ends the run with its name. For real games, the option `skip` leaves it out instead, counts it, and lists it at the end: nothing is hidden.
+- **Kept shapes:** `Gpu::mesh` gives vertices and indices that stay the same a number, and the renderer keeps them in the chip's memory. They are made again when the program says that it changed that memory; a few times in a second we also look ourselves.
+  With `graphics=checked`, every kept shape is made again and compared.
+- **Kept shaders:** the driver's finished shaders are saved next to the build (`<build>.gpu`), with a fingerprint against damage. They stay on the device.
 - **Sound:** `core/os/sound.cpp` has its own thread of the console, which makes a piece of sound every 3 ms, moves voices on and calls the program. It unpacks, resamples, filters and mixes them (32,000 samples in a second), runs the program's effects one piece later as on the console, and makes 48,000 samples in a second.
   `core/os/speaker.h` keeps 50 ms of finished sound waiting for the device's speaker, and plays it up to half a percent faster or slower to keep that amount. The app plays it with Android's AAudio. Only the TV's sound is played.
 - **Reading what was drawn:** a drawing stays in the graphics chip's memory. If a program reads that place as a texture, it gets the drawing, as long as the

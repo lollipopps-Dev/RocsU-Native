@@ -171,7 +171,8 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
         e = renderer_.swap();
         swaps_++;
         samples_++;
-        if (swaps_ % 64 == 0) std::erase_if(looks_, [&](const auto& l) { return l.second.usedAt + 600 < swaps_; });
+        if (swaps_ % 64 == 0) for (auto* all : {&looks_, &rareLooks_}) std::erase_if(*all, [&](const auto& l) { return l.second.usedAt + 600 < swaps_; });
+        if (swaps_ % 64 == 32) std::erase_if(meshes_, [&](const auto& m) { const bool old = m.second.usedAt + 300 < swaps_; if (old && m.second.id) renderer_.forgetMesh(m.second.id); return old; });
         std::erase_if(textures_, [&](const auto& t) { const bool old = t.second.usedAt + 120 < swaps_; if (old && t.second.texture) renderer_.forget(t.second.texture->id); return old; });  // not used for two seconds
         break;
       case OUR_SHOW: {
@@ -273,16 +274,19 @@ std::string Gpu::readFetchShader(VertexState& state, std::vector<Input>& inputs)
     }
   }
 }
-void Gpu::collect(Draw& d, const std::vector<Input>& inputs, uint32_t lowest, uint32_t number) {
-  const Doing doing(Work::Vertices);
-  bool whole = true;  // are all bytes written?
+void Gpu::describe(Draw& d, const std::vector<Input>& inputs) {
   for (const Input& in : inputs) {
-    whole &= !(in.bytes & 3) && !in.to.perInstance;
     uint32_t& stride = in.to.perInstance ? d.instanceStride : d.stride;
     d.attributes.push_back(in.to);
     d.attributes.back().offset = stride;
     stride += (in.bytes + 3) & ~3u;
   }
+}
+void Gpu::collect(Draw& d, const std::vector<Input>& inputs, uint32_t lowest, uint32_t number) {
+  const Doing doing(Work::Vertices);
+  describe(d, inputs);
+  bool whole = true;  // are all bytes written?
+  for (const Input& in : inputs) whole &= !(in.bytes & 3) && !in.to.perInstance;
   for (const Input& in : inputs) whole &= uint64_t(lowest + uint64_t(number) - 1) * in.stride + in.offset + in.bytes <= in.size && in.buffer + uint64_t(in.size) <= 1ull << 32 && lowest + uint64_t(number) <= 1ull << 32;
   if (whole) d.vertices.resize(size_t(d.stride) * number);
   else d.vertices.assign(size_t(d.stride) * number, 0);
@@ -368,24 +372,28 @@ uint64_t Gpu::printOf(uint32_t address, uint32_t bytes) {
 }
 void Gpu::touched(uint32_t address, uint64_t bytes) {
   if (!bytes) return;
-  if (bytes >= 64u << 20) { samples_++; return; }  // "everything": that says nothing. Look at a part of each picture again
+  if (bytes >= 64u << 20) { samples_++; everything++; return; }  // "everything": that says nothing. Look at a part of each picture again
   if (touches_.empty()) touches_.resize(1 << 20), rough_.resize(1 << 12);
   touch_++;
   for (uint64_t k = address >> 12, end = std::min<uint64_t>((address + bytes - 1) >> 12, (1 << 20) - 1); k <= end; k++) touches_[k] = rough_[k >> 8] = touch_;
 }
-uint64_t Gpu::memoryVersion(uint32_t address, uint32_t bytes) {
+// `rarely`: the program always says when it changes such memory, so look for changes that it did not tell us only a few times in a second.
+uint64_t Gpu::memoryVersion(uint32_t address, uint32_t bytes, bool rarely) {
   constexpr uint32_t SMALL = 4096, PLACES = 64;
   if (!bytes) return 0;
-  Look& l = looks_[{address, bytes}];
+  Look& l = (rarely ? rareLooks_ : looks_)[{address, bytes}];
   l.usedAt = swaps_;
   bool all = !l.version;
+  if (rarely && l.everything != everything && l.sampledAt != swaps_ + 1) all = true;  // it tells us nothing more exact: then all of it, but once for a picture
+  if (rarely && all) l.everything = everything;
   if (!all && l.seen != touch_ && !touches_.empty()) for (uint64_t k = address >> 12, end = (uint64_t(address) + bytes - 1) >> 12; k <= end && !all;) {
     if (rough_[k >> 8] <= l.seen) k = (k | 255) + 1;  // nothing in this whole MB
     else all = touches_[k++] > l.seen;
   }
-  const bool look = all || l.sampledAt != samples_;
-  l.seen = touch_; l.sampledAt = samples_;
+  const bool look = all || (rarely ? (swaps_ + (address >> 8)) % 16 == 0 && l.sampledAt != swaps_ + 1 : l.sampledAt != samples_);
+  l.seen = touch_;
   if (!look) return l.version;
+  l.sampledAt = rarely ? swaps_ + 1 : samples_;
   const Doing doing(Work::Memory);
   uint64_t few = 0;
   if (bytes > SMALL) for (uint32_t k = 0; k < PLACES; k++) few = few * 31 + printOf(address + (uint32_t(uint64_t(bytes - 32) * k / (PLACES - 1)) & ~7u), 32);
@@ -641,6 +649,122 @@ bool Gpu::assemble(Draw& d, bool cuts) {  // cuts: ~0 in the indices starts a ne
   return true;
 }
 
+// The indices and vertices of a draw, in the order that our graphics chip wants. d.count = 0: there is nothing to draw.
+std::string Gpu::gather(Draw& d, const std::vector<Input>& inputs, uint32_t count, bool indexed, uint32_t indices, uint32_t& number) {
+  d.count = count;
+
+  const uint32_t first = regs_[BASE_VERTEX];
+  uint32_t lowest = 0;
+  number = count;
+  bool cuts = false;
+  if (indexed) {
+    const bool wide = indexType_ == 9;
+    if (!wide && indexType_ != 4) return notYet("index type " + hex(indexType_));
+    if (uint64_t(indices) + uint64_t(count) * (wide ? 4 : 2) > 1ull << 32) return "indices outside of the memory";
+    d.indices.resize(count);
+    uint32_t highest = 0;
+    lowest = ~0u;
+    const uint32_t cut = regs_[VGT_MULTI_PRIM_IB_RESET_INDX] & (wide ? ~0u : 0xFFFFu);  // in a strip, this number starts a new one
+    const bool strip = d.primitive == 3 || d.primitive == 5 || d.primitive == 6;
+    if (!strip && !wide) for (uint32_t k = 0; k < count; k++) {
+      uint16_t i;
+      memcpy(&i, mem_ + indices + 2 * k, 2);
+      i = __builtin_bswap16(i);
+      d.indices[k] = i; lowest = std::min<uint32_t>(lowest, i); highest = std::max<uint32_t>(highest, i);
+    } else for (uint32_t k = 0; k < count; k++) {
+      const uint32_t i = d.indices[k] = wide ? rd32(mem_, indices + 4 * k) : rd16(mem_, indices + 2 * k);
+      if (i == cut && strip) { cuts = true; d.indices[k] = ~0u; continue; }
+      lowest = std::min(lowest, i); highest = std::max(highest, i);
+    }
+    if (lowest > highest) { d.count = 0; return ""; }  // nothing but cuts
+    number = highest - lowest + 1;
+    if (number > 1 << 24 || !number) return "indices that are too far apart";
+    if (!cuts) { if (lowest) for (uint32_t& i : d.indices) i -= lowest; }
+    else for (uint32_t& i : d.indices) if (i != ~0u) i -= lowest;
+  }
+  if (!assemble(d, cuts)) return notYet("primitive type " + std::to_string(d.primitive));
+  if (!d.count) return "";
+  d.firstVertex = first + lowest;
+  collect(d, inputs, d.firstVertex, number);
+  return "";
+}
+std::string Gpu::mesh(Draw& d, const std::vector<Input>& inputs, uint32_t count, bool indexed, uint32_t indices) {
+  uint32_t number = 0;
+  bool usual = renderer_.keepsMeshes() && !inputs.empty() && (!indexed || indexType_ == 4 || indexType_ == 9);
+  for (const Input& in : inputs) usual &= !in.to.perInstance && !(in.bytes & 3) && in.stride;
+  if (!usual) return gather(d, inputs, count, indexed, indices, number);
+  std::vector<uint32_t>& key = meshKey_;
+  key.assign({count, indexed ? indices : 0, indexed ? indexType_ : 0, d.primitive, regs_[VGT_MULTI_PRIM_IB_RESET_INDX], regs_[BASE_VERTEX]});
+  for (const Input& in : inputs) key.insert(key.end(), {in.buffer, in.offset, in.size, in.stride, in.bytes, in.swap, in.to.slot, uint32_t(in.to.bits) << 24 | uint32_t(in.to.parts) << 16 | uint32_t(in.to.kind) << 8});
+  uint64_t print = key.size();
+  for (uint32_t w : key) print = (print ^ w) * 0x9E3779B97F4A7C15ull, print ^= print >> 29;
+  Mesh& m = meshes_[print];
+  if (m.key != key) { if (m.id) renderer_.forgetMesh(m.id); m = {}; m.key = key; }
+  const bool today = m.usedAt == swaps_;
+  m.usedAt = swaps_;
+  if (m.strange || swaps_ < m.restUntil) return gather(d, inputs, count, indexed, indices, number);
+  const auto contents = [](const Draw& x) {
+    uint64_t h = x.count;
+    for (uint8_t b : x.vertices) h = (h ^ b) * 0x100000001B3ull;
+    for (uint32_t w : x.indices) h = (h ^ w) * 0x100000001B3ull;
+    return h;
+  };
+  if (m.id && !renderer_.hasMesh(m.id)) m.id = 0, m.restUntil = swaps_ + 8;  // it was never drawn, or there was no room for it
+  if (m.id) {
+    bool same = true;
+    for (const Range& r : m.ranges) if (memoryVersion(r.address, r.bytes, true) != r.version) { same = false; break; }
+    if (same) {
+      if (doubts) {
+        Draw again{};
+        again.primitive = d.primitive;
+        if (std::string e = gather(again, inputs, count, indexed, indices, number); !e.empty()) return e;
+        if (contents(again) != m.print || again.count != m.count || again.primitive != m.primitive || again.firstVertex != m.first) return "graphics: a kept mesh is not what the program has in its memory now";
+      }
+      describe(d, inputs);
+      d.count = m.count; d.primitive = m.primitive; d.firstVertex = m.first;
+      d.mesh = m.id; d.meshKept = true;
+      meshesUsedAgain++;
+      return "";
+    }
+    renderer_.forgetMesh(m.id);
+    m.id = 0;
+    if (++m.changes >= 3) m.changes = 0, m.restUntil = swaps_ + 60 + print % 64;  // it moves: looking for changes would only take time
+  } else if (!today && m.count == 0) {  // the first time: perhaps it is never used again
+    m.count = 1;
+    return gather(d, inputs, count, indexed, indices, number);
+  }
+  if (swaps_ < m.restUntil) return gather(d, inputs, count, indexed, indices, number);
+  // First the state of the memory, then its contents: a change in between shows the next time.
+  m.ranges.clear();
+  if (indexed) {
+    const uint32_t bytes = count * (indexType_ == 9 ? 4 : 2);
+    if (uint64_t(indices) + bytes > 1ull << 32) return gather(d, inputs, count, indexed, indices, number);
+    m.ranges.push_back({indices, bytes, memoryVersion(indices, bytes, true)});
+  }
+  const uint32_t was = d.primitive;
+  if (std::string e = gather(d, inputs, count, indexed, indices, number); !e.empty() || !d.count) return e;
+  const size_t ofIndices = m.ranges.size();
+  for (const Input& in : inputs) {
+    const uint64_t from = in.buffer + uint64_t(d.firstVertex) * in.stride + in.offset, to = from + uint64_t(number - 1) * in.stride + in.bytes;
+    if (to > in.buffer + uint64_t(in.size) || to > 1ull << 32) { m.strange = true; return ""; }  // partly outside of its buffer
+    bool joined = false;  // with the other parts of the same vertices
+    for (size_t k = ofIndices; k < m.ranges.size() && !joined; k++) {
+      Range& r = m.ranges[k];
+      const uint64_t low = std::min<uint64_t>(r.address, from), high = std::max<uint64_t>(uint64_t(r.address) + r.bytes, to);
+      if (high - low <= std::max<uint64_t>(r.bytes, to - from) + in.stride) r.address = uint32_t(low), r.bytes = uint32_t(high - low), joined = true;
+    }
+    if (!joined) m.ranges.push_back({uint32_t(from), uint32_t(to - from), 0});
+  }
+  for (size_t k = ofIndices; k < m.ranges.size(); k++) m.ranges[k].version = memoryVersion(m.ranges[k].address, m.ranges[k].bytes, true);
+  d.primitive = was;
+  d.vertices.clear(); d.perInstance.clear(); d.indices.clear(); d.attributes.clear(); d.stride = d.instanceStride = 0;
+  if (std::string e = gather(d, inputs, count, indexed, indices, number); !e.empty() || !d.count) return e;
+  m.count = d.count; m.primitive = d.primitive; m.first = d.firstVertex;
+  if (doubts) m.print = contents(d);
+  m.id = d.mesh = nextMesh_++;
+  return "";
+}
+
 std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
   if (!count || !instances_) return "";
   if (count > 1 << 24) return "a draw with too many vertices";
@@ -679,41 +803,9 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
   if (!d.vertexShader->readsVertices) inputs.clear();
 
   if (d.colors.empty() && !d.depth.address) return "";  // nothing to paint on
-  d.count = count;
   d.instances = instances_;
-
-  const uint32_t first = regs_[BASE_VERTEX];
-  uint32_t lowest = 0, number = count;
-  bool cuts = false;
-  if (indexed) {
-    const bool wide = indexType_ == 9;
-    if (!wide && indexType_ != 4) return notYet("index type " + hex(indexType_));
-    if (uint64_t(indices) + uint64_t(count) * (wide ? 4 : 2) > 1ull << 32) return "indices outside of the memory";
-    d.indices.resize(count);
-    uint32_t highest = 0;
-    lowest = ~0u;
-    const uint32_t cut = regs_[VGT_MULTI_PRIM_IB_RESET_INDX] & (wide ? ~0u : 0xFFFFu);  // in a strip, this number starts a new one
-    const bool strip = d.primitive == 3 || d.primitive == 5 || d.primitive == 6;
-    if (!strip && !wide) for (uint32_t k = 0; k < count; k++) {
-      uint16_t i;
-      memcpy(&i, mem_ + indices + 2 * k, 2);
-      i = __builtin_bswap16(i);
-      d.indices[k] = i; lowest = std::min<uint32_t>(lowest, i); highest = std::max<uint32_t>(highest, i);
-    } else for (uint32_t k = 0; k < count; k++) {
-      const uint32_t i = d.indices[k] = wide ? rd32(mem_, indices + 4 * k) : rd16(mem_, indices + 2 * k);
-      if (i == cut && strip) { cuts = true; d.indices[k] = ~0u; continue; }
-      lowest = std::min(lowest, i); highest = std::max(highest, i);
-    }
-    if (lowest > highest) return "";  // nothing but cuts
-    number = highest - lowest + 1;
-    if (number > 1 << 24 || !number) return "indices that are too far apart";
-    if (!cuts) { if (lowest) for (uint32_t& i : d.indices) i -= lowest; }
-    else for (uint32_t& i : d.indices) if (i != ~0u) i -= lowest;
-  }
-  if (!assemble(d, cuts)) return notYet("primitive type " + std::to_string(d.primitive));
+  if (std::string e = mesh(d, inputs, count, indexed, indices); !e.empty()) return e;
   if (!d.count) return "";
-  d.firstVertex = first + lowest;
-  collect(d, inputs, d.firstVertex, number);
 
   const float xs = asFloat(regs_[PA_CL_VPORT_XSCALE]), xo = asFloat(regs_[PA_CL_VPORT_XSCALE + 1]), ys = asFloat(regs_[PA_CL_VPORT_XSCALE + 2]), yo = asFloat(regs_[PA_CL_VPORT_XSCALE + 3]),
               zs = asFloat(regs_[PA_CL_VPORT_XSCALE + 4]), zo = asFloat(regs_[PA_CL_VPORT_XSCALE + 5]);
