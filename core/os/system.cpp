@@ -34,7 +34,16 @@ System::System(const Rpx& program, uint8_t* m, Runner run) : mem(m), program_(pr
 }
 
 uint64_t System::now() const {
-  return TICKS_PER_SECOND + ticksFromNs(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start_).count()));
+  return TICKS_PER_SECOND + ticksFromNs(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start_).count()) - rested_);
+}
+void System::rest() {
+  const auto since = std::chrono::steady_clock::now();
+  while (pause_ && error_.empty()) {
+    if (whileResting) if (std::string e = whileResting(); !e.empty()) return fail(e);
+    std::unique_lock hold(restLock_);
+    rest_.wait_for(hold, std::chrono::milliseconds(50), [this] { return !pause_; });
+  }
+  rested_ += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - since).count());
 }
 void System::message(const std::string& s) {
   messageCount_++;
@@ -349,6 +358,7 @@ std::string System::play() {
     break;
   }
   while (error_.empty() && !exited_) {
+    if (pause_) { rest(); continue; }
     timers();
     if (tell_.exchange(false)) fprintf(stderr, "The threads:%s\n%s\n", threadList().c_str(), trail().c_str());
     if (!until_.empty() && seconds() > mostSeconds_) return until_ + " was not reached in " + std::to_string(mostSeconds_) + " seconds. The threads:" + threadList();

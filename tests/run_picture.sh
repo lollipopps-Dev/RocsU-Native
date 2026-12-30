@@ -12,9 +12,11 @@ if [ $name = triangle ]; then all=240 at=200; elif [ $name = states ]; then all=
 python3 $root/tests/make_$name.py $t/right.ppm
 run() { timeout 100 $cli slow $hb/$1.rpx messages graphics=checked compare=$at:$t/right.ppm $3 > $t/$1$2.out 2> $t/$1$2.err; }
 run $name & a=$!; run $name-wrong & b=$!; run $name -window window & d=$!  # also through a window
+[ $name != textured ] || { run $name -disturbed "disturb=$((1 + RANDOM)) window" & e=$!; }  # the user pauses, and the window goes away and comes back
 [ $name != triangle ] || { run triangle-shader & c=$!; }
 wait $a || say "the picture test failed" $t/$name.err
 wait $d && grep -q "^picture $at is right" $t/$name-window.out && grep -q "^pictures: $all, shown in the window: $all$" $t/$name-window.out || say "the window test failed" <(cat $t/$name-window.*)
+[ $name != textured ] || { wait $e && grep -q "^picture $at is right" $t/$name-disturbed.out && grep -q "^pictures: $all" $t/$name-disturbed.out; } || say "the test with pauses and new windows failed" <(cat $t/$name-disturbed.*)
 ! wait $b || say "a picture with a small mistake was accepted" $t/$name-wrong.out
 grep -q "^picture $at is right: 1280x720 points" $t/$name.out && grep -q "^$all pictures drawn$" $t/$name.out && grep -q "^pictures: $all$" $t/$name.out || say "no result" $t/$name.out
 ! grep -q "^Vulkan: " $t/*.err || say "Vulkan's checker complains" <(cat $t/*.err)

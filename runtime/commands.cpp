@@ -9,7 +9,8 @@
 //   rocsu-cli slow  game.rpx              run with the interpreter only
 // play and slow take: files=<game folder or .wua>  save=<folder>  messages (show the program's own messages; not for logs)
 //                      until=<library.function> (success is reaching that call)  limit=<seconds> (for until)  list (say which functions were called)
-//                      hands=<file> (for tests: what the user presses)
+//                      hands=<file> (for tests: what the user presses; ffffffff: pause the program, fffffffe: go on)
+//                      disturb=<number> (for tests: pause, change the window and how the picture fills it, again and again)
 //                      shuffle=<number> (for tests: threads take turns in another order)
 //                      skip (what we cannot draw yet is left out and listed, instead of ending the run. For games)
 //                      graphics=vulkan | checked (Vulkan's own checker looks at every call; any complaint is an error) | record:<file> (only write down what is drawn)
@@ -167,7 +168,7 @@ int command(int argc, char** argv, const Host& host) {
   std::string game, saves, until;
   bool messages = false, list = false, skip = false;
   uint32_t limit = 60;
-  uint32_t shuffle = 0, compareAt = 0, pictureAt = 0;
+  uint32_t shuffle = 0, disturb = 0, compareAt = 0, pictureAt = 0;
   std::string graphics, compareWith, pictureTo, hands;
   auto numbered = [](const std::string& a, uint32_t& n, std::string& path) { char* end; n = uint32_t(strtoul(a.c_str(), &end, 10)); if (!n || *end != ':') return false; path = end + 1; return true; };
   for (int k = fast ? 4 : 3; k < argc; k++) {
@@ -175,6 +176,7 @@ int command(int argc, char** argv, const Host& host) {
     if (a.rfind("files=", 0) == 0) game = a.substr(6);
     else if (a.rfind("save=", 0) == 0) saves = a.substr(5);
     else if (a.rfind("hands=", 0) == 0) hands = a.substr(6);
+    else if (a.rfind("disturb=", 0) == 0) disturb = uint32_t(strtoul(a.c_str() + 8, nullptr, 10));
     else if (a == "messages") messages = true;
     else if (a == "list") list = true;
     else if (a == "skip") skip = true;
@@ -266,9 +268,9 @@ int command(int argc, char** argv, const Host& host) {
     std::shared_ptr<FILE> f(fopen(hands.c_str(), "r"), [](FILE* f) { if (f) fclose(f); });
     if (!f) return fail("cannot read what the hands do");
     console.pad = &scripted;
-    std::thread([f, &scripted] {
+    std::thread([f, &scripted, &console] {
       unsigned after, buttons; float x, y, z, w;
-      while (fscanf(f.get(), "%u %x %f %f %f %f", &after, &buttons, &x, &y, &z, &w) == 6) { std::this_thread::sleep_for(std::chrono::milliseconds(after)); scripted.move({x, y}, {z, w}); scripted.press(buttons); }
+      while (fscanf(f.get(), "%u %x %f %f %f %f", &after, &buttons, &x, &y, &z, &w) == 6) { std::this_thread::sleep_for(std::chrono::milliseconds(after)); scripted.move({x, y}, {z, w}); if (buttons >= 0xFFFFFFFE) console.pause(buttons & 1); else scripted.press(buttons); }
     }).detach();
   }
   console.files = &files;
@@ -290,7 +292,23 @@ int command(int argc, char** argv, const Host& host) {
     fprintf(stderr, "\n");
     if (all && g && g->gpu.leftOut) fprintf(stderr, "Not drawn, because RocsU cannot do it yet:%s\n", g->gpu.skipped().c_str());
   };
-  if (host.reporter) host.reporter([report] { report(true); });
+  if (host.controls) host.controls({[report] { report(true); }, [&console](bool on) { console.pause(on); }, [&console, vulkan]() -> Host::Numbers {
+    Graphics* g = drawing;
+    return {console.seconds(), vulkan ? vulkan->swaps() : 0, g ? uint64_t(g->gpu.draws) : 0, g ? uint64_t(g->gpu.leftOut) : 0};
+  }});
+  if (vulkan) console.whileResting = [vulkan] { return vulkan->again(); };
+  if (disturb) std::thread([&console, vulkan, &host, seed = disturb]() mutable {  // for tests: a user who cannot sit still
+    auto some = [&](uint32_t n) { seed = seed * 1103515245 + 12345; return (seed >> 16) % n; };
+    for (;;) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(some(120)));
+      const bool rest = some(3);
+      if (rest) console.pause(true);
+      if (vulkan && some(2)) { vulkan->loseWindow(); std::this_thread::sleep_for(std::chrono::milliseconds(some(60))); vulkan->newWindow(host.makeWindow); }
+      if (vulkan) vulkan->look(gfx::VulkanRenderer::Shape(some(3)), some(2));
+      std::this_thread::sleep_for(std::chrono::milliseconds(some(200)));
+      if (rest) console.pause(false);
+    }
+  }).detach();
   std::thread([&console, &until, limit, &host, vulkan, skip, report] {  // a freeze must say something
     if (!until.empty()) {  // the console itself stops when the time is up, but not while the program never calls it
       std::this_thread::sleep_for(std::chrono::seconds(limit + 3));
@@ -301,6 +319,7 @@ int command(int argc, char** argv, const Host& host) {
     uint32_t pictures = 0, still = 0, told = 0;
     for (uint64_t last = 0, quiet = 0, time = 1;; time++) {
       std::this_thread::sleep_for(std::chrono::seconds(1));
+      if (console.paused()) { quiet = still = 0; continue; }
       const uint64_t calls = console.calls();
       quiet = calls == last ? quiet + 1 : 0;
       last = calls;
@@ -316,7 +335,7 @@ int command(int argc, char** argv, const Host& host) {
   }).detach();
   std::string error = console.play();
   if (skip) report(true);
-  if (host.reporter) host.reporter({});
+  if (host.controls) host.controls({});
   if (renderer && error.empty()) error = renderer->finish();
   if (vulkan) printf(host.windowExtension ? "pictures: %u, shown in the window: %u\n" : "pictures: %u\n", vulkan->swaps(), vulkan->shown());
   if (error.empty() && compareAt && !compared) error = "the program ended before picture " + std::to_string(compareAt);

@@ -1,4 +1,5 @@
 #include "vulkan.h"
+#include <atomic>
 #include <dlfcn.h>
 #include <algorithm>
 #include <cstdio>
@@ -98,6 +99,9 @@ class Vulkan final : public VulkanRenderer {
   std::string finish() override;
   std::string read(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) override;
   void loseWindow() override;
+  void newWindow(const std::function<uint64_t(void*, void*)>& make) override;
+  void look(Shape shape, bool sharp) override;
+  std::string again() override;
   uint32_t swaps() const override { return swaps_; }
   uint32_t shown() const override { return shown_; }
   std::string about() const override { return about_; }
@@ -169,6 +173,9 @@ class Vulkan final : public VulkanRenderer {
 
   std::recursive_mutex queueLock_;                  // the app may take the window away from another thread
   VkSurfaceKHR surface_ = VK_NULL_HANDLE;
+  bool swapchainPossible_ = false;  // there was a window at the start, so the device can show pictures
+  std::atomic<Shape> shape_{Shape::Whole};
+  std::atomic<bool> sharp_{false}, stale_{false};  // stale: the window does not show the last picture, or not as it should
   VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
   VkExtent2D windowSize_{};
   std::vector<VkImage> windowImages_;
@@ -219,6 +226,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
     SURFACE_FUNCTIONS(LOAD_INSTANCE)
     surface_ = reinterpret_cast<VkSurfaceKHR>(options.makeWindow(instance_, reinterpret_cast<void*>(vk.GetInstanceProcAddr)));
     if (!surface_) return "the window cannot be used for graphics";
+    swapchainPossible_ = true;
   }
 
   uint32_t n = 0;
@@ -1031,11 +1039,20 @@ std::string Vulkan::present() {
   vk.CmdClearColorImage(commands(), window, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
   barrier(window, all.aspectMask, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
   to(tv_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-  uint32_t w = windowSize_.width, h = windowSize_.height;  // as large as fits, in the right shape
-  if (uint64_t(w) * tv_.height > uint64_t(h) * tv_.width) w = std::max<uint32_t>(1, uint64_t(h) * tv_.width / tv_.height);
-  else h = std::max<uint32_t>(1, uint64_t(w) * tv_.height / tv_.width);
-  const VkImageBlit b = whole(tv_.width, tv_.height, {int32_t(windowSize_.width - w) / 2, int32_t(windowSize_.height - h) / 2}, w, h);
-  vk.CmdBlitImage(commands(), tv_.image, tv_.layout, window, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+  uint32_t w = windowSize_.width, h = windowSize_.height, cutX = 0, cutY = 0;
+  const bool wide = uint64_t(w) * tv_.height > uint64_t(h) * tv_.width;  // the window is wider than the picture
+  const Shape shape = shape_;
+  if (shape == Shape::Whole) {  // as large as fits, in the right shape
+    if (wide) w = std::max<uint32_t>(1, uint64_t(h) * tv_.width / tv_.height);
+    else h = std::max<uint32_t>(1, uint64_t(w) * tv_.height / tv_.width);
+  } else if (shape == Shape::Filled) {
+    if (wide) cutY = uint32_t((tv_.height - uint64_t(tv_.width) * h / w) / 2);
+    else cutX = uint32_t((tv_.width - uint64_t(tv_.height) * w / h) / 2);
+  }
+  VkImageBlit b = whole(tv_.width, tv_.height, {int32_t(windowSize_.width - w) / 2, int32_t(windowSize_.height - h) / 2}, w, h);
+  b.srcOffsets[0].x += int32_t(cutX); b.srcOffsets[0].y += int32_t(cutY);
+  b.srcOffsets[1].x -= int32_t(cutX); b.srcOffsets[1].y -= int32_t(cutY);
+  vk.CmdBlitImage(commands(), tv_.image, tv_.layout, window, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, sharp_ ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
   barrier(window, all.aspectMask, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
   TRY(submit(acquired, rendered_[n]));
   VkPresentInfoKHR p{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -1069,6 +1086,18 @@ void Vulkan::loseWindow() {
   destroySwapchain();
   vk.DestroySurfaceKHR(instance_, surface_, nullptr);
   surface_ = VK_NULL_HANDLE;
+}
+void Vulkan::newWindow(const std::function<uint64_t(void*, void*)>& make) {
+  loseWindow();
+  std::lock_guard hold(queueLock_);
+  if (swapchainPossible_) surface_ = reinterpret_cast<VkSurfaceKHR>(make(instance_, reinterpret_cast<void*>(vk.GetInstanceProcAddr)));
+  stale_ = true;
+}
+void Vulkan::look(Shape shape, bool sharp) { shape_ = shape; sharp_ = sharp; stale_ = true; }
+std::string Vulkan::again() {
+  if (!tv_.image || !stale_.exchange(false)) return "";
+  TRY(begin());
+  return present();
 }
 
 std::string Vulkan::read(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) {

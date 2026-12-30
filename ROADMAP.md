@@ -160,6 +160,10 @@ and is put together when a shader reads the whole picture; reading what is being
 for each point, as Cemu does, and the log says so. The controls: all buttons and both sticks (`tests/run_pad.sh`); leaving a game is now + and - held for a second, or "back".
 Not tested on a handheld. Still left out: geometry shaders, stream out, polygons drawn as lines or points, one color for several pictures, shaders that read a smoothed picture.
 
+**0.0.9-e on a Thor Max (2026-12-30):** 81 seconds, 2,325 pictures (about 29 per second, with much more drawn in each), 338,366 draws, 67,778 left out, all for one reason: the game uses the same
+memory for several pictures, one after the other, and an old picture was in the way of the new one. In 0.0.9-f the newest picture counts. Tested on Linux: a large and a small picture take turns in the same memory.
+The user also asked for a menu in the game (Back button): it is in 0.0.9-f. Frame rate, picture quality and frame generation are for later, as the user said, and so is putting a save backup back.
+
 **Decided by the user (2026-12-30):** 0.0.9-f is the last small version of 0.0.9. If the first frame is not there by then, all the rest goes into 0.0.10, and 0.0.10 is only
 released when the game can be seen and moves with the controls.
 
