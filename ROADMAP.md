@@ -136,7 +136,7 @@ or "not a number" differ from the console is still open.
 **Result of 0.0.9-a on Linux (2026-12-30):** `tests/homebrew/sound.c` checks when sound moves on, repeats, ends and calls the program, 10 of 10 runs. `tests/homebrew/states.c`
 draws with two graphics states, copies, strips, quads and lines, and matches the calculated picture, without a complaint of Vulkan's checker. 7 mistakes planted on purpose were all found.
 A real game now runs with `skip`: a draw that we cannot do yet is left out, counted and listed by name. Our own test programs stay strict.
-Known limits: nothing can be heard; geometry shaders, stream out, tessellation, stencil, several color buffers, whole-number colors,
+Known limits: nothing can be heard; geometry shaders, stream out, tessellation, whole-number colors,
 smoothed edges and drawing on a part of a picture are left out; time that the graphics chip measures is not real.
 
 **0.0.9-c on a Thor (2026-12-30):** Captain Toad made 5 or 6 pictures and about 522,000 system calls, then froze in a loop without system calls. All 14 things left out

@@ -42,11 +42,23 @@ struct TextureUse {  // one picture that a shader reads
   Sampler sampler;
 };
 
+struct Canvas {  // one of the up to 8 pictures that a draw paints on
+  Target target;                          // without an address: the shader's output of this number goes nowhere
+  uint32_t channels = 15;                 // which of red, green, blue, alpha are written
+  bool blend = false;
+  uint32_t blendControl = 0;              // as in the chip's register
+};
+struct StencilSide {  // for triangles seen from the front, or from the back
+  uint32_t compare = 7, fail = 0, depthFail = 0, pass = 0;  // compare: as for depth. The others: keep, zero, replace, one more, one less, invert, one more and around, one less and around
+  uint32_t reference = 0, mask = 0, writeMask = 0;
+};
+
 struct Draw {
   const Shader *vertexShader, *pixelShader;  // these live as long as the Gpu
   std::vector<Uniform> uniforms;
   std::vector<TextureUse> textures;
-  Target color, depth;                    // depth.pixels may be None
+  std::vector<Canvas> colors;             // by the number of the shader's output. None: only depth
+  Target depth;                           // depth.pixels may be None
   uint32_t primitive = 4;                 // 2: lines, 3: a strip of lines, 4: triangles, 6: a strip of triangles. Everything else is made of these
   std::vector<Attribute> attributes;
   uint32_t stride = 0, instanceStride = 0;
@@ -58,12 +70,14 @@ struct Draw {
   std::array<float, 6> viewport{};        // x, y, width, height (negative: up side down), nearest and farthest depth
   std::array<int32_t, 4> scissor{};       // left, top, width, height
   bool halfZ = false;                     // the program counts depth from 0 to 1 and not from -1 to 1
-  uint32_t channels = 15;                 // which of red, green, blue, alpha are written
-  bool blend = false;
-  uint32_t blendControl = 0;              // as in the chip's register
   std::array<float, 4> blendColor{};
   bool depthTest = false, depthWrite = false;
   uint32_t depthCompare = 7;              // never, less, equal, less or equal, greater, not equal, greater or equal, always
+  bool stencil = false;
+  StencilSide front, back;
+  bool offset = false;                    // moves the depth a little: by a number of smallest steps, and by how steep it is
+  float offsetSteps = 0, offsetSteep = 0, offsetMost = 0;
+  bool anyDepth = false;                  // points nearer than the nearest and farther than the farthest depth stay
   bool cullFront = false, cullBack = false, clockwise = false;
 };
 

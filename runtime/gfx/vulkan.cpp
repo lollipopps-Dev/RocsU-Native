@@ -16,7 +16,7 @@
   F(CreateFence) F(DestroyFence) F(WaitForFences) F(ResetFences) F(CreateSemaphore) F(DestroySemaphore) F(QueueSubmit) F(CreateBuffer) F(DestroyBuffer) F(GetBufferMemoryRequirements) F(BindBufferMemory) \
   F(CreateImage) F(DestroyImage) F(GetImageMemoryRequirements) F(BindImageMemory) F(CreateImageView) F(DestroyImageView) F(AllocateMemory) F(FreeMemory) F(MapMemory) F(CreateShaderModule) F(DestroyShaderModule) \
   F(CreatePipelineLayout) F(DestroyPipelineLayout) F(CreateGraphicsPipelines) F(DestroyPipeline) F(CmdPipelineBarrier) F(CmdClearColorImage) F(CmdClearDepthStencilImage) F(CmdBlitImage) F(CmdCopyImage) F(CmdCopyImageToBuffer) F(CmdCopyBufferToImage) F(CreateSampler) F(DestroySampler) \
-  F(CmdBeginRendering) F(CmdEndRendering) F(CmdBindPipeline) F(CmdSetViewport) F(CmdSetScissor) F(CmdSetBlendConstants) F(CmdPushConstants) F(CmdBindVertexBuffers) F(CmdBindIndexBuffer) \
+  F(CmdBeginRendering) F(CmdEndRendering) F(CmdBindPipeline) F(CmdSetViewport) F(CmdSetScissor) F(CmdSetBlendConstants) F(CmdSetDepthBias) F(CmdSetStencilReference) F(CmdSetStencilCompareMask) F(CmdSetStencilWriteMask) F(CmdPushConstants) F(CmdBindVertexBuffers) F(CmdBindIndexBuffer) \
   F(CreateDescriptorSetLayout) F(DestroyDescriptorSetLayout) F(CreateDescriptorPool) F(DestroyDescriptorPool) F(ResetDescriptorPool) F(AllocateDescriptorSets) F(UpdateDescriptorSets) F(CmdBindDescriptorSets) F(CmdDraw) F(CmdDrawIndexed)
 #define WINDOW_FUNCTIONS(F) F(CreateSwapchainKHR) F(DestroySwapchainKHR) F(GetSwapchainImagesKHR) F(AcquireNextImageKHR) F(QueuePresentKHR)
 #define SURFACE_FUNCTIONS(F) F(DestroySurfaceKHR) F(GetPhysicalDeviceSurfaceSupportKHR) F(GetPhysicalDeviceSurfaceCapabilitiesKHR) F(GetPhysicalDeviceSurfaceFormatsKHR)
@@ -149,13 +149,16 @@ class Vulkan final : public VulkanRenderer {
   uint32_t uniformLimit_ = 65536;
   float slantedLimit_ = 1, movedLimit_ = 0;
   bool packed_ = false, mirrorsOnce_ = false;       // BC formats, and one way of reading outside of a texture
+  bool clampsDepth_ = false, limitsOffset_ = false, separateMixing_ = false;
+  uint32_t mostColors_ = 4;
   std::map<uint64_t, Image> textures_;              // by Texture::id
   std::map<std::string, VkSampler> samplers_;
   std::vector<VkDescriptorImageInfo> looks_;        // of the draw that is being recorded
   Frame frames_[3];
   int frame_ = 0;
   bool recording_ = false, rendering_ = false;
-  Target renderingColor_, renderingDepth_;
+  std::vector<Target> renderingColors_;
+  Target renderingDepth_;
   std::map<uint32_t, Image> pictures_;              // by address in the program's memory
   std::map<std::string, Way> pipelines_;
   Image tv_, gamepad_;
@@ -232,6 +235,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
     vk.GetPhysicalDeviceFeatures2(c, &f);
     uniformLimit_ = std::min(65536u, p.limits.maxUniformBufferRange);
     packed_ = f.features.textureCompressionBC; mirrorsOnce_ = f12.samplerMirrorClampToEdge;
+    clampsDepth_ = f.features.depthClamp; limitsOffset_ = f.features.depthBiasClamp; separateMixing_ = f.features.independentBlend; mostColors_ = p.limits.maxColorAttachments;
     slantedLimit_ = f.features.samplerAnisotropy ? p.limits.maxSamplerAnisotropy : 1; movedLimit_ = p.limits.maxSamplerLodBias;
     if (!f13.dynamicRendering) { why = std::string(p.deviceName) + " cannot do dynamic rendering"; continue; }
     vk.GetPhysicalDeviceQueueFamilyProperties(c, &n, nullptr);
@@ -267,6 +271,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
   VkPhysicalDeviceFeatures basic{};
   basic.robustBufferAccess = VK_TRUE;  // reading behind the end of a uniform block must not crash the chip. Every Vulkan device can do this
   basic.textureCompressionBC = packed_;
+  basic.depthClamp = clampsDepth_; basic.depthBiasClamp = limitsOffset_; basic.independentBlend = separateMixing_;
   basic.samplerAnisotropy = slantedLimit_ > 1;
   device.pEnabledFeatures = &basic;
   if (surface_) device.enabledExtensionCount = 1, device.ppEnabledExtensionNames = &swapchain;
@@ -710,9 +715,11 @@ VkFormat vertexFormat(const Attribute& a) {
 std::string Vulkan::pipeline(const Draw& d, Way& out) {
   std::string key;
   auto add = [&](const auto& v) { key.append(reinterpret_cast<const char*>(&v), sizeof v); };
-  add(d.vertexShader); add(d.pixelShader); add(d.primitive); add(d.stride); add(d.instanceStride); add(d.color.pixels); add(d.depth.pixels); add(d.channels);
-  add(d.blend ? d.blendControl : ~0u);
-  add(uint32_t(d.depthTest) | uint32_t(d.depthWrite) << 1 | d.depthCompare << 2 | uint32_t(d.cullFront) << 5 | uint32_t(d.cullBack) << 6 | uint32_t(d.clockwise) << 7);
+  add(d.vertexShader); add(d.pixelShader); add(d.primitive); add(d.stride); add(d.instanceStride); add(d.depth.pixels);
+  add(d.colors.size());
+  for (const Canvas& c : d.colors) { add(c.target.pixels); if (c.target.address) add(c.channels), add(c.blend ? c.blendControl : ~0u); }
+  if (d.stencil) for (const StencilSide* s : {&d.front, &d.back}) add(s->compare | s->fail << 3 | s->depthFail << 6 | s->pass << 9);
+  add(uint32_t(d.depthTest) | uint32_t(d.depthWrite) << 1 | d.depthCompare << 2 | uint32_t(d.cullFront) << 5 | uint32_t(d.cullBack) << 6 | uint32_t(d.clockwise) << 7 | uint32_t(d.stencil) << 8 | uint32_t(d.offset) << 9 | uint32_t(d.anyDepth) << 10);
   for (const Attribute& a : d.attributes) add(a);
   Way& p = pipelines_[key];
   if (p.pipeline) { out = p; return ""; }
@@ -753,32 +760,47 @@ std::string Vulkan::pipeline(const Draw& d, Way& out) {
   raster.cullMode = (d.cullFront ? VK_CULL_MODE_FRONT_BIT : 0) | (d.cullBack ? VK_CULL_MODE_BACK_BIT : 0);
   raster.frontFace = d.clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
   raster.lineWidth = 1;
+  raster.depthBiasEnable = d.offset;
+  raster.depthClampEnable = d.anyDepth;
+  if (d.anyDepth && !clampsDepth_) return "graphics: this chip cannot draw without a depth limit";
   VkPipelineMultisampleStateCreateInfo samples{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
   samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
   VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
   depth.depthTestEnable = d.depthTest; depth.depthWriteEnable = d.depthWrite; depth.depthCompareOp = VkCompareOp(d.depthCompare);  // the same numbers
-  VkPipelineColorBlendAttachmentState mix{};
-  mix.colorWriteMask = d.channels;
-  if (d.blend) {
-    VkFormatProperties can;
-    vk.GetPhysicalDeviceFormatProperties(chip_, viewOf(d.color.pixels), &can);
-    if (!(can.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT)) return std::string("graphics: this chip cannot mix colors on ") + name(d.color.pixels);
-    static constexpr VkBlendOp OPS[] = {VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX, VK_BLEND_OP_REVERSE_SUBTRACT};
-    const uint32_t c = d.blendControl, a = c >> 29 & 1 ? c >> 16 : c;  // alpha has its own rule only if the program says so
-    bool known = (c >> 5 & 7) < 5 && (a >> 5 & 7) < 5;
-    mix.blendEnable = VK_TRUE;
-    mix.srcColorBlendFactor = factor(c & 31, known); mix.dstColorBlendFactor = factor(c >> 8 & 31, known);
-    mix.srcAlphaBlendFactor = factor(a & 31, known); mix.dstAlphaBlendFactor = factor(a >> 8 & 31, known);
-    if (!known) return "this program cannot draw yet: a way to mix colors (" + std::to_string(c) + ")";
-    mix.colorBlendOp = OPS[c >> 5 & 7]; mix.alphaBlendOp = OPS[a >> 5 & 7];
+  if (d.stencil) {  // the same numbers. What it compares with is set for every draw
+    auto side = [](const StencilSide& s) { return VkStencilOpState{VkStencilOp(s.fail), VkStencilOp(s.pass), VkStencilOp(s.depthFail), VkCompareOp(s.compare), 0, 0, 0}; };
+    depth.stencilTestEnable = VK_TRUE; depth.front = side(d.front); depth.back = side(d.back);
   }
+  std::vector<VkPipelineColorBlendAttachmentState> mixes;
+  std::vector<VkFormat> colorFormats;
+  if (d.colors.size() > mostColors_) return "graphics: this chip cannot draw on " + std::to_string(d.colors.size()) + " pictures at a time";
+  for (const Canvas& to : d.colors) {
+    VkPipelineColorBlendAttachmentState mix{};
+    mix.colorWriteMask = to.target.address ? to.channels : 0;
+    colorFormats.push_back(viewOf(to.target.pixels));
+    if (to.target.address && to.blend) {
+      VkFormatProperties can;
+      vk.GetPhysicalDeviceFormatProperties(chip_, viewOf(to.target.pixels), &can);
+      if (!(can.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT)) return std::string("graphics: this chip cannot mix colors on ") + name(to.target.pixels);
+      static constexpr VkBlendOp OPS[] = {VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX, VK_BLEND_OP_REVERSE_SUBTRACT};
+      const uint32_t c = to.blendControl, a = c >> 29 & 1 ? c >> 16 : c;  // alpha has its own rule only if the program says so
+      bool known = (c >> 5 & 7) < 5 && (a >> 5 & 7) < 5;
+      mix.blendEnable = VK_TRUE;
+      mix.srcColorBlendFactor = factor(c & 31, known); mix.dstColorBlendFactor = factor(c >> 8 & 31, known);
+      mix.srcAlphaBlendFactor = factor(a & 31, known); mix.dstAlphaBlendFactor = factor(a >> 8 & 31, known);
+      if (!known) return "this program cannot draw yet: a way to mix colors (" + std::to_string(c) + ")";
+      mix.colorBlendOp = OPS[c >> 5 & 7]; mix.alphaBlendOp = OPS[a >> 5 & 7];
+    }
+    mixes.push_back(mix);
+  }
+  if (!separateMixing_) for (const auto& m : mixes) if (memcmp(&m, &mixes[0], sizeof m)) return "graphics: this chip cannot mix colors in different ways for each picture";
   VkPipelineColorBlendStateCreateInfo colors{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-  colors.attachmentCount = 1; colors.pAttachments = &mix;
-  const VkDynamicState changing[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS};
-  VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, nullptr, 0, 3, changing};
-  const VkFormat colorFormat = viewOf(d.color.pixels), depthFormat = formatOf(d.depth.pixels);
+  colors.attachmentCount = uint32_t(mixes.size()); colors.pAttachments = mixes.data();
+  const VkDynamicState changing[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK};
+  VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, nullptr, 0, uint32_t(std::size(changing)), changing};
+  const VkFormat depthFormat = formatOf(d.depth.pixels);
   VkPipelineRenderingCreateInfo targets{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-  targets.colorAttachmentCount = 1; targets.pColorAttachmentFormats = &colorFormat;
+  targets.colorAttachmentCount = uint32_t(colorFormats.size()); targets.pColorAttachmentFormats = colorFormats.data();
   targets.depthAttachmentFormat = depthFormat;
   targets.stencilAttachmentFormat = depthFormat == VK_FORMAT_D32_SFLOAT_S8_UINT ? depthFormat : VK_FORMAT_UNDEFINED;
   VkGraphicsPipelineCreateInfo g{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &targets};
@@ -792,7 +814,11 @@ std::string Vulkan::pipeline(const Draw& d, Way& out) {
 }
 
 std::string Vulkan::draw(const Draw& d) {
-  if (d.depth.address == d.color.address) return "this program cannot draw yet: color and depth in the same place";
+  for (size_t n = 0; n < d.colors.size(); n++) {
+    const uint32_t a = d.colors[n].target.address;
+    if (a && a == d.depth.address) return "this program cannot draw yet: color and depth in the same place";
+    for (size_t k = 0; a && k < n; k++) if (d.colors[k].target.address == a) return "this program cannot draw yet: two colors in the same place";
+  }
   TRY(begin());
   Way way;
   TRY(pipeline(d, way));
@@ -801,40 +827,50 @@ std::string Vulkan::draw(const Draw& d) {
   if (d.stride) TRY(upload(d.vertices.data(), d.vertices.size(), vertexBuffer, vertexAt));
   if (d.instanceStride) TRY(upload(d.perInstance.data(), d.perInstance.size(), instanceBuffer, instanceAt));
   if (!d.indices.empty()) TRY(upload(d.indices.data(), 4 * d.indices.size(), indexBuffer, indexAt));
-  Image *color, *depth = nullptr;
-  TRY(picture(d.color, color));
+  Image* depth = nullptr;
+  std::vector<Image*> colors(d.colors.size());
+  std::vector<Target> targets;
+  for (size_t n = 0; n < colors.size(); n++) { targets.push_back(d.colors[n].target); if (targets[n].address) TRY(picture(targets[n], colors[n])); }
   if (d.depth.address) TRY(picture(d.depth, depth));
   looks_.resize(d.textures.size());
   for (size_t n = 0; n < d.textures.size(); n++) TRY(prepareTexture(d.textures[n], looks_[n]));  // before drawing starts, because pictures cannot be copied in the middle of it
-  if (!rendering_ || !(renderingColor_ == d.color) || !(renderingDepth_ == d.depth)) {
+  if (!rendering_ || renderingColors_ != targets || !(renderingDepth_ == d.depth)) {
     endRendering();
-    to(*color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    for (Image* c : colors) if (c) to(*c, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     if (depth) to(*depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-    VkRenderingAttachmentInfo c{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}, z = c;
-    c.imageView = color->view; c.imageLayout = color->layout; c.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; c.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    std::vector<VkRenderingAttachmentInfo> all;
+    VkRect2D area{{0, 0}, {~0u, ~0u}};  // the smallest one
+    auto fits = [&](const Image& i) { area.extent = {std::min(area.extent.width, i.width), std::min(area.extent.height, i.height)}; };
+    for (Image* i : colors) {
+      VkRenderingAttachmentInfo c{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+      if (i) c.imageView = i->view, c.imageLayout = i->layout, c.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, c.storeOp = VK_ATTACHMENT_STORE_OP_STORE, fits(*i);
+      all.push_back(c);
+    }
+    VkRenderingAttachmentInfo z{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    if (depth) fits(*depth);
     if (depth) z.imageView = depth->view, z.imageLayout = depth->layout, z.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, z.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     VkRenderingInfo r{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    r.renderArea.extent = {d.color.width, d.color.height};
-    if (depth) r.renderArea.extent = {std::min(d.color.width, d.depth.width), std::min(d.color.height, d.depth.height)};
+    r.renderArea = area;
     r.layerCount = 1;
-    r.colorAttachmentCount = 1; r.pColorAttachments = &c;
+    r.colorAttachmentCount = uint32_t(all.size()); r.pColorAttachments = all.data();
     if (depth) { r.pDepthAttachment = &z; if (depth->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) r.pStencilAttachment = &z; }
     vk.CmdBeginRendering(commands(), &r);
     rendering_ = true;
-    renderingColor_ = d.color; renderingDepth_ = d.depth;
+    renderingColors_ = targets; renderingDepth_ = d.depth;
   }
   VkCommandBuffer list = commands();
   vk.CmdBindPipeline(list, VK_PIPELINE_BIND_POINT_GRAPHICS, way.pipeline);
   TRY(bindUniforms(d, way));
   const VkViewport view{d.viewport[0], d.viewport[1], d.viewport[2], d.viewport[3], std::clamp(d.viewport[4], 0.0f, 1.0f), std::clamp(d.viewport[5], 0.0f, 1.0f)};
   vk.CmdSetViewport(list, 0, 1, &view);
-  VkRect2D box{{d.scissor[0], d.scissor[1]}, {uint32_t(d.scissor[2]), uint32_t(d.scissor[3])}};
-  if (depth) {  // never outside of the smaller picture
-    box.extent.width = std::min<int32_t>(d.scissor[2], std::max<int32_t>(0, int32_t(d.depth.width) - d.scissor[0]));
-    box.extent.height = std::min<int32_t>(d.scissor[3], std::max<int32_t>(0, int32_t(d.depth.height) - d.scissor[1]));
-  }
+  const VkRect2D box{{d.scissor[0], d.scissor[1]}, {uint32_t(d.scissor[2]), uint32_t(d.scissor[3])}};
   vk.CmdSetScissor(list, 0, 1, &box);
   vk.CmdSetBlendConstants(list, d.blendColor.data());
+  vk.CmdSetDepthBias(list, d.offsetSteps, limitsOffset_ ? d.offsetMost : 0, d.offsetSteep);
+  for (const StencilSide* s : {&d.front, &d.back}) {
+    const VkStencilFaceFlags side = s == &d.front ? VK_STENCIL_FACE_FRONT_BIT : VK_STENCIL_FACE_BACK_BIT;
+    vk.CmdSetStencilReference(list, side, s->reference); vk.CmdSetStencilCompareMask(list, side, s->mask); vk.CmdSetStencilWriteMask(list, side, s->writeMask);
+  }
   const struct { float half; uint32_t first; } settings{d.halfZ ? 1.0f : 0.0f, d.firstVertex};
   vk.CmdPushConstants(list, way.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 8, &settings);
   vk.CmdPushConstants(list, way.layout, VK_SHADER_STAGE_FRAGMENT_BIT, PIXEL_CONSTANTS, 4, &d.alphaReference);
