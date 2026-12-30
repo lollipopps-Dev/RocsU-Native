@@ -336,14 +336,16 @@ int command(int argc, char** argv, const Host& host) {
     return {console.seconds(), vulkan ? vulkan->swaps() : 0, g ? uint64_t(g->gpu.draws) : 0, g ? uint64_t(g->gpu.leftOut) : 0};
   }});
   if (vulkan) console.whileResting = [vulkan] { return vulkan->again(); };
+  static std::mutex windowing; static bool closed; closed = false;  // like in the app: nobody touches the window after the end
   if (disturb) std::thread([&console, vulkan, &host, seed = disturb]() mutable {  // for tests: a user who cannot sit still
     auto some = [&](uint32_t n) { seed = seed * 1103515245 + 12345; return (seed >> 16) % n; };
     for (;;) {
       std::this_thread::sleep_for(std::chrono::milliseconds(some(120)));
       const bool rest = some(3);
       if (rest) console.pause(true);
-      if (vulkan && some(2)) { vulkan->loseWindow(); std::this_thread::sleep_for(std::chrono::milliseconds(some(60))); vulkan->newWindow(host.makeWindow); }
-      if (vulkan) vulkan->look(gfx::VulkanRenderer::Shape(some(3)), some(2));
+      const auto window = [&](const auto& change) { std::lock_guard hold(windowing); if (vulkan && !closed) change(); };
+      if (some(2)) { window([&] { vulkan->loseWindow(); }); std::this_thread::sleep_for(std::chrono::milliseconds(some(60))); window([&] { vulkan->newWindow(host.makeWindow); }); }
+      window([&] { vulkan->look(gfx::VulkanRenderer::Shape(some(3)), some(2)); });
       std::this_thread::sleep_for(std::chrono::milliseconds(some(200)));
       if (rest) console.pause(false);
     }
@@ -379,6 +381,7 @@ int command(int argc, char** argv, const Host& host) {
   if (renderer && error.empty()) error = renderer->finish();
   if (vulkan) printf(host.windowExtension ? "pictures: %u, shown in the window: %u\n" : "pictures: %u\n", vulkan->swaps(), vulkan->shown());
   if (error.empty() && compareAt && !compared) error = "the program ended before picture " + std::to_string(compareAt);
+  { std::lock_guard hold(windowing); closed = true; }
   if (vulkan && host.started) host.started(nullptr);
   renderer.reset();
   fflush(stdout);
