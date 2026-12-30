@@ -9,7 +9,7 @@
 #include <vulkan/vulkan.h>
 
 // Every Vulkan function we use, loaded by name, so the program also starts on a machine without Vulkan.
-#define INSTANCE_FUNCTIONS(F) F(DestroyInstance) F(EnumeratePhysicalDevices) F(GetPhysicalDeviceProperties) F(GetPhysicalDeviceFeatures2) F(GetPhysicalDeviceMemoryProperties) \
+#define INSTANCE_FUNCTIONS(F) F(DestroyInstance) F(EnumeratePhysicalDevices) F(GetPhysicalDeviceProperties) F(GetPhysicalDeviceProperties2) F(GetPhysicalDeviceFeatures2) F(GetPhysicalDeviceMemoryProperties) \
   F(GetPhysicalDeviceQueueFamilyProperties) F(GetPhysicalDeviceFormatProperties) F(CreateDevice) F(GetDeviceProcAddr)
 #define DEVICE_FUNCTIONS(F) F(DestroyDevice) F(GetDeviceQueue) F(DeviceWaitIdle) F(CreateCommandPool) F(DestroyCommandPool) F(AllocateCommandBuffers) F(ResetCommandBuffer) F(BeginCommandBuffer) F(EndCommandBuffer) \
   F(CreateFence) F(DestroyFence) F(WaitForFences) F(ResetFences) F(CreateSemaphore) F(DestroySemaphore) F(QueueSubmit) F(CreateBuffer) F(DestroyBuffer) F(GetBufferMemoryRequirements) F(BindBufferMemory) \
@@ -210,7 +210,10 @@ std::string Vulkan::start(const VulkanOptions& options) {
       if (families[k].queueFlags & VK_QUEUE_GRAPHICS_BIT && shows) chip_ = c, family_ = k;
     }
     if (!chip_) { why = std::string(p.deviceName) + " cannot draw into this window"; continue; }
-    about_ = std::string(p.deviceName) + ", Vulkan " + version + ", driver " + std::to_string(p.driverVersion);
+    VkPhysicalDeviceVulkan12Properties p12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
+    VkPhysicalDeviceProperties2 more{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p12, {}};
+    vk.GetPhysicalDeviceProperties2(c, &more);
+    about_ = std::string(p.deviceName) + ", Vulkan " + version + ", driver " + std::to_string(p.driverVersion) + (p12.shaderSignedZeroInfNanPreserveFloat32 ? ", can keep endless numbers" : ", cannot keep endless numbers");
     break;
   }
   if (!chip_) return "graphics: " + why;

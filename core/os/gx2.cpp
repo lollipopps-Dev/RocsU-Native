@@ -128,7 +128,7 @@ constexpr uint32_t WIDTH = 4, HEIGHT = 8, DEPTH = 0xC, MIPS = 0x10, FORMAT = 0x1
 void surfaceSize(System& o, Thread& t) {
   const uint32_t s = arg(t, 0), bytes = bytesOf(o.r32(s + FORMAT));
   if (o.r32(s) != 1 || o.r32(s + DEPTH) > 1 || o.r32(s + MIPS) > 1 || o.r32(s + SAMPLES) || o.r32(s + TILES) != 1 || !bytes)
-    return o.fail("this program cannot draw yet: pictures with a shuffled layout come with the next step (0.0.8-b)");
+    return o.fail("this program cannot draw yet: pictures with a shuffled layout come with the next step (0.0.8-c)");
   const uint32_t unit = std::max(64u, 256 / bytes), pitch = (o.r32(s + WIDTH) + unit - 1) / unit * unit;
   o.w32(s + PITCH, pitch);
   o.w32(s + ALIGNMENT, 256);
