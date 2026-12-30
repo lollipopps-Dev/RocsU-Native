@@ -3,9 +3,26 @@
 
 namespace rocsu {
 
-static Thread* which(System& o, uint32_t addr) {
+constexpr uint32_t TAG = 0x320, ATTRIBUTES = 0x325, SUSPENDED = 0x328, PRIORITY = 0x32C, BASE_PRIORITY = 0x330;
+// The thread at that place, or null: the program may use the memory of a thread before it creates it, or again after its end.
+static Thread* exists(System& o, uint32_t addr) {
   Thread* t = o.find(addr);
-  if (!t) o.fail("a thread function got an address that is not a thread");
+  return t && t->done && o.r32(addr + TAG) != 0x74487244 ? nullptr : t;
+}
+static bool canBe(System& o, uint32_t addr) {
+  if (addr >= 0x01000000 && addr <= 0xFFFFFFFF - 0x6A0) return true;
+  char s[100];
+  snprintf(s, sizeof s, "a thread function got an address that is not a thread: %08X", addr);
+  o.fail(s);
+  return false;
+}
+static Thread* which(System& o, uint32_t addr) {
+  Thread* t = exists(o, addr);
+  if (!t && canBe(o, addr)) {
+    char s[100];
+    snprintf(s, sizeof s, "a thread function got a thread that was not created: %08X", addr);
+    o.fail(s);
+  }
   return t;
 }
 constexpr uint32_t SPECIFIC = 0x57C, EXCEPTIONS = 0x408;
@@ -74,8 +91,13 @@ const System::Function THREAD_FUNCTIONS[] = {
     answer(t, 1);
   }},
   {"OSResumeThread", [](System& o, Thread& t) {
-    Thread* x = which(o, arg(t, 0));
-    if (!x) return;
+    Thread* x = exists(o, arg(t, 0));
+    if (!x) {
+      if (!canBe(o, arg(t, 0))) return;
+      const uint32_t was = o.r32(arg(t, 0) + SUSPENDED);
+      if (int32_t(was) > 0) o.w32(arg(t, 0) + SUSPENDED, was - 1);
+      return answer(t, was);
+    }
     answer(t, uint32_t(x->suspended));
     if (x->suspended > 0 && --x->suspended == 0) o.resumed();
     o.show(*x);
@@ -93,26 +115,35 @@ const System::Function THREAD_FUNCTIONS[] = {
     wr8(o.mem, x->addr + 0x324, 0);
     answer(t, 1);
   }},
-  {"OSDetachThread", [](System& o, Thread& t) { if (Thread* x = which(o, arg(t, 0))) { x->detached = true; o.wakeAll(x->addr + 0x368); } }},
+  {"OSDetachThread", [](System& o, Thread& t) { 
+    if (Thread* x = exists(o, arg(t, 0))) { x->detached = true; o.wakeAll(x->addr + 0x368); }
+    else if (canBe(o, arg(t, 0))) wr8(o.mem, arg(t, 0) + ATTRIBUTES, rd8(o.mem, arg(t, 0) + ATTRIBUTES) | 8);
+  }},
   {"OSExitThread", endThread},
-  {"OSIsThreadTerminated", [](System& o, Thread& t) { if (Thread* x = which(o, arg(t, 0))) answer(t, x->done); }},
+  {"OSIsThreadTerminated", [](System& o, Thread& t) { 
+    if (Thread* x = exists(o, arg(t, 0))) answer(t, x->done);
+    else if (canBe(o, arg(t, 0))) answer(t, 1);
+  }},
   {"OSGetCurrentThread", [](System&, Thread& t) { answer(t, t.addr); }},
   {"OSGetCoreId", [](System&, Thread& t) { answer(t, t.s.coreId); }},
   {"OSYieldThread", [](System& o, Thread& t) { o.yield(t); }},
   {"OSSleepTicks", [](System& o, Thread& t) { o.wait(t, 0, "sleeps", false, o.now() + std::max<uint64_t>(1, arg64(t, 0))); }},
-  {"OSGetThreadPriority", [](System& o, Thread& t) { if (Thread* x = which(o, arg(t, 0))) answer(t, uint32_t(x->priority)); }},
+  {"OSGetThreadPriority", [](System& o, Thread& t) { 
+    if (Thread* x = exists(o, arg(t, 0))) answer(t, uint32_t(x->priority));
+    else if (canBe(o, arg(t, 0))) answer(t, o.r32(arg(t, 0) + BASE_PRIORITY));
+  }},
   {"OSSetThreadPriority", [](System& o, Thread& t) {
     if (arg(t, 1) > 31) return answer(t, 0);
-    if (Thread* x = which(o, arg(t, 0))) { x->priority = int(arg(t, 1)); o.show(*x); o.resumed(); answer(t, 1); }
+    if (Thread* x = exists(o, arg(t, 0))) { x->priority = int(arg(t, 1)); o.show(*x); o.resumed(); answer(t, 1); }
+    else if (canBe(o, arg(t, 0))) { o.w32(arg(t, 0) + PRIORITY, arg(t, 1)); o.w32(arg(t, 0) + BASE_PRIORITY, arg(t, 1)); answer(t, 1); }
   }},
   {"OSSetThreadAffinity", [](System& o, Thread& t) {
-    if (!(arg(t, 1) & 7)) return answer(t, 0);
-    if (Thread* x = which(o, arg(t, 0))) {
-      x->cores = arg(t, 1) & 7;
-      wr8(o.mem, x->addr + 0x325, (rd8(o.mem, x->addr + 0x325) & ~7u) | x->cores);
-      o.resumed();
-      answer(t, 1);
-    }
+    const uint32_t addr = arg(t, 0), cores = arg(t, 1) & 7;
+    if (!cores) return answer(t, 0);
+    if (Thread* x = exists(o, addr)) { x->cores = cores; o.resumed(); }
+    else if (!canBe(o, addr)) return;
+    wr8(o.mem, addr + ATTRIBUTES, (rd8(o.mem, addr + ATTRIBUTES) & ~7u) | cores);  // creating the thread sets it anew
+    answer(t, 1);
   }},
   {"OSSetThreadName", [](System& o, Thread& t) { o.w32(arg(t, 0) + 0x5C0, arg(t, 1)); }},
   {"OSGetThreadName", [](System& o, Thread& t) { answer(t, o.r32(arg(t, 0) + 0x5C0)); }},
