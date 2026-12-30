@@ -578,7 +578,7 @@ public class MainActivity extends Activity {
         early();
     }
     private void early() {
-        TextView early = line("Early test version: games cannot be played yet. \"Try to start\" shows how far this one gets.", Look.HAZE);
+        TextView early = line("Early test version: no game can be played properly yet. The gold button shows how far this one gets.", Look.HAZE);
         early.setTextSize(14);
         ((LinearLayout.LayoutParams) early.getLayoutParams()).topMargin = dp(16);
     }
@@ -716,7 +716,7 @@ public class MainActivity extends Activity {
         cards.add(new Card(this, Sign.Kind.FILES, "Files", archive, "Where the game and its build are, and how to delete the build. Your game file is never changed.", () -> show(Page.FILES), "Game", entry.source.getName(), "Kind", archive));
         cards.add(new Card(this, Sign.Kind.LOG, "Log", "Save or share it", "Everything RocsU did since you opened it. If something goes wrong, share this. It holds no game data.", () -> show(Page.LOG)));
         cardPage(picture, height, game.title, new String[] {built ? "Built" : "Not built", built && entry.gem != null ? entry.gem.title : null},
-                !notice.isEmpty() ? notice : ready && !built ? "You only need to build it once." : ready ? "Ready to run." : "It cannot be played yet: " + entry.gaps() + ".",
+                !notice.isEmpty() ? notice : ready && !built ? "You only need to build it once." : ready ? drawsAsGame() ? "Ready for a first try. Expect a black screen or wrong pictures, and no sound." : "Ready to run." : "It cannot be played yet: " + entry.gaps() + ".",
                 noticeIsBad ? Look.GARNET : built && ready ? Look.TURQUOISE : Look.HAZE, entry.action(), this::next, cards);
     }
 
@@ -1294,7 +1294,7 @@ public class MainActivity extends Activity {
             File saves = new File(getFilesDir(), "saves/" + game.id(entry.hash));
             saves.mkdirs();
             begin("Running " + game.title);
-            onScreen("play", game.program.getPath(), saved.getPath(), "files=" + entry.source.getPath(), "save=" + saves.getPath(), "graphics=vulkan");
+            onScreen("play", game.program.getPath(), saved.getPath(), "files=" + entry.source.getPath(), "save=" + saves.getPath(), "graphics=vulkan", drawsAsGame() ? "skip" : "messages");
             return;
         }
         begin("Running " + game.title);
@@ -1341,9 +1341,13 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** A real game that draws. What RocsU cannot draw yet is then left out and listed, instead of ending the game. */
+    private boolean drawsAsGame() {
+        try { return entry.report.contains("It draws") && !isOurs(game.program); } catch (IOException e) { return true; }
+    }
     /** One of our own test programs? */
     private boolean isOurs(File program) throws IOException {
-        for (String f : new String[] {"hello.rpx", "cancel.rpx", "triangle.rpx", "cube.rpx", "textured.rpx"})
+        for (String f : new String[] {"hello.rpx", "cancel.rpx", "triangle.rpx", "cube.rpx", "textured.rpx", "states.rpx", "sound.rpx"})
             try (InputStream in = getAssets().open("tests/" + f)) { if (Arrays.equals(in.readAllBytes(), Files.readAllBytes(program.toPath()))) return true; }
         return false;
     }
@@ -1466,7 +1470,7 @@ public class MainActivity extends Activity {
         if (request != SCREEN) return;
         String text = "";
         try { if (screenText().exists()) text = new String(Files.readAllBytes(screenText().toPath()), "UTF-8"); } catch (IOException e) { note("Failed: " + e); }
-        add(text.length() > 100_000 ? text.substring(0, 100_000) + "\n(too much text: the rest is left out)\n" : text);
+        add(text.length() > 100_000 ? text.substring(0, 60_000) + "\n(too much text: a part is left out here)\n" + text.substring(text.length() - 40_000) : text);  // the end says how far it came
         int code = result - GameActivity.ENDED;
         boolean test = game == null;
         outputTitle = result == GameActivity.LEFT ? "Stopped, because you left the screen" : result == RESULT_CANCELED ? (test ? "The graphics test crashed" : "The program crashed")

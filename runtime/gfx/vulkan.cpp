@@ -14,7 +14,7 @@
 #define DEVICE_FUNCTIONS(F) F(DestroyDevice) F(GetDeviceQueue) F(DeviceWaitIdle) F(CreateCommandPool) F(DestroyCommandPool) F(AllocateCommandBuffers) F(ResetCommandBuffer) F(BeginCommandBuffer) F(EndCommandBuffer) \
   F(CreateFence) F(DestroyFence) F(WaitForFences) F(ResetFences) F(CreateSemaphore) F(DestroySemaphore) F(QueueSubmit) F(CreateBuffer) F(DestroyBuffer) F(GetBufferMemoryRequirements) F(BindBufferMemory) \
   F(CreateImage) F(DestroyImage) F(GetImageMemoryRequirements) F(BindImageMemory) F(CreateImageView) F(DestroyImageView) F(AllocateMemory) F(FreeMemory) F(MapMemory) F(CreateShaderModule) F(DestroyShaderModule) \
-  F(CreatePipelineLayout) F(DestroyPipelineLayout) F(CreateGraphicsPipelines) F(DestroyPipeline) F(CmdPipelineBarrier) F(CmdClearColorImage) F(CmdClearDepthStencilImage) F(CmdBlitImage) F(CmdCopyImageToBuffer) F(CmdCopyBufferToImage) F(CreateSampler) F(DestroySampler) \
+  F(CreatePipelineLayout) F(DestroyPipelineLayout) F(CreateGraphicsPipelines) F(DestroyPipeline) F(CmdPipelineBarrier) F(CmdClearColorImage) F(CmdClearDepthStencilImage) F(CmdBlitImage) F(CmdCopyImage) F(CmdCopyImageToBuffer) F(CmdCopyBufferToImage) F(CreateSampler) F(DestroySampler) \
   F(CmdBeginRendering) F(CmdEndRendering) F(CmdBindPipeline) F(CmdSetViewport) F(CmdSetScissor) F(CmdSetBlendConstants) F(CmdPushConstants) F(CmdBindVertexBuffers) F(CmdBindIndexBuffer) \
   F(CreateDescriptorSetLayout) F(DestroyDescriptorSetLayout) F(CreateDescriptorPool) F(DestroyDescriptorPool) F(ResetDescriptorPool) F(AllocateDescriptorSets) F(UpdateDescriptorSets) F(CmdBindDescriptorSets) F(CmdDraw) F(CmdDrawIndexed)
 #define WINDOW_FUNCTIONS(F) F(CreateSwapchainKHR) F(DestroySwapchainKHR) F(GetSwapchainImagesKHR) F(AcquireNextImageKHR) F(QueuePresentKHR)
@@ -88,6 +88,7 @@ class Vulkan final : public VulkanRenderer {
   ~Vulkan() override;
   std::string start(const VulkanOptions& options);
   std::string clear(const Target& color, const float* rgba, const Target& depth, const float* depthValue, const uint32_t* stencilValue) override;
+  std::string copy(const Target& from, const Target& to) override;
   std::string draw(const Draw& d) override;
   std::string show(const Target& color, bool gamepad, uint32_t width, uint32_t height) override;
   std::string swap() override;
@@ -466,6 +467,22 @@ std::string Vulkan::clear(const Target& color, const float* rgba, const Target& 
   return "";
 }
 
+std::string Vulkan::copy(const Target& from, const Target& to) {
+  if (from.address == to.address) return "";
+  TRY(begin());
+  endRendering();
+  Image *a, *b;
+  TRY(picture(from, a));
+  TRY(picture(to, b));
+  this->to(*a, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+  this->to(*b, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+  VkImageCopy c{};
+  c.srcSubresource = c.dstSubresource = {a->aspect, 0, 0, 1};
+  c.extent = {from.width, from.height, 1};
+  vk.CmdCopyImage(commands(), a->image, a->layout, b->image, b->layout, 1, &c);
+  return "";
+}
+
 // --- drawing ---------------------------------------------------------------------------------------
 
 std::string Vulkan::upload(const void* data, size_t size, VkBuffer& buffer, VkDeviceSize& offset) {
@@ -723,7 +740,7 @@ std::string Vulkan::pipeline(const Draw& d, Way& out) {
   if (d.stride) bindings.push_back({0, d.stride, VK_VERTEX_INPUT_RATE_VERTEX});
   if (d.instanceStride) bindings.push_back({1, d.instanceStride, VK_VERTEX_INPUT_RATE_INSTANCE});
   VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, nullptr, 0, uint32_t(bindings.size()), bindings.data(), uint32_t(attributes.size()), attributes.data()};
-  VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, nullptr, 0, d.primitive == 6 ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_FALSE};
+  VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, nullptr, 0, d.primitive == 6 ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : d.primitive == 3 ? VK_PRIMITIVE_TOPOLOGY_LINE_STRIP : d.primitive == 2 ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_FALSE};
   VkPipelineViewportStateCreateInfo view{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
   view.viewportCount = view.scissorCount = 1;
   VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};

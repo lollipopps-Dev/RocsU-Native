@@ -10,12 +10,15 @@
 // play and slow take: files=<game folder or .wua>  save=<folder>  messages (show the program's own messages; not for logs)
 //                      until=<library.function> (success is reaching that call)  limit=<seconds> (for until)  list (say which functions were called)
 //                      shuffle=<number> (for tests: threads take turns in another order)
+//                      skip (what we cannot draw yet is left out and listed, instead of ending the run. For games)
 //                      graphics=vulkan | checked (Vulkan's own checker looks at every call; any complaint is an error) | record:<file> (only write down what is drawn)
 //                      compare=<number>:<picture.ppm> (that finished picture must look like this one)  picture=<number>:<file.ppm> (save it; not for games)
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <atomic>
 #include <chrono>
+#include <mutex>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -23,6 +26,7 @@
 #include "../core/loader/rpx.h"
 #include "../core/loader/report.h"
 #include "../core/loader/wua.h"
+#include "../core/os/gx2.h"
 #include "../core/os/system.h"
 #include "../core/ppc/interpreter.h"
 #include "../core/translator/run.h"
@@ -160,7 +164,7 @@ int command(int argc, char** argv, const Host& host) {
   Program program;
   const bool fast = what == "play";
   std::string game, saves, until;
-  bool messages = false, list = false;
+  bool messages = false, list = false, skip = false;
   uint32_t limit = 60;
   uint32_t shuffle = 0, compareAt = 0, pictureAt = 0;
   std::string graphics, compareWith, pictureTo;
@@ -171,6 +175,7 @@ int command(int argc, char** argv, const Host& host) {
     else if (a.rfind("save=", 0) == 0) saves = a.substr(5);
     else if (a == "messages") messages = true;
     else if (a == "list") list = true;
+    else if (a == "skip") skip = true;
     else if (a.rfind("until=", 0) == 0) until = a.substr(6);
     else if (a.rfind("limit=", 0) == 0) limit = uint32_t(strtoul(a.c_str() + 6, nullptr, 10));
     else if (a.rfind("shuffle=", 0) == 0) shuffle = uint32_t(strtoul(a.c_str() + 8, nullptr, 10));
@@ -254,20 +259,45 @@ int command(int argc, char** argv, const Host& host) {
   console.shuffle(shuffle);
   console.showMessages(messages);
   if (!until.empty()) console.until(until, limit);
-  std::thread([&console, &until, limit, &host] {  // a freeze must say something
+  console.skipDraws = skip;
+  console.firstSkip = [](const std::string& what) { fprintf(stderr, "LEFT OUT: %s\n", what.c_str()); };
+  static std::atomic<Graphics*> drawing{nullptr};  // it lives until the end of the run
+  static std::mutex reporting;
+  drawing = nullptr;
+  console.graphicsStarted = [](Graphics& g) { drawing = &g; };
+  const auto report = [&console, vulkan](bool all) {
+    std::lock_guard hold(reporting);
+    Graphics* g = drawing;
+    fprintf(stderr, "after %.0f seconds: %llu calls to the system", console.seconds(), (unsigned long long)console.calls());
+    if (g) fprintf(stderr, ", %u pictures, %llu draws, %llu left out", vulkan ? vulkan->swaps() : 0, (unsigned long long)g->gpu.draws, (unsigned long long)g->gpu.leftOut);
+    fprintf(stderr, "\n");
+    if (all && g && g->gpu.leftOut) fprintf(stderr, "Not drawn, because RocsU cannot do it yet:%s\n", g->gpu.skipped().c_str());
+  };
+  if (host.reporter) host.reporter([report] { report(true); });
+  std::thread([&console, &until, limit, &host, vulkan, skip, report] {  // a freeze must say something
     if (!until.empty()) {  // the console itself stops when the time is up, but not while the program never calls it
       std::this_thread::sleep_for(std::chrono::seconds(limit + 3));
       fflush(stdout);
       fprintf(stderr, "ERROR: %s was not reached in %u seconds. The program works, or waits, without calling the system.\n%s\n", until.c_str(), limit, console.trail().c_str());
       host.leave(1);
     }
-    for (uint64_t last = 0, quiet = 0; quiet < 10; last = console.turns()) {
+    uint32_t pictures = 0, still = 0, told = 0;
+    for (uint64_t last = 0, quiet = 0, time = 1; quiet < 10; last = console.turns(), time++) {
       std::this_thread::sleep_for(std::chrono::seconds(1));
       quiet = console.turns() == last ? quiet + 1 : 0;
+      if (!skip) continue;
+      // A game that stands still, but whose threads still do something.
+      const uint32_t now = vulkan ? vulkan->swaps() : 0;
+      still = now == pictures ? still + 1 : 0;
+      pictures = now;
+      if (still == 20 && told++ < 3) { fprintf(stderr, "NOTE: no new picture for 20 seconds.\n"); console.tellThreads(); }
+      if (time == 5 || time == 15 || time % 30 == 0) report(time % 60 == 0);
     }
     fprintf(stderr, "NOTE: 10 seconds without a call to the system. It is busy, or it waits for another thread in a way we do not support yet.\n");
   }).detach();
   std::string error = console.play();
+  if (skip) report(true);
+  if (host.reporter) host.reporter({});
   if (renderer && error.empty()) error = renderer->finish();
   if (vulkan) printf(host.windowExtension ? "pictures: %u, shown in the window: %u\n" : "pictures: %u\n", vulkan->swaps(), vulkan->shown());
   if (error.empty() && compareAt && !compared) error = "the program ended before picture " + std::to_string(compareAt);

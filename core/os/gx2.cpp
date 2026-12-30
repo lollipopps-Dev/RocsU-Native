@@ -1,6 +1,7 @@
 // The graphics library. Its functions write commands for the graphics chip into a list, as on the console; runtime/gfx carries them out.
 // Our own code. What each function writes was learned from Cemu (MPL-2.0), the structures from the headers of wut.
 #include "gx2.h"
+#include "gx2_state.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -22,7 +23,7 @@ void nothing(System&, Thread&) {}
 template <uint32_t V> void always(System&, Thread& t) { answer(t, V); }
 
 void flush(System& o) {
-  if (o.gx2->list.empty()) return;
+  if (!o.gx2 || o.gx2->list.empty()) return;
   std::vector<uint32_t> list;
   list.swap(o.gx2->list);
   if (std::string e = o.gx2->gpu.run(list.data(), list.size()); !e.empty()) o.fail(e);
@@ -64,6 +65,9 @@ void init(System& o, Thread&) {
   if (o.gx2) return;
   if (!o.renderer) return o.fail("this program draws, and this run has no graphics");
   o.gx2 = std::make_shared<Graphics>(o.mem, *o.renderer);
+  o.gx2->gpu.skips = o.skipDraws;
+  o.gx2->gpu.firstSkip = o.firstSkip;
+  if (o.graphicsStarted) o.graphicsStarted(*o.gx2);
 }
 bool ready(System& o) { if (!o.gx2) o.fail("the program uses graphics before GX2Init"); return bool(o.gx2); }
 
@@ -167,29 +171,28 @@ void formatPacked(System&, Thread& t) { answer(t, isPacked(arg(t, 0))); }
 void getSwizzle(System& o, Thread& t) { answer(t, o.r32(arg(t, 0) + SWIZZLE) >> 8 & 0xFF); }
 void getSwizzleOffset(System& o, Thread& t) { const uint32_t w = o.r32(arg(t, 0) + SWIZZLE); answer(t, isMacro(o.r32(arg(t, 0) + TILES)) && arg(t, 1) < (w >> 16 & 0xFF) ? w & 0xFFFF : 0); }
 void setSwizzle(System& o, Thread& t) { const uint32_t at = arg(t, 0) + SWIZZLE; o.w32(at, (o.r32(at) & ~0xFF00u) | arg(t, 1) << 8); }
+// What we cannot draw on has pixels None, and `kind` says why. The graphics chip refuses it when it is used.
 Target target(System& o, uint32_t s, bool depth) {
   const uint32_t f = o.r32(s + FORMAT);
   Target t{o.r32(s + IMAGE), o.r32(s + WIDTH), o.r32(s + HEIGHT), depth ? depthPixels(f) : colorPixels(f)};
-  char b[24];
-  snprintf(b, sizeof b, "%X", f);
-  if (t.pixels == Pixels::None) o.fail(std::string("this program cannot draw yet: a ") + (depth ? "depth" : "color") + " buffer of format " + b);
-  else if (!t.width || !t.height || t.width > 8192 || t.height > 8192 || !t.address) o.fail("a picture without a size or place");
-  else if (o.r32(s + SAMPLES) || o.r32(s + VIEW_MIP) || o.r32(s + VIEW_FIRST) || o.r32(s + VIEW_COUNT) > 1) o.fail("this program cannot draw yet: a part of a larger picture, or smoothed edges (AA)");
+  const uint32_t why = o.r32(s + SAMPLES) ? SMOOTH : o.r32(s + VIEW_MIP) || o.r32(s + VIEW_FIRST) || o.r32(s + VIEW_COUNT) > 1 ? PART : 0;
+  if (why) t.pixels = Pixels::None;
+  if (t.pixels == Pixels::None) t.kind = (f & 0xFFFF) | why << 16;
+  if (!t.width || !t.height || t.width > 8192 || t.height > 8192 || !t.address) o.fail("a picture without a size or place");
   return t;
 }
-uint32_t extent(const Target& t) { return (t.width - 1) | (t.height - 1) << 16; }
+uint32_t extent(const Target& t) { return (t.width - 1) | (t.height - 1) << 16 | (t.kind >> 16 & (PART | SMOOTH)); }
 uint32_t chipSize(System& o, uint32_t s) { const uint32_t pitch = o.r32(s + PITCH); return ((pitch / 8 - 1) & 0x3FF) | ((pitch * o.r32(s + HEIGHT) / 64 - 1) & 0xFFFFF) << 10; }
 
 void colorRegisters(System& o, Thread& t) {
   const uint32_t s = arg(t, 0), format = o.r32(s + FORMAT);
-  target(o, s, false);  // refuses what we cannot draw on
-  const uint32_t number = format & 0x400 ? 6 : 0;
+  const uint32_t number = format & 0x800 ? 7 : format & 0x400 ? 6 : (format >> 8 & 3) == 3 ? 5 : format & 0x100 ? 4 : format & 0x200 ? 1 : 0;  // with a point, sRGB, whole with and without a sign, -1 to 1, 0 to 1
   o.w32(s + COLOR_REGISTERS, chipSize(o, s));
   o.w32(s + COLOR_REGISTERS + 4, (format & 0x3F) << 2 | o.r32(s + TILES) << 8 | number << 12 | 1 << 20 | 1 << 27);  // colors are kept between 0 and 1
   o.w32(s + COLOR_REGISTERS + 8, o.r32(s + VIEW_FIRST) | (o.r32(s + VIEW_FIRST) + o.r32(s + VIEW_COUNT) - 1) << 13);
   o.w32(s + COLOR_REGISTERS + 12, 0);
 }
-void depthRegisters(System& o, Thread& t) { target(o, arg(t, 0), true); o.w32(arg(t, 0) + DEPTH_REGISTERS, chipSize(o, arg(t, 0))); }
+void depthRegisters(System& o, Thread& t) { o.w32(arg(t, 0) + DEPTH_REGISTERS, chipSize(o, arg(t, 0))); }
 
 void setColor(System& o, Thread& t) {
   const uint32_t s = arg(t, 0), n = arg(t, 1);
@@ -204,7 +207,8 @@ void setColor(System& o, Thread& t) {
 void setDepth(System& o, Thread& t) {
   const uint32_t s = arg(t, 0);
   const Target z = target(o, s, true);
-  const uint32_t kind = z.pixels == Pixels::Depth16 ? 1 : z.pixels == Pixels::Depth24Stencil8 ? 3 : z.pixels == Pixels::Depth32 ? 6 : 7;
+  const Pixels pixels = depthPixels(o.r32(s + FORMAT));
+  const uint32_t kind = pixels == Pixels::Depth16 ? 1 : pixels == Pixels::Depth24Stencil8 ? 3 : pixels == Pixels::Depth32 ? 6 : pixels == Pixels::Depth32Stencil8 ? 7 : 0;
   set(o, t, DB_DEPTH_SIZE, {o.r32(s + DEPTH_REGISTERS)});
   set(o, t, DB_DEPTH_BASE, {z.address, kind | (o.r32(s + TILES) & 15) << 15});
   set(o, t, DB_DEPTH_VIEW, {o.r32(s + VIEW_FIRST) | (o.r32(s + VIEW_FIRST) + o.r32(s + VIEW_COUNT) - 1) << 13});
@@ -219,7 +223,7 @@ void clear(System& o, Thread& t, uint32_t color, uint32_t depth, const float* rg
   else if (flags & 4) set(o, t, DB_DEPTH_CLEAR, {bits(z)});
   else if (flags & 8) set(o, t, DB_STENCIL_CLEAR, {stencil});
   const uint32_t what = (color ? 1u : 0u) | (depth ? (flags & 3) << 1 : 0u);
-  if (what) put(o, t, {header(OUR_CLEAR, 15), what, c.address, c.width, c.height, uint32_t(c.pixels), d.address, d.width, d.height, uint32_t(d.pixels), bits(rgba[0]), bits(rgba[1]), bits(rgba[2]), bits(rgba[3]), bits(z), stencil});
+  if (what) put(o, t, {header(OUR_CLEAR, 17), what, c.address, c.width, c.height, uint32_t(c.pixels), d.address, d.width, d.height, uint32_t(d.pixels), bits(rgba[0]), bits(rgba[1]), bits(rgba[2]), bits(rgba[3]), bits(z), stencil, c.kind, d.kind});
 }
 void clearColor(System& o, Thread& t) { const float c[4] = {real(t, 0), real(t, 1), real(t, 2), real(t, 3)}; clear(o, t, arg(t, 0), 0, c, 0, 0, 0); }
 void clearDepth(System& o, Thread& t) { const float c[4] = {}; clear(o, t, 0, arg(t, 0), c, real(t, 0), arg(t, 1) & 0xFF, arg(t, 2)); }
@@ -232,7 +236,31 @@ void setClearDepthStencil(System& o, Thread& t) {
 }
 void showColor(System& o, Thread& t) {
   const Target c = target(o, arg(t, 0), false);
-  put(o, t, {header(OUR_SHOW, 5), c.address, c.width, c.height, uint32_t(c.pixels), arg(t, 1)});
+  put(o, t, {header(OUR_SHOW, 6), c.address, c.width, c.height, uint32_t(c.pixels), arg(t, 1), c.kind});
+}
+
+void copySurface(System& o, Thread& t, uint32_t from, uint32_t fromLevel, uint32_t fromLayer, uint32_t to, uint32_t toLevel, uint32_t toLayer) {
+  std::vector<uint32_t> w{header(OUR_COPY, 26)};
+  bool now = false;
+  for (int k = 0; k < 2; k++) {
+    const uint32_t s = k ? to : from;
+    const Surface x = surface(o, s);
+    w.insert(w.end(), {o.r32(s + IMAGE), uint32_t(x.shape), x.width, x.height, x.depth, x.levels, x.format, x.mode, x.swizzle, uint32_t(x.forDepth), o.r32(s + SMALLER), k ? toLevel : fromLevel, k ? toLayer : fromLayer});
+    now |= x.mode == 16;
+    if (x.smooth) return o.fail("this program cannot draw yet: copying a picture with smoothed edges (AA)");
+  }
+  if (!now) return put(o, t, w.data(), w.size());
+  // The console's processor copies these by itself. The program may use them as soon as this returns.
+  if (!ready(o)) return;
+  flush(o);
+  o.gx2->list.insert(o.gx2->list.end(), w.begin(), w.end());
+  flush(o);
+}
+void copyCall(System& o, Thread& t) { copySurface(o, t, arg(t, 0), arg(t, 1), arg(t, 2), arg(t, 3), arg(t, 4), arg(t, 5)); }
+void depthToTexture(System& o, Thread& t) {
+  const uint32_t d = arg(t, 0), s = arg(t, 1);
+  if (o.r32(d + IMAGE) == o.r32(s + IMAGE)) return;  // the console changes the order of the points. For us they are where they were
+  for (uint32_t k = 0; k < std::max(1u, o.r32(d + VIEW_COUNT)); k++) copySurface(o, t, d, o.r32(d + VIEW_MIP), o.r32(d + VIEW_FIRST) + k, s, arg(t, 2), arg(t, 3) + k);
 }
 
 // --- how to draw -----------------------------------------------------------------------------------
@@ -281,9 +309,9 @@ void pointSize(System& o, Thread& t) { set(o, t, PA_SU_POINT_SIZE, {eighths(real
 void pointLimits(System& o, Thread& t) { set(o, t, PA_SU_POINT_MINMAX, {eighths(real(t, 0)) | eighths(real(t, 1)) << 16}); }
 template <uint32_t R, uint32_t N> void fromStructure(System& o, Thread& t) { setFrom(o, t, R, arg(t, 0), N); }
 void shaderMode(System& o, Thread& t, uint32_t mode) {
-  if (mode > 1) return o.fail("this program cannot draw yet: geometry or compute shaders");
+  if (mode > 3) return o.fail("a way to use shaders that does not exist");
   set(o, t, SQ_CONFIG, {(mode == 0 ? 4u : 0u) | 8u | 3u << 24 | 2u << 26 | 1u << 28});
-  set(o, t, VGT_GS_MODE, {0});
+  if (mode != 2) set(o, t, VGT_GS_MODE, {mode == 3 ? 3u | 1 << 14 : 0});  // the geometry shader brings its own
 }
 void defaultState(System& o, Thread& t) {
   shaderMode(o, t, 0);
@@ -353,16 +381,19 @@ void setFetch(System& o, Thread& t) {
   set(o, t, SQ_PGM_START_FS, {code >> 8, o.r32(s + 8) >> 3, 0x10000, 0x10000, o.r32(s + 4)});
   set(o, t, VGT_INSTANCE_STEP_RATE_0, {o.r32(s + 0x18), o.r32(s + 0x1C)});
 }
+void strides(System& o, Thread& t, uint32_t from) { for (uint32_t k = 0; k < 4; k++) set(o, t, VGT_STRMOUT_VTX_STRIDE_0 + 4 * k, {o.r32(from + 4 * k) >> 2}); }
 void setVertex(System& o, Thread& t) {
   const uint32_t s = arg(t, 0), code = o.r32(s + 0xD4);
-  if (o.r32(s + 0xD8) > 1) return o.fail("this program cannot draw yet: geometry or compute shaders");
-  if (o.r32(s + 0x110)) return o.fail("this program cannot draw yet: stream out");
   if (!codePlace(o, code)) return;
-  set(o, t, SQ_PGM_START_VS, {code >> 8, o.r32(s + 0xD0) >> 3, 0x100000, 0x100000, o.r32(s)});
-  set(o, t, VGT_PRIMITIVEID_EN, {o.r32(s + 4)});
-  set(o, t, SPI_VS_OUT_CONFIG, {o.r32(s + 8)});
-  set(o, t, PA_CL_VS_OUT_CNTL, {o.r32(s + 0x38)});
-  setFrom(o, t, SPI_VS_OUT_ID_0, s + 0x10, std::min(10u, o.r32(s + 0xC)));
+  if (o.r32(s + 0xD8) == 2) set(o, t, SQ_PGM_START_ES, {code >> 8, o.r32(s + 0xD0) >> 3, 0x100000, 0x100000, o.r32(s)});  // works for a geometry shader, which sets everything else
+  else {
+    set(o, t, SQ_PGM_START_VS, {code >> 8, o.r32(s + 0xD0) >> 3, 0x100000, 0x100000, o.r32(s)});
+    set(o, t, VGT_PRIMITIVEID_EN, {o.r32(s + 4)});
+    set(o, t, SPI_VS_OUT_CONFIG, {o.r32(s + 8)});
+    set(o, t, PA_CL_VS_OUT_CNTL, {o.r32(s + 0x38)});
+    setFrom(o, t, SPI_VS_OUT_ID_0, s + 0x10, std::min(10u, o.r32(s + 0xC)));
+    if (o.r32(s + 0x110)) strides(o, t, s + 0x114);
+  }
   if (const uint32_t n = std::min(32u, o.r32(s + 0x40))) {
     set(o, t, SQ_VTX_SEMANTIC_CLEAR, {~0u});
     std::vector<uint32_t> w{header(SET_CONTEXT_REG, 33), SQ_VTX_SEMANTIC_0 - CONTEXT_BASE};
@@ -370,6 +401,38 @@ void setVertex(System& o, Thread& t) {
     put(o, t, w.data(), w.size());
   }
 }
+// Geometry shaders make new triangles out of each triangle. We keep their settings, and refuse the draws that use them.
+void setGeometry(System& o, Thread& t) {
+  const uint32_t s = arg(t, 0), code = o.r32(s + 0x50), copy = o.r32(s + 0x58);
+  if (!codePlace(o, code) || !codePlace(o, copy)) return;
+  auto r = [&](uint32_t n) { return o.r32(s + 4 * n); };
+  set(o, t, SQ_PGM_START_GS, {code >> 8, o.r32(s + 0x4C) >> 3, 0x100000, 0x100000, r(0)});
+  set(o, t, VGT_GS_OUT_PRIM_TYPE, {r(1)});
+  set(o, t, VGT_GS_MODE, {r(2)});
+  set(o, t, SQ_GS_VERT_ITEMSIZE, {r(5)});
+  if (o.r32(s + 0x8C)) strides(o, t, s + 0x90);
+  set(o, t, VGT_STRMOUT_BUFFER_EN, {r(18)});
+  set(o, t, SQ_PGM_START_VS, {copy >> 8, o.r32(s + 0x54) >> 3, 0x100000, 0x100000, r(4)});
+  set(o, t, PA_CL_VS_OUT_CNTL, {r(3)});
+  setFrom(o, t, SPI_VS_OUT_ID_0, s + 0x20, std::min(10u, r(7)));
+  set(o, t, SPI_VS_OUT_CONFIG, {r(6)});
+  set(o, t, SQ_GSVS_RING_ITEMSIZE, {o.r32(s + 0x88) & 0x7FFF});
+}
+void setCompute(System& o, Thread& t) {
+  const uint32_t s = arg(t, 0), code = o.r32(s + 0x34);
+  if (codePlace(o, code)) set(o, t, SQ_PGM_START_ES, {code >> 8, o.r32(s + 0x30) >> 3, 0x100000, 0x100000, o.r32(s)});
+}
+template <uint32_t R> void ring(System& o, Thread& t) { set(o, t, R, {arg(t, 0) >> 8, arg(t, 1) >> 8}); }
+void ringSize(System&, Thread& t) { answer(t, arg(t, 0) * 4 * 0x1000); }
+template <int SHIFT> void shaderNeeds(System& o, Thread& t) { answer(t, o.r32(arg(t, 0)) >> SHIFT & 0xFF); }  // registers, or places on its stack
+// Stream out: a shader writes its results into memory. The same: only the settings.
+void streamBuffer(System& o, Thread& t) {
+  const uint32_t n = arg(t, 0), s = arg(t, 1);
+  if (n > 3) return o.fail("a stream out buffer that does not exist");
+  set(o, t, VGT_STRMOUT_BUFFER_SIZE_0 + 4 * n, {o.r32(s) >> 2});
+  set(o, t, VGT_STRMOUT_BUFFER_BASE_0 + 4 * n, {o.r32(s + 4) >> 8});
+}
+
 void setPixel(System& o, Thread& t) {
   const uint32_t s = arg(t, 0), code = o.r32(s + 0xA8);
   if (!codePlace(o, code)) return;
@@ -503,6 +566,52 @@ void drawDone(System& o, Thread& t) {
   answer(t, 1);
 }
 
+// --- states ----------------------------------------------------------------------------------------
+
+// A state is a place in memory where the chip keeps all settings. A program has several, and changes from one to the other. While one is in use,
+// the chip writes every change into it. It has room for each group of registers, and a display list that loads them all.
+constexpr uint32_t STATE_FLAG = 0x9800, STATE_LIST_SIZE = 0x9804, STATE_LIST = 0x9E00, STATE_SIZE = 0xA100;
+std::vector<uint32_t> loadState(uint32_t state) {
+  std::vector<uint32_t> w{header(CONTEXT_CONTROL, 2), KEEPING_ON, KEEPING_ON};
+  auto group = [&](uint32_t command, uint32_t registers, const Range* r, size_t n) {
+    w.insert(w.end(), {header(command, uint32_t(2 * n) + 2), state, 0});
+    for (size_t k = 0; k < n; k++) w.insert(w.end(), {r[k].first, r[k].count});
+    state += (4 * registers + 255) & ~255u;
+  };
+  group(LOAD_CONFIG_REG, 0xB00, CONFIG, std::size(CONFIG));
+  group(LOAD_CONTEXT_REG, 0x400, CONTEXT, std::size(CONTEXT));
+  group(LOAD_ALU_CONST, 0x800, ALU, std::size(ALU));
+  group(LOAD_LOOP_CONST, 0x60, LOOP, std::size(LOOP));
+  group(LOAD_RESOURCE, 0xD9E, RESOURCE, std::size(RESOURCE));
+  group(LOAD_SAMPLER, 0xA2, SAMPLER, std::size(SAMPLER));
+  return w;
+}
+void setupState(System& o, Thread& t) {
+  const uint32_t s = arg(t, 0);
+  if (!ready(o) || !o.range(s, STATE_SIZE)) return;
+  if (s & 255) return o.fail("a graphics state that does not start at a multiple of 256");
+  flush(o);  // commands from before could still write into it
+  memset(o.mem + s, 0, STATE_SIZE);
+  o.w32(s + STATE_FLAG, arg(t, 1) & 1);
+  std::vector<uint32_t> w = loadState(s);
+  put(o, t, w.data(), w.size());
+  defaultState(o, t);
+  while (w.size() & 7) w.push_back(FILLER);
+  for (size_t k = 0; k < w.size(); k++) o.w32(s + STATE_LIST + 4 * uint32_t(k), w[k]);
+  o.w32(s + STATE_LIST_SIZE, 4 * uint32_t(w.size()));
+}
+void setState(System& o, Thread& t) {
+  const uint32_t s = arg(t, 0);
+  if (!s) return put(o, t, {header(CONTEXT_CONTROL, 2), KEEPING_OFF, KEEPING_OFF});
+  const std::vector<uint32_t> w = loadState(s);
+  put(o, t, w.data(), w.size());
+}
+void stateList(System& o, Thread& t) { o.w32(arg(t, 1), arg(t, 0) + STATE_LIST); o.w32(arg(t, 2), o.r32(arg(t, 0) + STATE_LIST_SIZE)); }
+
+void helperSize(System& o, Thread& t) { if (arg(t, 1)) o.w32(arg(t, 1), 0x1000); if (arg(t, 2)) o.w32(arg(t, 2), 0x100); }  // memory that lets the console draw faster. We do not use it
+void writeTime(System& o, Thread& t) { wr64(o.mem, arg(t, 0), o.now()); }
+void writeNoTime(System& o, Thread& t) { wr64(o.mem, arg(t, 0), ~0ull); }  // "not finished yet": games then do not change how much they draw
+
 }  // namespace
 
 const System::Function GX2_FUNCTIONS[] = {
@@ -535,6 +644,16 @@ const System::Function GX2_FUNCTIONS[] = {
   {"GX2SetVertexUniformBlock", uniformBlock<VERTEX_BLOCKS>}, {"GX2SetPixelUniformBlock", uniformBlock<PIXEL_BLOCKS>},
   {"GX2SetAttribBuffer", vertexBuffer}, {"GX2DrawEx", drawPlain}, {"GX2DrawIndexedEx", drawIndexed},
   {"GX2BeginDisplayListEx", beginList}, {"GX2EndDisplayList", endList}, {"GX2CallDisplayList", callList}, {"GX2DirectCallDisplayList", directList}, {"GX2GetCurrentDisplayList", currentList},
+  {"GX2SetupContextStateEx", setupState}, {"GX2SetContextState", setState}, {"GX2GetContextStateDisplayList", stateList},
+  {"GX2CopySurface", copyCall}, {"GX2ConvertDepthBufferToTextureSurface", depthToTexture}, {"GX2ExpandDepthBuffer", nothing}, {"GX2InitDepthBufferHiZEnable", nothing}, {"GX2CalcDepthBufferHiZInfo", helperSize}, {"GX2CalcColorBufferAuxInfo", helperSize},
+  {"GX2SampleTopGPUCycle", writeTime}, {"GX2SampleBottomGPUCycle", writeNoTime, true}, {"GX2GPUTimeToCPUTime", [](System&, Thread& t) { answer64(t, 0); }, true}, {"GX2TempGetGPUVersion", always<2>},
+  {"GX2SetLineWidth", [](System& o, Thread& t) { set(o, t, PA_SU_LINE_CNTL, {eighths(real(t, 0))}); }}, {"GX2SetAlphaToMask", [](System& o, Thread& t) { set(o, t, DB_ALPHA_TO_MASK, {arg(t, 0) & 1}); }},  // the second only matters for smoothed edges
+  {"GX2SetGeometryShader", setGeometry}, {"GX2SetGeometryTexture", setTexture<GEOMETRY_TEXTURES>}, {"GX2SetGeometrySampler", setSampler<GEOMETRY_SAMPLERS>}, {"GX2SetGeometrySamplerBorderColor", setBorder<GEOMETRY_BORDER_COLORS>}, {"GX2SetGeometryUniformBlock", uniformBlock<GEOMETRY_BLOCKS>},
+  {"GX2CalcGeometryShaderInputRingBufferSize", ringSize}, {"GX2CalcGeometryShaderOutputRingBufferSize", ringSize}, {"GX2SetGeometryShaderInputRingBuffer", ring<SQ_ESGS_RING_BASE>}, {"GX2SetGeometryShaderOutputRingBuffer", ring<SQ_GSVS_RING_BASE>},
+  {"GX2GetGeometryShaderGPRs", shaderNeeds<0>}, {"GX2GetGeometryShaderStackEntries", shaderNeeds<8>}, {"GX2GetPixelShaderGPRs", shaderNeeds<0>}, {"GX2GetPixelShaderStackEntries", shaderNeeds<8>}, {"GX2GetVertexShaderGPRs", shaderNeeds<0>}, {"GX2GetVertexShaderStackEntries", shaderNeeds<8>},
+  {"GX2SetComputeShader", setCompute}, {"GX2SetStreamOutEnable", [](System& o, Thread& t) { set(o, t, VGT_STRMOUT_EN, {arg(t, 0) & 1}); }}, {"GX2SetStreamOutBuffer", streamBuffer}, {"GX2SetStreamOutContext", nothing, true}, {"GX2SaveStreamOutContext", nothing, true},
+  // Tessellation cuts triangles into smaller ones. Draws that use it have their own primitive types, and those are refused.
+  {"GX2SetTessellation", [](System& o, Thread& t) { set(o, t, VGT_HOS_CNTL, {arg(t, 0) & 3}); }}, {"GX2SetMaxTessellationLevel", [](System& o, Thread& t) { set(o, t, VGT_HOS_MAX_TESS_LEVEL, {bits(real(t, 0))}); }}, {"GX2SetMinTessellationLevel", [](System& o, Thread& t) { set(o, t, VGT_HOS_MIN_TESS_LEVEL, {bits(real(t, 0))}); }},
   {"GX2GetDisplayListWriteStatus", [](System& o, Thread& t) { if (ready(o)) answer(t, o.gx2->display[t.core].at ? 1 : 0); }},
   {nullptr, nullptr}};
 

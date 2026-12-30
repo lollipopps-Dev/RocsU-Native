@@ -13,6 +13,7 @@ struct Host {
   // A window, if there is one. See VulkanOptions.
   const char* windowExtension = nullptr;
   std::function<uint64_t(void*, void*)> makeWindow;
+  std::function<void(std::function<void()>)> reporter;  // gets a function that writes down how far the run is. Any thread may call it
   std::function<void(gfx::VulkanRenderer*)> started;  // the renderer is ready; and with nullptr: it is about to go away
 };
 int command(int argc, char** argv, const Host& host);  // the list is at the top of commands.cpp

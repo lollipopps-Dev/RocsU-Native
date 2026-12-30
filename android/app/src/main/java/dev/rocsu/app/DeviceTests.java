@@ -57,6 +57,13 @@ class DeviceTests {
             return lastLine(out);
         });
         test("Memory, threads, locks, timers and files, 100 runs", () -> system(100));
+        test("The timing of sound, 10 runs", () -> {
+            String sound = new File(files, "sound.rpx").getPath();
+            File build = new File(work, "sound.rocsu");
+            start("rocsu-cli", "build", sound, build.getPath());
+            for (int n = 0; n < 10; n++) same(start("rocsu-cli", "play", sound, build.getPath(), "messages", "shuffle=" + n), "sound.expected");
+            return "10 runs, all the same";
+        });
         test("Start like a game, 10 times", () -> {
             String boot = new File(files, "boot.rpx").getPath();
             File build = new File(work, "boot.rocsu"), game = new File(work, "boot");
@@ -71,8 +78,8 @@ class DeviceTests {
             }
             return "10 starts reached the first graphics call";
         });
-        for (String program : new String[] {"triangle", "cube", "textured"}) {
-            int still = program.equals("triangle") ? 200 : 150;  // the number of a picture that does not move
+        for (String program : new String[] {"triangle", "cube", "textured", "states"}) {
+            int still = program.equals("triangle") ? 200 : program.equals("states") ? 16 : 150;  // the number of a picture that does not move
             String rpxOf = new File(files, program + ".rpx").getPath();
             File build = new File(work, program + ".rocsu"), drawn = new File(work, "drawn.txt");
             test("What our " + program + " program tells the graphics chip", () -> {

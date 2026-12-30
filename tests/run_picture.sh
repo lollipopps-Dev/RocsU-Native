@@ -1,5 +1,5 @@
 #!/bin/bash
-# run_picture.sh triangle|cube|textured <homebrew folder> <rocsu-cli>
+# run_picture.sh triangle|cube|textured|states <homebrew folder> <rocsu-cli>
 # Our test programs must draw the right picture with Vulkan, without one complaint of Vulkan's own checker. Planted mistakes must be noticed.
 # Needs a Vulkan 1.3 driver (here: Mesa's software one) and vulkan-validationlayers.
 set -e -o pipefail
@@ -8,7 +8,7 @@ t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 say() { echo "$1"; cat $2; exit 1; }
 [ -n "$VK_DRIVER_FILES" ] || for f in /usr/share/vulkan/icd.d/lvp_icd*.json; do [ ! -e "$f" ] || export VK_DRIVER_FILES=$f; done
 export ASAN_OPTIONS=detect_leaks=0  # the driver keeps some memory until the end
-if [ $name = triangle ]; then all=240 at=200; else all=180 at=150; fi
+if [ $name = triangle ]; then all=240 at=200; elif [ $name = states ]; then all=20 at=16; else all=180 at=150; fi
 python3 $root/tests/make_$name.py $t/right.ppm
 run() { timeout 100 $cli slow $hb/$1.rpx messages graphics=checked compare=$at:$t/right.ppm $3 > $t/$1$2.out 2> $t/$1$2.err; }
 run $name & a=$!; run $name-wrong & b=$!; run $name -window window & d=$!  # also through a window
@@ -22,6 +22,15 @@ grep -q "^ERROR: picture $at is wrong: [0-9]* of 921600 points" $t/$name-wrong.e
 if [ $name = triangle ]; then
   ! wait $c || say "an unknown shader was accepted" $t/triangle-shader.out
   grep -q "^ERROR: .*not translated yet: .*It is the pixel shader" $t/triangle-shader.err || say "wrong reason" $t/triangle-shader.err
+fi
+if [ $name = states ]; then  # what we cannot draw ends the run, or is left out and listed, if we ask for that
+  ! run states-leaveout || say "a stencil test was accepted" $t/states-leaveout.out
+  grep -q "^ERROR: this program cannot draw yet: stencil test" $t/states-leaveout.err || say "wrong reason" $t/states-leaveout.err
+  run states-leaveout -skip skip || say "leaving out did not work" $t/states-leaveout-skip.err
+  grep -q "^picture $at is right" $t/states-leaveout-skip.out && grep -q "20 pictures, 140 draws, 60 left out" $t/states-leaveout-skip.err || say "wrong list" <(cat $t/states-leaveout-skip.*)
+  for what in "stencil test" "stream out" "geometry shaders"; do
+    [ $(grep -c "^LEFT OUT: this program cannot draw yet: $what$" $t/states-leaveout-skip.err) = 1 ] && grep -q "^  20 x this program cannot draw yet: $what$" $t/states-leaveout-skip.err || say "$what is not in the list" $t/states-leaveout-skip.err
+  done
 fi
 grep "^graphics\|^picture $at" $t/$name.out
 grep "^ERROR" $t/$name-wrong.err

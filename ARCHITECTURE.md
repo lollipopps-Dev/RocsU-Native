@@ -119,6 +119,9 @@ repeated exactly. Tests pass `shuffle=<number>` to get another order. The progra
   `scripts/compare_tiling.sh` compares it with Cemu and decaf-emu. `texture.cpp` turns the chip's registers and the shuffled memory into plain pictures for Vulkan.
 - **When a texture changes:** after each batch of commands, a quick fingerprint of its memory says whether it must be read again. This is simple and safe, and
   not fast yet: speed comes after correct pictures.
+- **Graphics states:** a game keeps several sets of settings in its memory. While one is in use, `gpu.cpp` writes every changed register into it, as the console's chip does.
+- **What we cannot draw yet** ends the run with its name. For real games, the option `skip` leaves it out instead, counts it, and lists it at the end: nothing is hidden.
+- **Sound:** `core/os/sound.cpp` has its own thread of the console, which makes a piece of sound every 3 ms, moves voices on and calls the program. It does not mix or play yet.
 - **Reading what was drawn:** a drawing stays in the graphics chip's memory. If a program reads that place as a texture, it gets the drawing, as long as the
   console's memory there has not changed. Reading it in another size or format is refused by name for now.
 

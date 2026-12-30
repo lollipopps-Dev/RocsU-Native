@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds tests/homebrew into <out>: hello.rpx, hello.expected (the same program's output on QEMU), cancel.rpx, cancel-large.rpx, gaps.rpx, system.rpx, triangle.rpx, cube.rpx, textured.rpx, boot.rpx.
+# Builds tests/homebrew into <out>: hello.rpx, hello.expected (the same program's output on QEMU), cancel.rpx, cancel-large.rpx, gaps.rpx, system.rpx, sound.rpx, triangle.rpx, cube.rpx, textured.rpx, states.rpx, boot.rpx.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd); out=$1; hb=$root/tests/homebrew
 mkdir -p "$out"; cd "$out"
@@ -20,7 +20,7 @@ for name in "gaps" "gaps-function -DNO_DATA"; do
   powerpc-linux-gnu-ld -q -static --no-warn-rwx-segments -T "$hb/rpx.ld" $1.o -o $1.elf
   "$root/build/wut-tools/elf2rpl" $1.elf $1.rpx
 done
-# system.c, triangle.c, cube.c, textured.c and boot.c use many system functions. Everything they do not define themselves becomes an import, from the library that has it.
+# The other programs use many system functions. Everything they do not define themselves becomes an import, from the library that has it.
 data=" MEMAllocFromDefaultHeap MEMAllocFromDefaultHeapEx MEMFreeToDefaultHeap _iob __gh_FOPEN_MAX __atexit_cleanup __cpp_exception_init_ptr __cpp_exception_cleanup_ptr "
 section() { # library, letter, flags, kind, names...
   local library=$1 letter=$2 fl=$3 kind=$4; shift 4
@@ -28,12 +28,12 @@ section() { # library, letter, flags, kind, names...
   printf '.section .%simport_%s, "%s", @0x80000002\n.align 4\n.long %d, 0\n.string "%s"\n.align 3\n' $letter $library $fl $# $library
   for n in "$@"; do printf '.global %s\n.type %s, @%s\n%s: .long 0, 0\n' $n $n $kind $n; done
 }
-library() { case $1 in ProcUI*) echo proc_ui ;; *Q2_2nn3act*) echo nn_act ;; SAVE*) echo nn_save ;; VPADBASE*) echo vpadbase ;; VPAD*) echo vpad ;; [KW]PAD*) echo padscore ;; MIC*) echo mic ;; GX2*) echo gx2 ;; *) echo coreinit ;; esac; }
+library() { case $1 in ProcUI*) echo proc_ui ;; *Q2_2nn3act*) echo nn_act ;; SAVE*) echo nn_save ;; VPADBASE*) echo vpadbase ;; VPAD*) echo vpad ;; [KW]PAD*) echo padscore ;; MIC*) echo mic ;; GX2*) echo gx2 ;; AXFX*) echo snd_user ;; AX*|DRCVS*) echo snd_core ;; WENC*) echo padscore ;; *) echo coreinit ;; esac; }
 program() { # source, name, options...
   local source=$1 name=$2 n l; shift 2
   powerpc-linux-gnu-gcc $flags -ffreestanding -mno-relocatable -G0 "$@" -c "$hb/$source" -o $name.o
   local all; all=$(powerpc-linux-gnu-nm -u $name.o | awk '{print $2}')
-  for l in coreinit proc_ui nn_act nn_save vpad vpadbase padscore mic gx2; do
+  for l in coreinit proc_ui nn_act nn_save vpad vpadbase padscore mic gx2 snd_core snd_user; do
     section $l f ax function $(for n in $all; do case "$data" in *" $n "*) ;; *) [ $(library $n) != $l ] || echo $n ;; esac; done)
   done > ${name}_imports.s
   [ $source != system.c ] || section coreinit d a object $data >> ${name}_imports.s
@@ -45,6 +45,8 @@ program system.c system
 program triangle.c triangle; program triangle.c triangle-wrong -DWRONG; program triangle.c triangle-shader -DSHADER
 program cube.c cube; program cube.c cube-wrong -DWRONG
 program textured.c textured; program textured.c textured-wrong -DWRONG
+program states.c states; program states.c states-wrong -DWRONG; program states.c states-leaveout -DLEAVEOUT
+program sound.c sound
 program boot.c boot; program boot.c boot-stuck -DSTUCK; program boot.c boot-early -DEARLY; program boot.c boot-busy -DBUSY
 "$root/build/wut-tools/readrpl" -a hello.rpx > hello.readrpl
 powerpc-linux-gnu-gcc $flags -DON_QEMU -static -no-pie "$hb/hello.c" -o hello.linux
