@@ -5,6 +5,24 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.9-a (build 17)
+
+The first real try to play. All system functions that Captain Toad: Treasure Tracker asks for now exist, so its gold button now says "Run".
+**Do not expect to play yet.** You will most likely see a black screen or wrong pictures, and there is no sound. This version is for finding out what is still missing.
+
+- **New:** the Wii U's sound library, 61 functions. You cannot hear anything yet, but the timing is right: the game waits for its sounds, so they must start, repeat and end at the right moment
+- **New:** the last 38 graphics functions of this game, for example whole sets of settings that a game switches between, and copies of pictures
+- **New:** shapes with four corners, fans, loops and lines
+- **New:** if a real game draws something RocsU does not know yet, that part is left out, and the game goes on. The log lists every left out thing by name, and how often
+- **New:** the log says every now and then how many pictures were drawn, and what the game waits for if it stands still
+- **New:** three more tests in "Test this device"
+
+**What helps most:** build Captain Toad again if RocsU asks for it, press "Run", let it run for about a minute, press B, and share the log.
+
+**Tested:** on Linux, with our own test programs. The new test picture matches the calculated one, and the sound test gave the same right result 10 times out of 10. 7 mistakes planted on purpose were all found.
+In an Android emulator, the app showed the right test picture, and leaving with B put the list of what is missing into the log.
+**Not tested:** Captain Toad itself, "Test this device" with the new tests, and this version on a handheld.
+
 ## 0.0.8-c (build 16)
 
 RocsU Native can now show textures: the pictures that are glued onto shapes, like the bark on a tree or the face of a character.

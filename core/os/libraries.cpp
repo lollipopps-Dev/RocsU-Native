@@ -125,7 +125,7 @@ const System::Function PADSCORE[] = {
   {"WPADProbe", [](System& o, Thread& t) { if (arg(t, 1)) o.w32(arg(t, 1), 253); answer(t, NO_REMOTE); }},
   {"WPADControlSpeaker", noRemote}, {"WPADSendStreamData", noRemote},
   {"WPADCanSendStreamData", zero}, {"WPADGetSpeakerVolume", zero},
-  {"WPADControlMotor", nothing}, {"WPADDisconnect", nothing}, {"WPADEnableURCC", zero, true},
+  {"WPADControlMotor", nothing}, {"WPADDisconnect", nothing}, {"WPADEnableURCC", zero, true}, {"WENCGetEncodeData", zero, true},
   {nullptr, nullptr}};
 
 const System::Function MIC[] = {
@@ -139,8 +139,9 @@ const System::Function HELPERS[] = {{"rocsuProcUINext", nextProcUi}, {nullptr, n
 }  // namespace
 
 const System::Library LIBRARIES[] = {
-  {"coreinit", THREAD_FUNCTIONS}, {"coreinit", LOCK_FUNCTIONS}, {"coreinit", MEMORY_FUNCTIONS}, {"coreinit", FILE_FUNCTIONS}, {"coreinit", RUNTIME_FUNCTIONS}, {"coreinit", HELPERS},
+  {"coreinit", THREAD_FUNCTIONS}, {"coreinit", LOCK_FUNCTIONS}, {"coreinit", MEMORY_FUNCTIONS}, {"coreinit", FILE_FUNCTIONS}, {"coreinit", RUNTIME_FUNCTIONS}, {"coreinit", HELPERS}, {"coreinit", SOUND_HELPERS},
   {"proc_ui", PROC_UI}, {"nn_act", NN_ACT}, {"nn_save", NN_SAVE}, {"vpad", VPAD}, {"vpadbase", VPADBASE}, {"padscore", PADSCORE}, {"mic", MIC}, {"gx2", GX2_FUNCTIONS},
+  {"snd_core", SOUND_FUNCTIONS}, {"sndcore2", SOUND_FUNCTIONS}, {"snd_user", EFFECT_FUNCTIONS}, {"snduser2", EFFECT_FUNCTIONS},
   {nullptr, nullptr}};
 
 }  // namespace rocsu

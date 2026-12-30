@@ -515,7 +515,7 @@ static int drawAll(bool strict) {
   {
     const uint32_t place = 0x5000000;
     float color[4] = {.2f, .4f, .6f, .8f};
-    const uint32_t clear[] = {header(OUR_CLEAR, 15), 1, place, 64, 32, uint32_t(Pixels::Rgba8), 0, 0, 0, 0, B(color[0]), B(color[1]), B(color[2]), B(color[3]), 0, 0};
+    const uint32_t clear[] = {header(OUR_CLEAR, 17), 1, place, 64, 32, uint32_t(Pixels::Rgba8), 0, 0, 0, 0, B(color[0]), B(color[1]), B(color[2]), B(color[3]), 0, 0, 0, 0};
     d.stage.list.insert(d.stage.list.end(), std::begin(clear), std::end(clear));
     Picture p = makePicture(Shape::Flat, 64, 32, 1, 1, 0x1A, 4, 0);
     p.address = place;

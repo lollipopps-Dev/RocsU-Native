@@ -5,6 +5,7 @@
 #include <unistd.h>
 #define VK_USE_PLATFORM_ANDROID_KHR
 #include <vulkan/vulkan.h>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -49,6 +50,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_rocsu_app_MainActivity_selfTest(JN
 static std::mutex windowLock;
 static rocsu::gfx::VulkanRenderer* renderer;
 static bool windowLost;
+static std::function<void()> report;
 
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* env, jobject self, jobject surface, jstring text, jobjectArray words) {
   // Everything the program and we say goes into a file: the main app reads it, also after a crash.
@@ -93,7 +95,13 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* en
     renderer = r;
     if (r && windowLost) r->loseWindow();
   };
+  host.reporter = [](std::function<void()> f) { std::lock_guard hold(windowLock); report = std::move(f); };
   host.leave(rocsu::command(int(command.size()), argv.data(), host));
+}
+// The user leaves: the last chance to say how far the program came.
+extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_report(JNIEnv*, jobject) {
+  std::lock_guard hold(windowLock);
+  if (report) report();
 }
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_loseWindow(JNIEnv*, jobject) {
   std::lock_guard hold(windowLock);

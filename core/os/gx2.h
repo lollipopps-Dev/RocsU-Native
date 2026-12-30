@@ -8,7 +8,7 @@
 namespace rocsu {
 
 struct Graphics {
-  Graphics(const uint8_t* mem, gfx::Renderer& r) : gpu(mem, r) {}
+  Graphics(uint8_t* mem, gfx::Renderer& r) : gpu(mem, r) {}
   gfx::Gpu gpu;
   std::vector<uint32_t> list;                       // commands that the graphics chip has not seen yet
   struct DisplayList { uint32_t at = 0, size = 0, used = 0; } display[3];  // for each core: commands go here instead

@@ -22,6 +22,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
 
     private native void run(Surface window, String text, String[] command);  // comes back only through ended()
     private native void loseWindow();
+    private native void report();  // writes down how far the program came
 
     private boolean started;
 
@@ -58,7 +59,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
 
     /** Called by the program's thread. */
     private void ended(int code) { runOnUiThread(() -> { if (!isFinishing()) { setResult(ENDED + (code & 255)); finish(); } }); }
-    private void leave() { setResult(LEFT); finish(); }
+    private void leave() { if (isFinishing()) return; report(); setResult(LEFT); finish(); }
 
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         if (e.getKeyCode() != KeyEvent.KEYCODE_BUTTON_B && e.getKeyCode() != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(e);

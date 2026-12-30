@@ -71,7 +71,7 @@ The roadmap may change as development continues.
 
 ## Download
 
-Early test versions are on the [Releases](https://github.com/lollipopps-Dev/RocsU-Native/releases) page. They cannot play games yet. See [what's new](CHANGELOG.md). From 0.0.7-a on, the app tells you when a newer version is out and can update itself, if you agree. For this it asks GitHub for the newest version; it sends nothing about you, your device or your games, and you can turn it off. Please don't trust builds from other websites.
+Early test versions are on the [Releases](https://github.com/lollipopps-Dev/RocsU-Native/releases) page. No game can be played properly yet. See [what's new](CHANGELOG.md). From 0.0.7-a on, the app tells you when a newer version is out and can update itself, if you agree. For this it asks GitHub for the newest version; it sends nothing about you, your device or your games, and you can turn it off. Please don't trust builds from other websites.
 
 ## Frequently asked questions
 
@@ -113,7 +113,7 @@ RocsU Native is an independent fan project. It is not affiliated with, endorsed 
 - **xbyak_aarch64** by Fujitsu (Apache-2.0): writes the ARM64 code
 - **puff** by Mark Adler, from zlib (zlib license): unpacks program files
 - **ZArchive** by Exzap (MIT-0): its description of the `.wua` format
-- **Cemu** (MPL-2.0): number tables for two PowerPC instructions, in `core/ppc/estimate.cpp`, and the code that finds the points of shuffled pictures, in `runtime/gfx/tiling.cpp`. Its source also taught us how the Wii U's system functions and its graphics chip behave
+- **Cemu** (MPL-2.0): number tables for two PowerPC instructions, in `core/ppc/estimate.cpp`, and the code that finds the points of shuffled pictures, in `runtime/gfx/tiling.cpp`, the timing of sound, in `core/os/sound.cpp`, and the list of what a graphics state holds, in `core/os/gx2_state.h`. Its source also taught us how the Wii U's system functions and its graphics chip behave
 - **wut** by devkitPro (zlib license): its headers describe the system's data structures
 
 Details and licenses: [THIRD_PARTY.md](THIRD_PARTY.md).

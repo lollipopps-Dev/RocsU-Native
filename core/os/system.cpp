@@ -318,6 +318,7 @@ std::string System::play() {
   while (error_.empty() && !exited_) {
     timers();
     turns_++;
+    if (tell_.exchange(false)) fprintf(stderr, "The threads:%s\n%s\n", threadList().c_str(), trail().c_str());
     if (!until_.empty() && seconds() > mostSeconds_) return until_ + " was not reached in " + std::to_string(mostSeconds_) + " seconds. The threads:" + threadList();
     bool any = false;
     const int first = shuffle_ ? int(chance(3)) : 0;

@@ -2,10 +2,12 @@
 // into a plain description. A Renderer makes the picture. There is one for Vulkan, and one that only writes down what it is told.
 #pragma once
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 #include "shader.h"
@@ -18,6 +20,7 @@ enum class Pixels : uint32_t { None, Rgba8, Rgba8Srgb, Depth16, Depth24Stencil8,
 struct Target {  // a picture that can be drawn on. The address in the program's memory is its name
   uint32_t address = 0, width = 0, height = 0;
   Pixels pixels = Pixels::None;
+  uint32_t kind = 0;                      // for None: the format in GX2's numbers, and PART or SMOOTH
   bool operator==(const Target&) const = default;
 };
 
@@ -42,7 +45,7 @@ struct Draw {
   std::vector<Uniform> uniforms;
   std::vector<TextureUse> textures;
   Target color, depth;                    // depth.pixels may be None
-  uint32_t primitive = 4;                 // 4: triangles, 6: a strip of triangles
+  uint32_t primitive = 4;                 // 2: lines, 3: a strip of lines, 4: triangles, 6: a strip of triangles. Everything else is made of these
   std::vector<Attribute> attributes;
   uint32_t stride = 0, instanceStride = 0;
   std::vector<uint8_t> vertices, perInstance;  // already in this machine's byte order
@@ -68,6 +71,7 @@ class Renderer {  // every function returns an error text, or ""
   virtual std::string clear(const Target& color, const float* rgba, const Target& depth, const float* depthValue, const uint32_t* stencilValue) = 0;
   virtual std::string draw(const Draw& d) = 0;
   virtual std::string show(const Target& color, bool gamepad, uint32_t width, uint32_t height) = 0;  // copies it to the TV's or the GamePad's picture
+  virtual std::string copy(const Target& from, const Target& to) = 0;  // the same size and kind of points
   virtual void forget(uint64_t texture) = 0;  // it will not be used again
   virtual std::string swap() = 0;    // the copied pictures become visible
   virtual std::string finish() = 0;  // gives everything so far to the graphics chip
@@ -75,12 +79,19 @@ class Renderer {  // every function returns an error text, or ""
 
 class Gpu {
  public:
-  Gpu(const uint8_t* mem, Renderer& r) : mem_(mem), renderer_(r), regs_(0x10000) {}
+  Gpu(uint8_t* mem, Renderer& r) : mem_(mem), renderer_(r), regs_(0x10000), kept_(0x10000) {}
   std::string run(const uint32_t* words, size_t count, int depth = 0);
   uint32_t reg(uint32_t n) const { return regs_[n & 0xFFFF]; }
   uint32_t tvWidth = 1280, tvHeight = 720;
 
+  // What we cannot draw yet stops the program. With `skips`, it is left out and written down: a game then shows what works, and the list says what is missing.
+  bool skips = false;
+  std::function<void(const std::string&)> firstSkip;  // hears of everything once
+  std::string skipped() const;                        // the list. May be called by another thread
+  std::atomic<uint64_t> draws{0}, leftOut{0};
+
  private:
+  bool leaveOut(std::string& error);
   std::string draw(uint32_t count, bool indexed, uint32_t indices);
   Target color(int n) const;
   Target depth() const;
@@ -94,12 +105,18 @@ class Gpu {
   void drawnOn(const Target& t);
   const Target* drawnAt(const TextureInfo& i, std::string& error);
 
-  const uint8_t* mem_;
+  std::string load(const uint32_t* a, size_t n, uint32_t base);
+  std::string copy(const uint32_t* a);
+  static bool assemble(Draw& d, bool cuts);
+
+  uint8_t* mem_;
   Renderer& renderer_;
   std::vector<uint32_t> regs_;
+  std::vector<uint32_t> kept_;   // for each register: where in memory it is kept as well. 0: nowhere
+  bool keeping_ = false;
   uint32_t indexType_ = 0, instances_ = 1;
   // Translated shaders. A program may put another shader in the same place, so the code itself is compared.
-  struct Program { std::vector<uint8_t> code; std::string name; uint32_t textures = 0; std::map<std::string, std::unique_ptr<Shader>> forms; };
+  struct Program { std::vector<uint8_t> code; std::string name; uint32_t textures = 0; std::map<std::string, std::unique_ptr<Shader>> forms; std::map<std::string, std::string> errors; };
   std::map<std::string, Program> programs_;  // by fingerprint
   std::map<uint64_t, Program*> places_;      // by address and size
   // Pictures from the program's memory, by their registers. Their memory is looked at again after every batch of commands.
@@ -110,6 +127,8 @@ class Gpu {
   struct Drawn { Target target; uint64_t print = 0, lookedAt = 0; };
   std::map<uint32_t, Drawn> drawn_;
   uint64_t batch_ = 0, swaps_ = 0, nextTexture_ = 1;
+  mutable std::mutex skippedLock_;
+  std::map<std::string, uint64_t> skipped_;
 };
 
 // The pixel formats of GX2 that we can draw on. None: not yet.

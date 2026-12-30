@@ -5,6 +5,7 @@
 #include "../../core/ppc/state.h"
 #include "../../core/translator/sha256.h"
 #include "registers.h"
+#include "tiling.h"
 
 namespace rocsu::gfx {
 
@@ -28,15 +29,23 @@ const char* name(Pixels p) {
   return "?";
 }
 
+// Why we cannot draw on it.
+static std::string badTarget(const Target& t, bool depth) {
+  return notYet(std::string("a ") + (depth ? "depth" : "color") + (t.kind & (PART << 16 | SMOOTH << 16) ? t.kind & SMOOTH << 16 ? " buffer with smoothed edges (AA)" : " buffer that is a part of a larger picture" : " buffer of format " + hex(t.kind)));
+}
 Target Gpu::color(int n) const {
   const uint32_t info = regs_[CB_COLOR0_INFO + n], size = regs_[OUR_COLOR0_EXTENT + n], number = info >> 12 & 7;
-  Target t{regs_[CB_COLOR0_BASE + n], (size & 0xFFFF) + 1, (size >> 16) + 1, Pixels::None};
-  if ((info >> 2 & 0x3F) == 0x1A) t.pixels = number == 0 ? Pixels::Rgba8 : number == 6 ? Pixels::Rgba8Srgb : Pixels::None;
+  Target t{regs_[CB_COLOR0_BASE + n], (size & 0x1FFF) + 1, (size >> 16) + 1, Pixels::None};
+  const uint32_t format = (info >> 2 & 0x3F) | (number == 6 ? 0x400 : number == 7 ? 0x800 : number == 4 ? 0x100 : number == 5 ? 0x300 : number == 1 ? 0x200 : 0), why = (size & (PART | SMOOTH)) << 16;
+  if (!why) t.pixels = colorPixels(format);
+  if (t.pixels == Pixels::None) t.kind = format | why;
   return t;
 }
 Target Gpu::depth() const {
   const uint32_t size = regs_[OUR_DEPTH_EXTENT];
-  Target t{regs_[DB_DEPTH_BASE], (size & 0xFFFF) + 1, (size >> 16) + 1, Pixels::None};
+  Target t{regs_[DB_DEPTH_BASE], (size & 0x1FFF) + 1, (size >> 16) + 1, Pixels::None};
+  t.kind = (size & (PART | SMOOTH)) << 16;
+  if (t.kind) return t;
   switch (regs_[DB_DEPTH_INFO] & 7) {
     case 1: t.pixels = Pixels::Depth16; break;
     case 3: t.pixels = Pixels::Depth24Stencil8; break;
@@ -44,6 +53,43 @@ Target Gpu::depth() const {
     case 7: t.pixels = Pixels::Depth32Stencil8; break;
   }
   return t;
+}
+
+// The registers of a state that the program keeps in its memory. From now on, every change of them goes there too.
+std::string Gpu::load(const uint32_t* a, size_t n, uint32_t base) {
+  for (size_t k = 2; k + 2 <= n; k += 2) {
+    const uint32_t first = a[k], count = a[k + 1];
+    if (base + uint64_t(first) + count > regs_.size() || a[0] + 4 * (uint64_t(first) + count) > 1ull << 32) return "a graphics register that does not exist";
+    for (uint32_t r = first; r < first + count; r++) {
+      kept_[base + r] = a[0] + 4 * r;
+      regs_[base + r] = rd32(mem_, a[0] + 4 * r);
+    }
+  }
+  return "";
+}
+
+bool Gpu::leaveOut(std::string& error) {
+  if (!skips || error.empty()) return false;
+  if (error.rfind("this program cannot draw yet", 0) != 0 && error.rfind("graphics: ", 0) == 0 && error.rfind("graphics: this chip cannot", 0) != 0) return false;  // a broken graphics driver is not something to go on with
+  leftOut++;
+  bool first;
+  {
+    std::lock_guard hold(skippedLock_);
+    if (skipped_.size() >= 300 && !skipped_.count(error)) error = "(more than 300 different things)";
+    first = !skipped_[error]++;
+  }
+  if (first && firstSkip) firstSkip(error);
+  error.clear();
+  return true;
+}
+std::string Gpu::skipped() const {
+  std::lock_guard hold(skippedLock_);
+  std::vector<std::pair<uint64_t, std::string>> all;
+  for (const auto& [what, times] : skipped_) all.push_back({times, what});
+  std::sort(all.rbegin(), all.rend());
+  std::string s;
+  for (const auto& [times, what] : all) s += "\n  " + std::to_string(times) + " x " + what;
+  return s;
 }
 
 std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
@@ -62,8 +108,10 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
       case DRAW_INDEX_2: need = 4; break;
       case DRAW_INDEX_AUTO: break;
       case INDIRECT_BUFFER: need = 3; break;
-      case OUR_SHOW: need = 5; break;
-      case OUR_CLEAR: need = 15; break;
+      case CONTEXT_CONTROL: case LOAD_CONFIG_REG: case LOAD_CONTEXT_REG: case LOAD_ALU_CONST: case LOAD_LOOP_CONST: case LOAD_RESOURCE: case LOAD_SAMPLER: need = 2; break;
+      case OUR_SHOW: need = 6; break;
+      case OUR_CLEAR: need = 17; break;
+      case OUR_COPY: need = 26; break;
     }
     if (n < need) return "a graphics command is too short";
     std::string e;
@@ -74,10 +122,17 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
       case SET_RESOURCE: base = RESOURCE_BASE; break;
       case SET_SAMPLER: base = SAMPLER_BASE; break;
       case SET_CTL_CONST: base = CTL_BASE; break;
+      case CONTEXT_CONTROL: keeping_ = a[1] == KEEPING_ON; break;
+      case LOAD_CONFIG_REG: e = load(a, n, CONFIG_BASE); break;
+      case LOAD_CONTEXT_REG: e = load(a, n, CONTEXT_BASE); break;
+      case LOAD_ALU_CONST: e = load(a, n, ALU_BASE); break;
+      case LOAD_LOOP_CONST: e = load(a, n, LOOP_BASE); break;
+      case LOAD_RESOURCE: e = load(a, n, RESOURCE_BASE); break;
+      case LOAD_SAMPLER: e = load(a, n, SAMPLER_BASE); break;
       case INDEX_TYPE: indexType_ = a[0]; break;
       case NUM_INSTANCES: instances_ = a[0]; break;
-      case DRAW_INDEX_2: e = draw(a[3], true, a[1]); break;
-      case DRAW_INDEX_AUTO: e = draw(a[0], false, 0); break;
+      case DRAW_INDEX_2: e = draw(a[3], true, a[1]); leaveOut(e); break;
+      case DRAW_INDEX_AUTO: e = draw(a[0], false, 0); leaveOut(e); break;
       case INDIRECT_BUFFER: {
         if (a[2] > 1 << 22 || a[0] + uint64_t(a[2]) * 4 > 1ull << 32) return "a display list is too large";
         std::vector<uint32_t> list(a[2]);
@@ -91,26 +146,35 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
         std::erase_if(textures_, [&](const auto& t) { const bool old = t.second.usedAt + 120 < swaps_; if (old && t.second.texture) renderer_.forget(t.second.texture->id); return old; });  // not used for two seconds
         break;
       case OUR_SHOW: {
-        const Target t{a[0], a[1], a[2], Pixels(a[3])};
-        if (a[4] & ~5u) return notYet("a scan target of number " + hex(a[4]));
-        if (a[4] & 1) e = renderer_.show(t, false, tvWidth, tvHeight);
+        const Target t{a[0], a[1], a[2], Pixels(a[3]), a[5]};
+        if (a[4] & ~5u) e = notYet("a scan target of number " + hex(a[4]));
+        else if (t.pixels == Pixels::None) e = badTarget(t, false);
+        else if (a[4] & 1) e = renderer_.show(t, false, tvWidth, tvHeight);
         if (e.empty() && a[4] & 4) e = renderer_.show(t, true, 854, 480);
+        leaveOut(e);
         break;
       }
       case OUR_CLEAR: {
-        const Target color{a[1], a[2], a[3], Pixels(a[4])}, depthTarget{a[5], a[6], a[7], Pixels(a[8])};
+        Target color{a[1], a[2], a[3], Pixels(a[4]), a[15]}, depthTarget{a[5], a[6], a[7], Pixels(a[8]), a[16]};
+        uint32_t what = a[0];
+        if (what & 1 && color.pixels == Pixels::None) { e = badTarget(color, false); if (!leaveOut(e)) return e; what &= ~1u; color = {}; }
+        if (what & 6 && depthTarget.pixels == Pixels::None) { e = badTarget(depthTarget, true); if (!leaveOut(e)) return e; what &= 1; depthTarget = {}; }
+        if (!what) break;
         const float rgba[4] = {asFloat(a[9]), asFloat(a[10]), asFloat(a[11]), asFloat(a[12])}, z = asFloat(a[13]);
-        e = renderer_.clear(color, a[0] & 1 ? rgba : nullptr, depthTarget, a[0] & 2 ? &z : nullptr, a[0] & 4 ? &a[14] : nullptr);
-        if (a[0] & 1) drawnOn(color);
-        if (a[0] & 6) drawnOn(depthTarget);
+        e = renderer_.clear(color, what & 1 ? rgba : nullptr, depthTarget, what & 2 ? &z : nullptr, what & 4 ? &a[14] : nullptr);
+        if (e.empty() && what & 1) drawnOn(color);
+        if (e.empty() && what & 6) drawnOn(depthTarget);
+        leaveOut(e);
         break;
       }
+      case OUR_COPY: e = copy(a); leaveOut(e); break;
       default: return notYet("graphics command " + hex(command));
     }
     if (!e.empty()) return e;
     if (!base) continue;
     if (base + uint64_t(a[0]) + n - 1 > regs_.size()) return "a graphics register that does not exist";
     std::copy(a + 1, a + n, regs_.begin() + base + a[0]);
+    if (keeping_) for (size_t k = 1; k < n; k++) if (const uint32_t to = kept_[base + a[0] + k - 1]) wr32(mem_, to, a[k]);
   }
   return "";
 }
@@ -220,10 +284,11 @@ std::string Gpu::shader(uint32_t start, const char* kind, VertexState* vertex, P
   std::string key(vertex ? "v" : "p");
   if (vertex) key.append(reinterpret_cast<const char*>(vertex), sizeof *vertex); else key.append(reinterpret_cast<const char*>(pixel), sizeof *pixel);
   std::unique_ptr<Shader>& s = p->forms[key];
+  if (const auto known = p->errors.find(key); known != p->errors.end()) return known->second;
   if (!s) {
     s = std::make_unique<Shader>();
     s->name = p->name;
-    if (std::string e = vertex ? translateVertexShader(p->code.data(), size, *vertex, *s) : translatePixelShader(p->code.data(), size, *pixel, *s); !e.empty()) { s.reset(); return e + ". It is the " + kind + " shader " + p->name; }
+    if (std::string e = vertex ? translateVertexShader(p->code.data(), size, *vertex, *s) : translatePixelShader(p->code.data(), size, *pixel, *s); !e.empty()) { s.reset(); return p->errors[key] = e + ". It is the " + kind + " shader " + p->name; }
   }
   out = s.get();
   return "";
@@ -348,6 +413,85 @@ std::string Gpu::shaders(Draw& d, VertexState& state) {
   return "";
 }
 
+// Copies one size and layer of a picture to another one. Two times: address, shape, width, height, depth, sizes, format, layout, swizzle, for depth, address of the smaller sizes, which size, which layer.
+std::string Gpu::copy(const uint32_t* a) {
+  struct Side { Surface s; Level l; uint32_t image, smaller, level, layer, at, size, swizzle; } side[2];
+  for (int k = 0; k < 2; k++, a += 13) {
+    Side& x = side[k];
+    x.image = a[0]; x.smaller = a[10]; x.level = a[11]; x.layer = a[12];
+    x.s.shape = Shape(a[1]); x.s.width = a[2]; x.s.height = a[3]; x.s.depth = a[4]; x.s.levels = a[5]; x.s.format = a[6]; x.s.mode = a[7]; x.s.swizzle = a[8]; x.s.forDepth = a[9];
+    if (!levelOf(x.s, x.level, x.l) || x.layer >= std::max(1u, x.l.depth)) return "a copy of a part of a picture that does not exist";
+    x.swizzle = isMacro(x.l.mode) ? a[8] & 0x700 : 0;
+    x.at = x.level ? x.smaller + offsetOfLevel(x.s, x.level, x.swizzle) : x.image;
+    if (isMacro(x.l.mode)) x.at &= ~0x700u;
+    x.size = x.l.size;
+    if (!x.at || uint64_t(x.at) + x.size > 1ull << 32) return "a copy outside of the memory";
+  }
+  const Side &from = side[0], &to = side[1];
+  if (from.l.bits != to.l.bits) return "";  // the console does nothing either
+  const uint32_t block = isPacked(to.s.format) ? 4 : 1, width = std::max(1u, to.s.width >> to.level), height = std::max(1u, to.s.height >> to.level);
+
+  // Did the program draw the source? Then it is in the graphics chip's memory.
+  for (auto it = drawn_.lower_bound(from.at > 1u << 26 ? from.at - (1u << 26) : 0); it != drawn_.end() && it->first < uint64_t(from.at) + from.size;) {
+    const Target t = it->second.target;
+    if (uint64_t(it->first) + bytesOf(t) <= from.at) { ++it; continue; }
+    if (printOf(it->first, bytesOf(t)) != it->second.print) { it = drawn_.erase(it); continue; }
+    Target other{to.image, to.s.width, to.s.height, from.s.forDepth || t.pixels >= Pixels::Depth16 ? depthPixels(to.s.format) : colorPixels(to.s.format)};
+    if (from.level || to.level || from.layer || to.layer || t.address != from.image || t.width != from.s.width || t.height != from.s.height || width != t.width || height != t.height || other.pixels == Pixels::None || (other.pixels != t.pixels && (t.pixels > Pixels::Rgba8Srgb || other.pixels > Pixels::Rgba8Srgb)))
+      return notYet("copying a picture of " + std::to_string(t.width) + "x" + std::to_string(t.height) + " " + name(t.pixels) + " that it drew to one of " + std::to_string(to.s.width) + "x" + std::to_string(to.s.height) + ", format " + hex(to.s.format) + ", size " + std::to_string(to.level) + ", layer " + std::to_string(to.layer));
+    if (std::string e = renderer_.copy(t, other); !e.empty()) return e;
+    drawnOn(other);
+    return "";
+  }
+  const uint32_t w = std::min({(width + block - 1) / block, from.l.pitch, to.l.pitch}), h = std::min({(height + block - 1) / block, from.l.height, to.l.height}), unit = from.l.bits / 8;
+  std::vector<uint8_t> all(size_t(w) * h * unit);
+  if (!unshuffle(from.l, w, h, from.layer, from.swizzle, from.s.forDepth, mem_ + from.at, from.size, all.data())) return "a copy of points outside of the picture";
+  for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {
+    const uint64_t at = elementAt(to.l, x, y, to.layer, to.swizzle, to.s.forDepth);
+    if (at + unit > to.size) return "a copy to points outside of the picture";
+    memcpy(mem_ + to.at + at, &all[(size_t(y) * w + x) * unit], unit);
+  }
+  return "";
+}
+
+// Shapes that Vulkan does not have, or not on every chip, become triangles or lines. False: we cannot do that yet.
+bool Gpu::assemble(Draw& d, bool cuts) {  // cuts: ~0 in the indices starts a new strip
+  std::vector<uint32_t> from;
+  auto listed = [&] {
+    if (!d.indices.empty()) return from.swap(d.indices);
+    from.resize(d.count);
+    for (uint32_t k = 0; k < d.count; k++) from[k] = k;
+  };
+  std::vector<uint32_t>& to = d.indices;
+  switch (d.primitive) {
+    case 2: case 3: case 4: case 6: if (!cuts) return true; break;
+    case 5: case 0x12: case 0x13: case 0x14: break;
+    default: return false;
+  }
+  listed();
+  const uint32_t kind = d.primitive;
+  for (size_t start = 0; start < from.size();) {  // from one cut to the next
+    size_t end = start;
+    while (end < from.size() && !(cuts && from[end] == ~0u)) end++;
+    const uint32_t* v = &from[start];
+    const size_t n = end - start;
+    auto triangle = [&](uint32_t a, uint32_t b, uint32_t c) { to.insert(to.end(), {a, b, c}); };
+    switch (kind) {
+      case 2: for (size_t k = 0; k + 2 <= n; k++) to.push_back(v[k]); break;
+      case 3: case 0x12: for (size_t k = 0; k + 2 <= n; k++) to.insert(to.end(), {v[k], v[k + 1]}); if (kind == 0x12 && n > 2) to.insert(to.end(), {v[n - 1], v[0]}); break;
+      case 4: for (size_t k = 0; k + 3 <= n; k += 3) triangle(v[k], v[k + 1], v[k + 2]); break;
+      case 5: for (size_t k = 1; k + 2 <= n; k++) triangle(v[0], v[k], v[k + 1]); break;
+      case 6: for (size_t k = 0; k + 3 <= n; k++) if (k & 1) triangle(v[k + 1], v[k], v[k + 2]); else triangle(v[k], v[k + 1], v[k + 2]); break;
+      case 0x13: for (size_t k = 0; k + 4 <= n; k += 4) triangle(v[k], v[k + 1], v[k + 2]), triangle(v[k], v[k + 2], v[k + 3]); break;
+      case 0x14: for (size_t k = 0; k + 4 <= n; k += 2) triangle(v[k], v[k + 1], v[k + 2]), triangle(v[k + 2], v[k + 1], v[k + 3]); break;
+    }
+    start = end + 1;
+  }
+  d.primitive = kind == 2 || kind == 3 || kind == 0x12 ? 2 : 4;
+  d.count = uint32_t(to.size());
+  return true;
+}
+
 std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
   if (!count || !instances_) return "";
   if (count > 1 << 24) return "a draw with too many vertices";
@@ -361,9 +505,11 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
   if (clip & 1 << 22) return notYet("drawing with the rasterizer switched off");
   if (clip & 3 << 26) return notYet("drawing without a depth limit");
   if (regs_[VGT_GS_MODE] & 3) return notYet("geometry shaders");
+  if (regs_[VGT_STRMOUT_EN] & 1) return notYet("stream out");
   for (int n = 1; n < 8; n++) if ((mask >> 4 * n & 15) && regs_[CB_COLOR0_BASE + n] && regs_[CB_COLOR0_INFO + n]) return notYet("more than one color buffer at a time");
   d.primitive = regs_[VGT_PRIMITIVE_TYPE];
-  if (d.primitive != 4 && d.primitive != 6) return notYet("primitive type " + std::to_string(d.primitive));
+  if (d.primitive == 2 || d.primitive == 3 || d.primitive == 0x12) { if ((regs_[PA_SU_LINE_CNTL] & 0xFFFF) > 8) return notYet("lines wider than a point"); }
+  else if ((d.primitive < 4 || d.primitive > 6) && d.primitive != 0x13 && d.primitive != 0x14) return notYet("primitive type " + std::to_string(d.primitive));
 
   VertexState state;
   std::vector<Input> inputs;
@@ -374,15 +520,16 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
 
   d.color = color(0);
   if (!d.color.address) return notYet("a draw without a color buffer");
-  if (d.color.pixels == Pixels::None) return notYet("a color buffer of format " + hex(regs_[CB_COLOR0_INFO] >> 2 & 0x3F));
+  if (d.color.pixels == Pixels::None) return badTarget(d.color, false);
   d.depth = depth();
   if (!d.depth.address) d.depth = {};
-  if (d.depth.address && d.depth.pixels == Pixels::None) return notYet("a depth buffer of format " + hex(regs_[DB_DEPTH_INFO] & 7));
+  if (d.depth.address && d.depth.pixels == Pixels::None) return badTarget(d.depth, true);
   d.count = count;
   d.instances = instances_;
 
   const uint32_t first = regs_[BASE_VERTEX];
   uint32_t lowest = 0, number = count;
+  bool cuts = false;
   if (indexed) {
     const bool wide = indexType_ == 9;
     if (!wide && indexType_ != 4) return notYet("index type " + hex(indexType_));
@@ -390,15 +537,19 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
     d.indices.resize(count);
     uint32_t highest = 0;
     lowest = ~0u;
+    const uint32_t cut = regs_[VGT_MULTI_PRIM_IB_RESET_INDX] & (wide ? ~0u : 0xFFFFu);  // in a strip, this number starts a new one
     for (uint32_t k = 0; k < count; k++) {
       const uint32_t i = d.indices[k] = wide ? rd32(mem_, indices + 4 * k) : rd16(mem_, indices + 2 * k);
-      if (d.primitive == 6 && i == (wide ? ~0u : 0xFFFFu)) return notYet("strips that are cut by an index");
+      if (i == cut && (d.primitive == 3 || d.primitive == 5 || d.primitive == 6)) { cuts = true; d.indices[k] = ~0u; continue; }
       lowest = std::min(lowest, i); highest = std::max(highest, i);
     }
+    if (lowest > highest) return "";  // nothing but cuts
     number = highest - lowest + 1;
     if (number > 1 << 24 || !number) return "indices that are too far apart";
-    for (uint32_t& i : d.indices) i -= lowest;
+    for (uint32_t& i : d.indices) if (!cuts || i != ~0u) i -= lowest;
   }
+  if (!assemble(d, cuts)) return notYet("primitive type " + std::to_string(d.primitive));
+  if (!d.count) return "";
   d.firstVertex = first + lowest;
   collect(d, inputs, d.firstVertex, number);
 
@@ -420,6 +571,7 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
   d.cullFront = mode & 1; d.cullBack = mode & 2; d.clockwise = mode & 4;
   for (const TextureUse& u : d.textures) if (!u.texture && (u.drawn.address == d.color.address || u.drawn.address == d.depth.address)) return notYet("reading the picture that it is drawing on");
   if (std::string e = renderer_.draw(d); !e.empty()) return e;
+  draws++;
   drawnOn(d.color);
   if (d.depth.address) drawnOn(d.depth);
   return "";
@@ -463,6 +615,7 @@ class Recorder : public Renderer {
     return "";
   }
   std::string show(const Target& c, bool gamepad, uint32_t w, uint32_t h) override { line_("show " + text(c) + (gamepad ? " on the GamePad " : " on the TV ") + std::to_string(w) + "x" + std::to_string(h)); return ""; }
+  std::string copy(const Target& from, const Target& to) override { line_("copy " + text(from) + " to " + text(to)); return ""; }
   void forget(uint64_t) override {}
   std::string swap() override { line_("swap"); return ""; }
   std::string finish() override { return ""; }
