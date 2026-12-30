@@ -23,7 +23,7 @@ enum Op : uint16_t {
 enum Glsl : uint32_t { RoundEven = 2, Trunc = 3, FAbs = 4, Floor = 8, Ceil = 9, Fract = 10, Sin = 13, Cos = 14, Exp2 = 29, Log2 = 30, Sqrt = 31, InverseSqrt = 32, UMin = 38, SMin = 39, UMax = 41, SMax = 42, FMaxNumber = 80, FMinNumber = 79, ClampNumber = 81 };
 enum Storage : uint32_t { Constants = 0, Input = 1, Uniform = 2, Output = 3, Local = 7, PushConstant = 9 };
 enum Decoration : uint32_t { Block = 2, ArrayStride = 6, BuiltIn = 11, NoPerspective = 13, Flat = 14, Centroid = 16, Invariant = 18, Location = 30, Binding = 33, DescriptorSet = 34, Offset = 35 };
-enum BuiltInValue : uint32_t { Position = 0, FragCoord = 15, FrontFacing = 17, FragDepth = 22, VertexIndex = 42, InstanceIndex = 43 };
+enum BuiltInValue : uint32_t { Position = 0, PointSize = 1, FragCoord = 15, FrontFacing = 17, FragDepth = 22, VertexIndex = 42, InstanceIndex = 43 };
 
 class Writer {
  public:

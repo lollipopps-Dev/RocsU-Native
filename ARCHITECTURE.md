@@ -141,6 +141,10 @@ Keys are never needed or read.
 
 ### Updates of the app itself
 
+**The menu of a running game** lives in the game's process (`GameMenu`, `GameActivity`), on the second screen if there is one. The game can rest: its thread stops between two turns, and its clock
+stands still (`System::pause`). While it rests, or runs, the window may go away and come back (`VulkanRenderer::newWindow`): that is how the screens change places, and how the user can leave the app for a moment.
+Filters and the speed display are Android layers on top of the picture. They are not part of the game's picture.
+
 The app asks GitHub for the newest release when it opens (at most once an hour) and compares build numbers. The release notes
 must therefore contain "(build N)"; `scripts/release.py` writes it. The download must match the size and SHA-256 that GitHub gives,
 and be this app with a higher build number. Android then asks the user, and only accepts our signature. This is the only use of the internet.

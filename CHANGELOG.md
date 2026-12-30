@@ -5,6 +5,47 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.9-f (build 22)
+
+With 0.0.9-e on a Thor Max, 83 of every 100 drawings of Captain Toad: Treasure Tracker were made (before: 14 of 100). The rest had one cause, and this version repairs it. There is also a menu inside the game now.
+
+**You do not need to build your games again** if you built them with 0.0.9-d or 0.0.9-e.
+
+- **Fixed:** games use the same memory for one picture after another. RocsU also looked at the old picture there, and then gave up. Now the newest picture counts. The glow, light and shadow steps of Captain Toad were left out because of this
+- **New: a menu inside the game.** Press the **Back** button (not B). On a handheld with two screens it opens on the lower one. Use it with your fingers or with the buttons; L and R change the page
+  - Back to the game, pause, arrange screens (the game above or below), back up the save, controllers, share the log, and stop the game
+  - **Your game:** where you left off, how long you played, speed and battery right now, and your save
+  - **Display:** show the speed over the game, how the picture fills the screen, and filters (old TV, warm, dark)
+  - **Controls:** swap A with B and X with Y, if they feel the wrong way round
+  - **Menu settings:** whether the game pauses, and what the lower screen shows while you play
+- **New:** the game rests when you leave the app for a moment, and goes on when you come back. Before, it ended
+- **Changed:** holding + and - for one second opens the menu, too. To leave a game, choose "Stop the game"
+- **Later:** settings for frame rate, picture quality and frame generation. The menu says so. Putting a backup back is not in the app yet
+
+Press "Run", wait a minute, then press Back and choose "Share log". Please also say what you saw.
+
+**Tested:** the graphics and the pause on Linux, and the menu in the Android emulator, with our own test programs.
+**Not tested:** Captain Toad with this version, and this version on a handheld. The picture may still be wrong or black.
+
+## 0.0.9-e (build 21)
+
+With 0.0.9-d on a Thor Max, Captain Toad: Treasure Tracker did not freeze any more: it ran for a minute and made about 44 pictures per second. But most of its drawings were left out. This version repairs every reason that was in that log.
+
+**You do not need to build your games again** if you built them with 0.0.9-d.
+
+- **New: the controls.** All buttons and both sticks reach the game, as the Wii U GamePad
+- **Changed:** B now belongs to the game. To leave a game, **hold + and - (Start and Select) for one second**, or go back in Android
+- **New:** painting on several pictures at a time, stencils (masks that say where to paint), depth that is moved a little (for shadows and things on walls), and drawing only depth
+- **New:** painting on one size or layer of a larger picture, and reading a picture while painting on it. Games do this for glow and reflections
+- **New:** shaders that look up a table at a place they calculate, for example for characters that move their arms and legs
+- **New:** drawing single points
+- **Simpler than on a console, and the log says so:** where the graphics chip cannot mix the points of a picture, RocsU takes the nearest one, so some shadows can have hard edges. Smoothed edges (AA) are drawn without the smoothing
+
+Press "Run", wait a minute, try the buttons, then hold + and - to leave. Please share the log, and say what you saw.
+
+**Tested:** on Linux, with our own test programs.
+**Not tested:** Captain Toad with this version, the controls on a real handheld, and this version on a handheld. The picture may still be wrong or black.
+
 ## 0.0.9-d (build 20)
 
 Captain Toad: Treasure Tracker made its first 5 or 6 pictures with 0.0.9-c on a Thor. We could not see them, because the game paints in a kind of color that RocsU did not know. After about 5 seconds, everything froze.

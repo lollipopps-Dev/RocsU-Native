@@ -1,61 +1,143 @@
 package dev.rocsu.app;
 
 import android.app.Activity;
+import android.app.Presentation;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.hardware.display.DisplayManager;
+import android.os.BatteryManager;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
+import android.view.Display;
+import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.PixelCopy;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewGroup.LayoutParams;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
+import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.text.DateFormat;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 /**
- * The screen a program draws on. It lives in its own process, together with the program, so a crash cannot close the app.
- * Android can hand a window only to an activity, which is why this is not a child process like the others.
+ * The screen a program draws on, and the menu of a running game. It lives in its own process, together with the program, so a crash cannot
+ * close the app. Android can hand a window only to an activity, which is why this is not a child process like the others.
  */
-public class GameActivity extends Activity implements SurfaceHolder.Callback {
+public class GameActivity extends Activity implements SurfaceHolder.Callback, GameMenu.Host {
     static { System.loadLibrary("rocsu_app"); }
     static final String COMMAND = "command", TEXT = "text";      // what to run, and the file for everything it says
+    static final String TITLE = "title", LOG = "log", COVER = "cover";  // the game's name; and files: the log so far, and the game's picture
     static final int ENDED = RESULT_FIRST_USER, LEFT = ENDED + 256;  // ENDED + the exit code; or the user left. RESULT_CANCELED: it crashed
 
     private native void run(Surface window, String text, String[] command);  // comes back only through ended()
     private native void loseWindow();
+    private native void newWindow(Surface window);
+    private native void pause(boolean on);
+    private native void look(int shape, boolean sharp);
+    private native boolean numbers(long[] to);  // milliseconds played, pictures, draws, draws left out
     private static native void press(int buttons);  // all that are down, in the Wii U's numbers
     private static native void move(float x, float y, float rightX, float rightY);
     private native void report();  // writes down how far the program came
 
     private static final int PLUS_AND_MINUS = 0xC;
-    private boolean started, game;  // game: B belongs to it
+    private boolean started, game;  // game: it has a menu, and B belongs to it
     private int keys, arrows, triggers;  // buttons that are down: as keys, and the ones that some gamepads send as an axis
+    private int stickX, stickY;          // where the stick points in the menu
     private final Handler clock = new Handler(Looper.getMainLooper());
-    private final Runnable leave = this::leave;
+    private final Runnable held = () -> { if (!game) leave(); else if (this.settings.get(PlaySettings.Choice.HOLD) == 0) openMenu(); };
+    private final Runnable second = this::everySecond;
+
+    private PlaySettings settings;
+    private FrameLayout main, stage;      // all of the first screen; and the game's picture with what lies on top of it
+    private SurfaceView view;
+    private Filter filter;
+    private TextView overlay;
+    private Lower lower;                  // the second screen, or null
+    private GameMenu menu;
+    private boolean menuOpen, paused, hasWindow, visible;
+    private String title = "";
+    private File saves, played, picture;  // the game's saves; how long it was played; and where the user left off
+    private Bitmap cover, leftOff;
+    private long before, lastPlayed, counted;  // milliseconds of all earlier sessions; when the last one was; how much of this one is written down
+    private final long[] now = new long[4];
+    private long lastPictures, lastTime, lastDraws, lastLeft;
+    private double speed = -1, skipped = -1;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        if (state != null) { finish(); return; }  // Android ended our process: there is no program any more
+        if (state != null) { setResult(LEFT); finish(); return; }  // Android ended our process: there is no program any more
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         getWindow().setDecorFitsSystemWindows(false);
-        for (String word : getIntent().getStringArrayExtra(COMMAND)) game |= word.equals("skip");
-        if (game) Toast.makeText(this, "To leave: hold + and \u2212 for a second, or go back", Toast.LENGTH_LONG).show();
-        SurfaceView view = new SurfaceView(this);
+        for (String word : getIntent().getStringArrayExtra(COMMAND)) {
+            game |= word.equals("skip");
+            if (word.startsWith("save=")) saves = new File(word.substring(5));
+        }
+        game &= saves != null;
+        settings = new PlaySettings(this);
+        if (getIntent().getStringExtra(TITLE) != null) title = getIntent().getStringExtra(TITLE);
+        stage = new FrameLayout(this);
+        stage.setBackgroundColor(Color.BLACK);
+        view = new SurfaceView(this);
         view.getHolder().addCallback(this);
-        setContentView(view);
+        stage.addView(view);
+        stage.addView(filter = new Filter(this));
+        overlay = Look.text(this, "", 14, 700, Look.QUARTZ);
+        overlay.setPadding(dp(10), dp(6), dp(10), dp(6));
+        overlay.setBackgroundColor(0x99000000);
+        overlay.setVisibility(View.GONE);
+        stage.addView(overlay, new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        main = new FrameLayout(this);
+        main.setBackgroundColor(Color.BLACK);
+        main.addView(stage);
+        setContentView(main);
         WindowInsetsController bars = getWindow().getInsetsController();
         if (bars != null) {
             bars.hide(WindowInsets.Type.systemBars());
             bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
         }
+        if (!game) return;
+        remember();
+        Toast.makeText(this, "The Back button opens the menu", Toast.LENGTH_LONG).show();
+        changed();
     }
+    private int dp(float v) { return Look.dp(this, v); }
+
+    // --- the window. It may go away and come back: the game rests meanwhile -------------------------
 
     @Override public void surfaceCreated(SurfaceHolder holder) {
+        hasWindow = true;
+        if (started) newWindow(holder.getSurface());
+        rest();
         if (started) return;
         started = true;
         Surface window = holder.getSurface();
@@ -64,21 +146,329 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
         new Thread(null, () -> run(window, text, command), "program", 8 << 20).start();
     }
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
-    /** The window must not be used after this returns. We cannot wait in the background yet, so the program ends. */
-    @Override public void surfaceDestroyed(SurfaceHolder holder) {
-        loseWindow();
-        if (!isFinishing()) leave();
+    /** The window must not be used after this returns. */
+    @Override public void surfaceDestroyed(SurfaceHolder holder) { hasWindow = false; rest(); loseWindow(); }
+    private void rest() { pause(paused || !hasWindow || !visible); lastTime = 0; }
+
+    @Override protected void onStart() {
+        super.onStart();
+        if (isFinishing()) return;
+        visible = true;
+        getSystemService(DisplayManager.class).registerDisplayListener(screens, null);
+        arrangeScreens();
+        rest();
+        everySecond();
+    }
+    @Override protected void onStop() {
+        if (visible) {
+            visible = false;
+            clock.removeCallbacks(second);
+            getSystemService(DisplayManager.class).unregisterDisplayListener(screens);
+            keys = arrows = triggers = 0;
+            send();
+            rest();
+            writePlayed();
+            arrangeScreens();
+        }
+        super.onStop();
+    }
+    /** Called by the program's thread. */
+    private void ended(int code) { runOnUiThread(() -> { if (!isFinishing()) { writePlayed(); setResult(ENDED + (code & 255)); finish(); } }); }
+    private void leave() { if (isFinishing()) return; writePlayed(); report(); setResult(LEFT); finish(); }
+
+    // --- screens ------------------------------------------------------------------------------------
+
+    private final DisplayManager.DisplayListener screens = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) { arrangeScreens(); }
+        @Override public void onDisplayRemoved(int id) { arrangeScreens(); }
+        @Override public void onDisplayChanged(int id) {}
+    };
+    /** The second screen's window. It never takes the gamepad away from the game. */
+    private static final class Lower extends Presentation {
+        final FrameLayout root;
+        Lower(Context c, Display d) {
+            super(c, d, android.R.style.Theme_DeviceDefault_NoActionBar);
+            root = new FrameLayout(getContext());
+        }
+        @Override protected void onCreate(Bundle state) {
+            super.onCreate(state);
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            setCancelable(false);
+            root.setBackgroundColor(Color.BLACK);
+            setContentView(root);
+        }
+    }
+    private Display otherScreen() {
+        DisplayManager all = getSystemService(DisplayManager.class);
+        for (String kind : new String[] {DisplayManager.DISPLAY_CATEGORY_PRESENTATION, null})
+            for (Display d : all.getDisplays(kind)) if (getDisplay() != null && d.getDisplayId() != getDisplay().getDisplayId() && (d.getFlags() & Display.FLAG_PRIVATE) == 0) return d;
+        return null;
+    }
+    /** Puts the game on one screen and the menu on the other; or the menu on top of the game, if there is only one. */
+    private void arrangeScreens() {
+        if (!game) return;
+        Display d = visible ? otherScreen() : null;
+        if (lower != null && (d == null || !lower.isShowing() || lower.getDisplay().getDisplayId() != d.getDisplayId())) {
+            Lower old = lower;
+            lower = null;
+            if (stage.getParent() == old.root) move(stage, main);
+            old.root.removeAllViews();
+            try { old.dismiss(); } catch (RuntimeException e) { /* its screen is gone already */ }
+        }
+        if (lower == null && d != null) {
+            Lower l = new Lower(this, d);
+            try { l.show(); lower = l; } catch (RuntimeException e) { /* then there is one screen */ }
+        }
+        boolean swapped = lower != null && settings.get(PlaySettings.Choice.SCREENS) == 1;
+        FrameLayout forGame = swapped ? lower.root : main, rest = swapped ? main : lower != null ? lower.root : null;
+        if (stage.getParent() != forGame) move(stage, forGame);
+        for (FrameLayout f : new FrameLayout[] {main, lower == null ? null : lower.root})
+            if (f != null) for (int k = f.getChildCount() - 1; k >= 0; k--) if (f.getChildAt(k) != stage) f.removeViewAt(k);
+        menu = null;
+        if (menuOpen) {
+            FrameLayout to = rest != null ? rest : main;
+            Context c = to == main ? this : lower.getContext();
+            if (rest != null) to.addView(new BackdropView(c, 6));
+            menu = new GameMenu(c, this);
+            if (rest == null) menu.setBackgroundColor(0xE60A0F33);
+            to.addView(menu);
+        } else if (rest != null) {
+            View quiet = quiet(rest == main ? this : lower.getContext());
+            quiet.setOnClickListener(v -> openMenu());
+            quiet.setFocusable(false);
+            rest.addView(quiet);
+        }
+    }
+    private static void move(View v, FrameLayout to) { if (v.getParent() != null) ((ViewGroup) v.getParent()).removeView(v); to.addView(v, 0); }
+    /** The other screen while the user plays. Black needs no battery on a screen whose points shine by themselves. */
+    private View quiet(Context c) {
+        LinearLayout v = new LinearLayout(c);
+        v.setOrientation(LinearLayout.VERTICAL);
+        v.setGravity(Gravity.CENTER);
+        v.setPadding(dp(24), dp(24), dp(24), dp(24));
+        if (settings.get(PlaySettings.Choice.IDLE) == 0) return v;
+        TextView name = Look.text(c, title, 24, 700, Look.QUARTZ), hint = Look.text(c, "Touch here or press Back for the menu", 14, 500, Look.HAZE);
+        name.setGravity(Gravity.CENTER);
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(0, dp(8), 0, 0);
+        v.addView(name);
+        v.addView(hint);
+        return v;
     }
 
-    /** Called by the program's thread. */
-    private void ended(int code) { runOnUiThread(() -> { if (!isFinishing()) { setResult(ENDED + (code & 255)); finish(); } }); }
-    private void leave() { if (isFinishing()) return; report(); setResult(LEFT); finish(); }
+    // --- the menu -----------------------------------------------------------------------------------
+
+    private void openMenu() {
+        if (menuOpen || isFinishing()) return;
+        menuOpen = true;
+        keys = arrows = triggers = stickX = stickY = 0;
+        press(0);
+        move(0, 0, 0, 0);
+        takePicture();
+        paused = settings.get(PlaySettings.Choice.PAUSES) == 0;
+        rest();
+        arrangeScreens();
+        menu.opened();
+    }
+    @Override public void back() {
+        menuOpen = paused = false;
+        arrangeScreens();
+        rest();
+    }
+    @Override public void pause() { paused = !paused; rest(); if (menu != null) menu.refresh(); }
+    @Override public void stop() { leave(); }
+    @Override public void arrange() {
+        if (lower == null) { menu.say("There is only one screen."); return; }
+        settings.next(PlaySettings.Choice.SCREENS);
+        arrangeScreens();
+    }
+    @Override public void share() {
+        report();
+        String s = read(getIntent().getStringExtra(LOG)) + read(getIntent().getStringExtra(TEXT));
+        if (s.length() > 100_000) s = s.substring(0, 5_000) + "\n(too much text: a part is left out here)\n" + s.substring(s.length() - 90_000);
+        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, s), "Share the log"));
+    }
+    private static String read(String path) {
+        try { return path == null ? "" : new String(Files.readAllBytes(new File(path).toPath()), "UTF-8"); } catch (IOException e) { return "(" + e + ")\n"; }
+    }
+    /** Copies the save into one .zip. The game rests meanwhile, so it cannot change a file halfway. */
+    @Override public void backUp() {
+        if (countSave()[0] == 0) { menu.say("This game has not saved anything yet."); return; }
+        paused = true;
+        rest();
+        menu.refresh();
+        menu.say("Backing up...");
+        new Thread(() -> {
+            String done;
+            try {
+                Thread.sleep(300);  // until the game really rests
+                String name = title.replaceAll("[^A-Za-z0-9 ]", "").trim();
+                File folder = backups();
+                Files.createDirectories(folder.toPath());
+                File to = new File(folder, (name.isEmpty() ? saves.getName() : name) + " " + new SimpleDateFormat("yyyy-MM-dd HH-mm-ss", Locale.ROOT).format(new Date()) + ".zip");
+                File part = new File(to.getPath() + ".part");
+                try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(part.toPath())); java.util.stream.Stream<java.nio.file.Path> all = Files.walk(saves.toPath())) {
+                    for (java.nio.file.Path p : (Iterable<java.nio.file.Path>) all.filter(Files::isRegularFile)::iterator) {
+                        out.putNextEntry(new ZipEntry(saves.toPath().relativize(p).toString()));
+                        Files.copy(p, out);
+                        out.closeEntry();
+                    }
+                }
+                Files.move(part.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE);
+                note("backup", Long.toString(System.currentTimeMillis()));
+                done = "Saved in " + to.getPath().replace(Environment.getExternalStorageDirectory().getPath() + "/", "");
+            } catch (IOException | InterruptedException | RuntimeException e) { done = "Failed: " + e.getMessage(); }
+            String say = done;
+            runOnUiThread(() -> { if (menu != null) { menu.refresh(); menu.say(say); } });
+        }).start();
+    }
+    private File backups() {
+        return Environment.isExternalStorageManager() ? new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "RocsU saves") : new File(getExternalFilesDir(null), "RocsU saves");
+    }
+
+    // --- what the menu shows ------------------------------------------------------------------------
+
+    private File note(String name) { return new File(played.getPath() + "." + name); }
+    private void note(String name, String text) throws IOException {
+        File part = note(name + ".part");
+        Files.write(part.toPath(), text.getBytes("UTF-8"));
+        Files.move(part.toPath(), note(name).toPath(), StandardCopyOption.ATOMIC_MOVE);
+    }
+    private long number(String name) { try { return Long.parseLong(read(note(name).getPath()).trim()); } catch (NumberFormatException e) { return 0; } }
+    private void remember() {
+        File dir = new File(getFilesDir(), "played");
+        dir.mkdirs();
+        played = new File(dir, saves.getName());
+        before = number("time");
+        lastPlayed = number("last");
+        picture = note("jpg");
+        leftOff = BitmapFactory.decodeFile(picture.getPath());
+        cover = BitmapFactory.decodeFile(getIntent().getStringExtra(COVER));
+    }
+    private void writePlayed() {
+        if (!game || !numbers(now) || now[0] - counted < 1000) return;
+        counted = now[0];
+        try { note("time", Long.toString(before + now[0])); note("last", Long.toString(System.currentTimeMillis())); } catch (IOException e) { /* only the time played is lost */ }
+    }
+    /** The picture on the screen right now: next time, the menu shows it as "where you left off". It stays on this device. */
+    private void takePicture() {
+        if (!hasWindow || !view.getHolder().getSurface().isValid()) return;
+        Bitmap b = Bitmap.createBitmap(640, 360, Bitmap.Config.ARGB_8888);
+        try {
+            PixelCopy.request(view, b, result -> {
+                if (result != PixelCopy.SUCCESS) return;
+                try (OutputStream out = Files.newOutputStream(picture.toPath())) { b.compress(Bitmap.CompressFormat.JPEG, 85, out); } catch (IOException e) { /* then there is none */ }
+            }, clock);
+        } catch (IllegalArgumentException e) { /* the window went away just now */ }
+    }
+    private void everySecond() {
+        clock.removeCallbacks(second);
+        if (!visible || !game) return;
+        long time = android.os.SystemClock.elapsedRealtime();
+        boolean resting = paused || !hasWindow;
+        if (numbers(now)) {
+            if (lastTime != 0 && time - lastTime >= 500 && !resting) {
+                speed = (now[1] - lastPictures) * 1000.0 / (time - lastTime);
+                long all = now[2] - lastDraws + now[3] - lastLeft;
+                skipped = all == 0 ? 0 : 100.0 * (now[3] - lastLeft) / all;
+            }
+            lastTime = resting ? 0 : time; lastPictures = now[1]; lastDraws = now[2]; lastLeft = now[3];
+            if (now[0] - counted > 30_000) writePlayed();
+        }
+        if (menu != null) menu.refresh();
+        int how = settings.get(PlaySettings.Choice.OVERLAY);
+        overlay.setVisibility(how == 0 ? View.GONE : View.VISIBLE);
+        if (how > 0) overlay.setText(speed() + (resting ? "" : " per second") + (how > 1 ? "\n" + power() : "") + (how > 2 ? "\n" + skipped() + " left out\n" + session() : ""));
+        clock.postDelayed(second, 1000);
+    }
+    @Override public boolean paused() { return paused; }
+    @Override public String title() { return title; }
+    @Override public Bitmap cover() { return cover; }
+    @Override public Bitmap leftOff() { return leftOff; }
+    @Override public PlaySettings settings() { return settings; }
+    private static String minutes(long ms) {
+        long m = ms / 60_000;
+        return m >= 60 ? m / 60 + " h " + m % 60 + " min" : m > 0 ? m + " min" : ms / 1000 + " s";
+    }
+    private static String date(long at) { return at == 0 ? "Never" : DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(new Date(at)); }
+    @Override public String session() { return minutes(now[0]); }
+    @Override public String total() { return minutes(before + now[0]); }
+    @Override public String lastTime() { return lastPlayed == 0 ? "This is the first time" : date(lastPlayed); }
+    @Override public String speed() { return paused ? "Paused" : speed < 0 ? "..." : String.format(Locale.ROOT, "%.0f", speed); }
+    @Override public String skipped() { return skipped < 0 ? "..." : String.format(Locale.ROOT, "%.0f%%", skipped); }
+    @Override public String power() {
+        Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        if (b == null) return "Unknown";
+        String s = b.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / Math.max(1, b.getIntExtra(BatteryManager.EXTRA_SCALE, 100)) + "%, " + b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10 + " \u00B0C";
+        if (b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0) return s + ", charging";
+        double current = Math.abs((double) getSystemService(BatteryManager.class).getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
+        if (current < 20_000) current *= 1000;  // some devices count in thousandths, not millionths
+        double watts = current / 1e6 * b.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) / 1000;
+        return watts > 0.1 && watts < 60 ? s + String.format(Locale.ROOT, ", %.1f W", watts) : s;
+    }
+    /** How many files the save has, and how many bytes. */
+    private long[] countSave() {
+        long[] n = {0, 0};
+        try (java.util.stream.Stream<java.nio.file.Path> all = Files.walk(saves.toPath())) { all.filter(Files::isRegularFile).forEach(p -> { n[0]++; n[1] += p.toFile().length(); }); } catch (IOException | RuntimeException e) { /* what we could count */ }
+        return n;
+    }
+    @Override public String saves() { long[] n = countSave(); return n[0] == 0 ? "None yet" : n[0] + (n[0] == 1 ? " file, " : " files, ") + (n[1] + 1023) / 1024 + " KB"; }
+    @Override public String lastBackup() { return date(number("backup")); }
+    @Override public String arrangement() { return lower == null ? "Only one" : settings.text(PlaySettings.Choice.SCREENS); }
+    @Override public String controllers() {
+        StringBuilder s = new StringBuilder();
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice d = InputDevice.getDevice(id);
+            if (d != null && !d.isVirtual() && (d.supportsSource(InputDevice.SOURCE_GAMEPAD) || d.supportsSource(InputDevice.SOURCE_JOYSTICK))) s.append(s.length() == 0 ? "" : "\n").append(d.getName());
+        }
+        return s.length() == 0 ? "None" : s.toString();
+    }
+    @Override public void changed() {
+        look(settings.get(PlaySettings.Choice.SHAPE), settings.get(PlaySettings.Choice.EDGES) == 1);
+        filter.kind = settings.get(PlaySettings.Choice.FILTER);
+        filter.invalidate();
+        int corner = settings.get(PlaySettings.Choice.CORNER);
+        overlay.setLayoutParams(new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, (corner < 2 ? Gravity.TOP : Gravity.BOTTOM) | (corner % 2 == 0 ? Gravity.LEFT : Gravity.RIGHT)));
+        if (visible) { long t = lastTime; everySecond(); if (t == 0) lastTime = 0; }
+    }
+    /** A thin layer over the picture. Android lays it on top; the game does not know. */
+    private static final class Filter extends View {
+        int kind;
+        private final Paint paint = new Paint();
+        Filter(Context c) { super(c); }
+        @Override protected void onDraw(Canvas c) {
+            if (kind == 1) {
+                paint.setColor(0x47000000);
+                int step = Math.max(4, getHeight() / 240);
+                for (int y = 0; y < getHeight(); y += step) c.drawRect(0, y, getWidth(), y + step / 2, paint);
+            } else if (kind == 2) c.drawColor(0x24FF8A1E);
+            else if (kind == 3) c.drawColor(0x66000000);
+        }
+    }
+
+    // --- buttons and sticks -------------------------------------------------------------------------
 
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
-        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK || (!game && e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_B)) { if (!down) leave(); return true; }
-        int button = button(e.getKeyCode());
+        int code = e.getKeyCode();
+        if (code == KeyEvent.KEYCODE_BACK || (!game && code == KeyEvent.KEYCODE_BUTTON_B)) {
+            if (!down && !e.isCanceled()) { if (!game) leave(); else if (menuOpen) back(); else openMenu(); }
+            return true;
+        }
+        if (menuOpen && menu != null) {
+            boolean ours = true;
+            if (code == KeyEvent.KEYCODE_BUTTON_A || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_DPAD_CENTER) { if (down && e.getRepeatCount() == 0) menu.press(); }
+            else if (code == KeyEvent.KEYCODE_BUTTON_B) { if (down && e.getRepeatCount() == 0) back(); }
+            else if (code == KeyEvent.KEYCODE_BUTTON_L1 || code == KeyEvent.KEYCODE_BUTTON_R1) { if (down && e.getRepeatCount() == 0) menu.turn(code == KeyEvent.KEYCODE_BUTTON_L1 ? -1 : 1); }
+            else if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) { if (down) menu.move(0, code == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1); }
+            else if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) { if (down) menu.move(code == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1, 0); }
+            else ours = button(code) != 0;
+            return ours || super.dispatchKeyEvent(e);
+        }
+        int button = button(code);
         if (button == 0) return super.dispatchKeyEvent(e);
+        if (down && e.getRepeatCount() > 0) return true;  // held since before the menu closed
+        if (game && settings.get(PlaySettings.Choice.BUTTONS) == 1) button = button == 0x8000 ? 0x4000 : button == 0x4000 ? 0x8000 : button == 0x2000 ? 0x1000 : button == 0x1000 ? 0x2000 : button;
         keys = down ? keys | button : keys & ~button;
         send();
         return true;
@@ -86,6 +476,14 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
         if (!e.isFromSource(InputDevice.SOURCE_JOYSTICK) || e.getAction() != MotionEvent.ACTION_MOVE) return super.dispatchGenericMotionEvent(e);
         float x = e.getAxisValue(MotionEvent.AXIS_HAT_X), y = e.getAxisValue(MotionEvent.AXIS_HAT_Y);
+        if (menuOpen && menu != null) {
+            x += e.getAxisValue(MotionEvent.AXIS_X);
+            y += e.getAxisValue(MotionEvent.AXIS_Y);
+            int nx = Math.abs(x) > 0.6f && Math.abs(x) >= Math.abs(y) ? (x > 0 ? 1 : -1) : 0, ny = Math.abs(y) > 0.6f && Math.abs(y) > Math.abs(x) ? (y > 0 ? 1 : -1) : 0;
+            if ((nx != 0 || ny != 0) && (nx != stickX || ny != stickY)) menu.move(nx, ny);
+            stickX = nx; stickY = ny;
+            return true;
+        }
         arrows = (x < -0.5f ? 0x800 : 0) | (x > 0.5f ? 0x400 : 0) | (y < -0.5f ? 0x200 : 0) | (y > 0.5f ? 0x100 : 0);
         triggers = (Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE)) > 0.4f ? 0x80 : 0) | (Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS)) > 0.4f ? 0x40 : 0);
         move(e.getAxisValue(MotionEvent.AXIS_X), -e.getAxisValue(MotionEvent.AXIS_Y), e.getAxisValue(MotionEvent.AXIS_Z), -e.getAxisValue(MotionEvent.AXIS_RZ));  // Android counts down as positive
@@ -100,8 +498,8 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
     private void send() {
         int all = keys | arrows | triggers;
         press(all);
-        if ((all & PLUS_AND_MINUS) != PLUS_AND_MINUS) clock.removeCallbacks(leave);
-        else if (!clock.hasCallbacks(leave)) clock.postDelayed(leave, 1000);
+        if ((all & PLUS_AND_MINUS) != PLUS_AND_MINUS) clock.removeCallbacks(held);
+        else if (!clock.hasCallbacks(held)) clock.postDelayed(held, 1000);
     }
     private static int button(int key) {
         switch (key) {

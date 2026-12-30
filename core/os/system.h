@@ -4,6 +4,8 @@
 // back, so the same program takes the same steps every time (only real time differs). That is slower than it could be, but a mistake
 // can be repeated.
 #pragma once
+#include <condition_variable>
+#include <mutex>
 #include <atomic>
 #include <chrono>
 #include <deque>
@@ -59,6 +61,10 @@ class System {
   bool skipDraws = false;       // leave out what we cannot draw yet, and write it down, instead of stopping
   std::function<void(const std::string&)> firstSkip;
   std::function<void(Graphics&)> graphicsStarted;
+  // The program rests, and its clock stands still, until pause(false). Any thread may call this.
+  void pause(bool on) { { std::lock_guard hold(restLock_); pause_ = on; } rest_.notify_all(); }
+  bool paused() const { return pause_; }
+  std::function<std::string()> whileResting;  // called by the program's thread, several times a second, while the program rests
   void tellThreads() { tell_ = true; }  // writes down soon what every thread waits for. Any thread may call this
   std::string play();           // runs the program to its end. Returns an error text, or ""
   void showMessages(bool on) { messages_ = on; }  // the program's own messages can hold game text: not in a log by default
@@ -180,6 +186,11 @@ class System {
   uint32_t reserved_ = SYSTEM_AREA;
   uint64_t startOfTime_ = 0;
   std::chrono::steady_clock::time_point start_;
+  std::atomic<bool> pause_{false};
+  std::atomic<uint64_t> rested_{0};  // nanoseconds
+  std::mutex restLock_;
+  std::condition_variable rest_;
+  void rest();
 
   static constexpr uint32_t SYSTEM_AREA = 0x01800000, SYSTEM_END = 0x02000000;  // below the program, free on a console too
 };

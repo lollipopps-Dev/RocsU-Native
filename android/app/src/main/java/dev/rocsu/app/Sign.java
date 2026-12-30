@@ -9,7 +9,7 @@ import android.graphics.drawable.Drawable;
 
 /** The small pictures on cards. All drawn by us, on a field of 24 x 24, with the straight lines and cut corners of the rest. */
 class Sign extends Drawable {
-    enum Kind { BUILD, CHECK, ROCK, FILES, LOG, FOLDERS, UPDATE, CLOCK, SCREENS, DEVICE, PICTURE, PROGRAMS, ABOUT }
+    enum Kind { BUILD, CHECK, ROCK, FILES, LOG, FOLDERS, UPDATE, CLOCK, SCREENS, DEVICE, PICTURE, PROGRAMS, ABOUT, GAUGE, PAD, SLIDERS, PAUSE, STOP, PLAY, SAVE }
     private static final String[] LINES = {  // lines: x y x y ...; a "z" closes a shape
         "4 9 9 4 16 4 13 7 15 9 12 12 9 9 7 11z 12 11 20 19 18 21 10 13",
         "4 6 6 8 9 4;12 6 20 6;4 13 6 15 9 11;12 13 20 13;5 19 8 19;12 19 20 19",
@@ -23,7 +23,14 @@ class Sign extends Drawable {
         "7 7 17 7 17 17 7 17z;10 7 10 3;14 7 14 3;10 17 10 21;14 17 14 21;7 10 3 10;7 14 3 14;17 10 21 10;17 14 21 14",
         "3 4 21 4 21 20 3 20z;6 17 12 8 18 17z",
         "4 4 20 4 20 20 4 20z;10 8 16 12 10 16z",
-        "8 3 16 3 21 8 21 16 16 21 8 21 3 16 3 8z;12 11 12 17;12 7 12 7.6"};
+        "8 3 16 3 21 8 21 16 16 21 8 21 3 16 3 8z;12 11 12 17;12 7 12 7.6",
+        "3 18 3 12 8 6 16 6 21 12 21 18z;12 15 16 10",
+        "6 7 18 7 21 11 21 18 17 18 15 15 9 15 7 18 3 18 3 11z;8 9 8 13;6 11 10 11;16 11 16 11.6",
+        "4 7 20 7;4 17 20 17;14 4 17 4 17 10 14 10z;7 14 10 14 10 20 7 20z",
+        "8 5 8 19;16 5 16 19",
+        "7 5 19 5 19 17 17 19 5 19 5 7z",
+        "8 4 19 12 8 20z",
+        "4 4 17 4 20 7 20 20 4 20z;8 4 8 9 15 9 15 4;8 20 8 14 16 14 16 20"};
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final int size;

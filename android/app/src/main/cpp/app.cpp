@@ -50,9 +50,25 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_rocsu_app_MainActivity_selfTest(JN
 
 static std::mutex windowLock;
 static rocsu::gfx::VulkanRenderer* renderer;
-static bool windowLost;
-static std::function<void()> report;
+static ANativeWindow* window;       // the one to draw on, or nullptr
+static int windowNumber, usedNumber;  // every change of window counts; the one that the renderer knows
+static rocsu::Host::Controls controls;
+static bool resting;
+static rocsu::gfx::VulkanRenderer::Shape shape;
+static bool sharp;
 static rocsu::Pad pad;
+
+static uint64_t surfaceFor(void* instance, void* find) {
+  VkInstance vk = static_cast<VkInstance>(instance);
+  auto make = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(reinterpret_cast<PFN_vkGetInstanceProcAddr>(find)(vk, "vkCreateAndroidSurfaceKHR"));
+  VkAndroidSurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, nullptr, 0, window};
+  VkSurfaceKHR made = VK_NULL_HANDLE;
+  return window && make && make(vk, &info, nullptr, &made) == VK_SUCCESS ? uint64_t(made) : 0;
+}
+static void changeWindow() {  // the renderer goes on with the window that there is now
+  usedNumber = windowNumber;
+  if (window) renderer->newWindow(surfaceFor); else renderer->loseWindow();
+}
 
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* env, jobject self, jobject surface, jstring text, jobjectArray words) {
   // Everything the program and we say goes into a file: the main app reads it, also after a crash.
@@ -75,7 +91,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* en
   env->GetJavaVM(&java);
   jobject activity = env->NewGlobalRef(self);
   jmethodID ended = env->GetMethodID(env->GetObjectClass(self), "ended", "(I)V");
-  ANativeWindow* window = ANativeWindow_fromSurface(env, surface);
+  { std::lock_guard hold(windowLock); if (!windowNumber++) window = ANativeWindow_fromSurface(env, surface); }
   rocsu::Host host;
   host.pad = &pad;
   host.leave = [=](int code) {
@@ -86,19 +102,19 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* en
     for (;;) pause();  // the activity ends this process
   };
   host.windowExtension = VK_KHR_ANDROID_SURFACE_EXTENSION_NAME;
-  host.makeWindow = [window](void* instance, void* find) -> uint64_t {
-    VkInstance vk = static_cast<VkInstance>(instance);
-    auto make = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(reinterpret_cast<PFN_vkGetInstanceProcAddr>(find)(vk, "vkCreateAndroidSurfaceKHR"));
-    VkAndroidSurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, nullptr, 0, window};
-    VkSurfaceKHR made = VK_NULL_HANDLE;
-    return window && make && make(vk, &info, nullptr, &made) == VK_SUCCESS ? uint64_t(made) : 0;
+  host.makeWindow = [](void* instance, void* find) -> uint64_t {
+    std::lock_guard hold(windowLock);
+    usedNumber = windowNumber;
+    return surfaceFor(instance, find);
   };
   host.started = [](rocsu::gfx::VulkanRenderer* r) {
     std::lock_guard hold(windowLock);
     renderer = r;
-    if (r && windowLost) r->loseWindow();
+    if (!r) return;
+    r->look(shape, sharp);
+    if (usedNumber != windowNumber) changeWindow();
   };
-  host.reporter = [](std::function<void()> f) { std::lock_guard hold(windowLock); report = std::move(f); };
+  host.controls = [](rocsu::Host::Controls c) { std::lock_guard hold(windowLock); controls = std::move(c); if (controls.pause) controls.pause(resting); };
   host.leave(rocsu::command(int(command.size()), argv.data(), host));
 }
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_press(JNIEnv*, jclass, jint buttons) { pad.press(uint32_t(buttons)); }
@@ -106,10 +122,40 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_move(JNIEnv*, 
 // The user leaves: the last chance to say how far the program came.
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_report(JNIEnv*, jobject) {
   std::lock_guard hold(windowLock);
-  if (report) report();
+  if (controls.report) controls.report();
 }
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_loseWindow(JNIEnv*, jobject) {
   std::lock_guard hold(windowLock);
-  windowLost = true;
+  windowNumber++;
   if (renderer) renderer->loseWindow();
+  if (window) ANativeWindow_release(window);
+  window = nullptr;
+}
+extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_newWindow(JNIEnv* env, jobject, jobject surface) {
+  std::lock_guard hold(windowLock);
+  windowNumber++;
+  if (renderer) renderer->loseWindow();
+  if (window) ANativeWindow_release(window);
+  window = ANativeWindow_fromSurface(env, surface);
+  if (renderer) changeWindow();
+}
+extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_pause(JNIEnv*, jobject, jboolean on) {
+  std::lock_guard hold(windowLock);
+  resting = on;
+  if (controls.pause) controls.pause(on);
+}
+extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_look(JNIEnv*, jobject, jint how, jboolean hard) {
+  std::lock_guard hold(windowLock);
+  shape = rocsu::gfx::VulkanRenderer::Shape(how);
+  sharp = hard;
+  if (renderer) renderer->look(shape, sharp);
+}
+// Milliseconds that the program ran, pictures, draws, and draws left out; or nothing before it starts.
+extern "C" JNIEXPORT jboolean JNICALL Java_dev_rocsu_app_GameActivity_numbers(JNIEnv* env, jobject, jlongArray to) {
+  std::lock_guard hold(windowLock);
+  if (!controls.numbers) return false;
+  const auto n = controls.numbers();
+  const jlong all[4] = {jlong(n.seconds * 1000), jlong(n.pictures), jlong(n.draws), jlong(n.leftOut)};
+  env->SetLongArrayRegion(to, 0, 4, all);
+  return true;
 }
