@@ -152,6 +152,11 @@ thread that holds a lock does not get the priority of the one waiting for it; fi
 
 ## Next: Reach the title screen and menu
 
+**Done on Linux for 0.0.9-e (2026-12-30), not released yet:** several pictures at a time, stencil, polygon offset, depth only. Every size and layer of a picture is a drawing of its own,
+and is put together when a shader reads the whole picture; reading what is being painted on works the same way (`textures_drawn`, "drawn parts"). With `skip`, smoothed edges (AA) are drawn with one value
+for each point, as Cemu does, and the log says so. The controls: all buttons and both sticks (`tests/run_pad.sh`); leaving a game is now + and - held for a second, or "back".
+Not tested on a handheld. Still left out: geometry shaders, stream out, polygons drawn as lines or points, one color for several pictures, shaders that read a smoothed picture.
+
 **Decided by the user (2026-12-30):** 0.0.9-f is the last small version of 0.0.9. If the first frame is not there by then, all the rest goes into 0.0.10, and 0.0.10 is only
 released when the game can be seen and moves with the controls.
 

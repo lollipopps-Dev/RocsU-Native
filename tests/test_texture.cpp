@@ -676,6 +676,65 @@ static int targets(bool strict) {
     d.row(NAMES[form], from, all, [&](Asm& b) { b.look(READ, 0, 0, 0, {0, 1, 2, 3}, 3); b.lookClause(); return R(3, 0); });
   }
 
+  // Some sizes and layers of a picture are drawn, the others are in memory. Then more of them, and then the program writes over all of it.
+  for (int k = 0; k < 36; k++) {
+    static const Shape SHAPES[] = {Shape::Flat, Shape::Flats, Shape::Solid};
+    static const uint32_t SOME[] = {0x1A, 0x823, 0x80E, 0x820, 0x41A, 0x80E};
+    static const Pixels PIXELS[] = {Pixels::Rgba8, Pixels::Rgba32f, Pixels::R32f, Pixels::Rgba16f, Pixels::Rgba8Srgb, Pixels::Depth32};
+    const int which = k / 3 % 6;
+    const bool isDepth = which == 5;
+    const Shape shape = SHAPES[k % 3];
+    Picture p = makePicture(shape, 9 + pick(150), 9 + pick(90), shape == Shape::Flat ? 1 : 2 + pick(9), 1 + pick(5), SOME[which], isDepth ? 4 : mode(), pick(8), isDepth);
+    d.put(p);
+    View v;
+    if (k >= 18) { v.firstLevel = pick(p.s.levels); if (shape == Shape::Flats) v.firstLayer = pick(p.s.depth), v.layers = 1 + pick(2) % (p.s.depth - v.firstLayer); if (k & 1) v.levels = 1; }
+    const uint32_t levels = v.levels ? v.levels : p.s.levels - v.firstLevel;
+    std::map<std::pair<uint32_t, uint32_t>, float> drawn;
+    TextureInfo info;
+    CHECK(readTextureRegisters(registers(p, v).data(), info).empty());
+    for (int time = 0; time < 3; time++) {
+      usual();
+      if (time == 2) { write(s.mem, p); drawn.clear(); }
+      else for (uint32_t n = 0; n < p.s.levels; n++) for (uint32_t z = 0; z < p.layers(n); z++) if (pick(2)) {
+        const float value = float(1 + pick(250)) / 255;
+        drawn[{n, z}] = value;
+        const uint32_t at = partOf(p.s, p.address, p.smaller, n, z, info.smallerSwizzle), pixels = uint32_t(PIXELS[which]), w = p.width(n), h = p.height(n);
+        CHECK(at);
+        if (isDepth) for (uint32_t x : {header(OUR_CLEAR, 17), 2u, 0u, 0u, 0u, 0u, at, w, h, pixels, 0u, 0u, 0u, 0u, B(value), 0u, 0u, 0u}) s.list.push_back(x);
+        else for (uint32_t x : {header(OUR_CLEAR, 17), 1u, at, w, h, pixels, 0u, 0u, 0u, 0u, B(value), B(value), B(value), B(value), 0u, 0u, 0u, 0u}) s.list.push_back(x);
+      }
+      s.run(); d.texture(p, v); d.sampler({});
+      std::vector<Drawer::In8> in; std::vector<Check> right;
+      for (int n = 0; n < 256; n++) {
+        const uint32_t level = pick(levels), from = v.firstLevel + level, x = pick(p.width(from)), y = pick(p.height(from)), z = pick(shape == Shape::Flats && v.layers ? v.layers : p.layers(from));
+        in.push_back({F(x), F(y), F(z), F(level)});
+        const auto it = drawn.find({from, v.firstLayer + z});
+        right.push_back(it == drawn.end() ? checkOf(pointAt(p, from, v.firstLayer + z, x, y), SOME[which], 0) : Check{0, it->second, which == 4 ? .01 : .002, false});
+      }
+      char name[96]; snprintf(name, sizeof name, "drawn parts, shape %u, %ux%ux%u, format %X, layout %u, sizes %u+%u, time %d", unsigned(shape), p.s.width, p.s.height, p.s.depth, p.s.format, p.s.mode, v.firstLevel, levels, time);
+      d.row(name, in, right, [&](Asm& a) { a.look(LD, 0, 0, 0, {0, 1, 2, 3}, 3); a.lookClause(); return R(3, 0); });
+    }
+  }
+
+  // Reading the picture that it paints on, and the depth that it compares with.
+  {
+    const uint32_t color = place += 0x800000, z = place += 0x800000;
+    clear(color, 0x820, .125f, z, .75f, 0); s.run();
+    std::vector<Drawer::In8> in;
+    for (uint32_t x = 0; x < 256; x++) in.push_back({(float(x) + .5f) / WIDTH, .5f / float(s.height), 0, 0, float(x) / 256});
+    std::vector<double> right(256, .125);
+    for (int time = 0; time < 3; time++) {
+      usual(); canvas(0, color, 0x820); depth(z); s.set(DB_DEPTH_CONTROL, {2 | 1 << 4});
+      Picture p = makePicture(Shape::Flat, WIDTH, s.height, 1, 1, 0x820, 4, 0), q = makePicture(Shape::Flat, WIDTH, s.height, 1, 1, 0x81C, 4, 0, true);
+      p.address = color; q.address = z; d.texture(p); d.texture(q, {}, 1); d.sampler({});
+      Asm a; a.look(READ, 0, 0, 0, {0, 1, 2, 3}, 3); a.look(READ, 1, 0, 0, {0, 1, 2, 3}, 4); a.lookClause();
+      a.group({{false, ADD, 3, 0, R(3, 0), R(1, 0)}}); a.group({{false, ADD, 3, 0, R(3, 0), R(4, 0)}}); a.clause(); a.output(0, 0, 3, true);
+      s.now = "reading what it paints on"; s.row(0, a.finish(), in);
+      for (uint32_t x = 0; x < 256; x++) right[x] += double(x) / 256 + .75;
+    }
+    see("reading what it paints on", color, 0x820, 0, right, .01);
+  }
+
   // The stencil: many draws with rules by chance, for both sides of triangles.
   {
     const uint32_t color = place += 0x800000, z = place += 0x800000;
@@ -684,7 +743,7 @@ static int targets(bool strict) {
     canvas(0, color, 0x1A); depth(z);
     int passed = 0, stopped = 0;
     for (int n = 0; n < 160; n++) {
-      const uint32_t left = pick(200), width = 20 + pick(56), one = uint32_t(rnd()) & 0xFFFFFF, two = uint32_t(rnd()) & 0xFFFFFF, rules = uint32_t(rnd());
+      const uint32_t left = pick(180), width = 20 + pick(56), one = uint32_t(rnd()) & 0xFFFFFF, two = uint32_t(rnd()) & 0xFFFFFF, rules = uint32_t(rnd());
       const bool hasBack = pick(2), clockwise = pick(2), nearer = pick(2);  // our squares go around against the clock
       const uint32_t control = (rules & 0xFFFFFF00) | 1 | 2 | 1 << 4 | (hasBack ? 0x80u : 0);
       s.set(DB_DEPTH_CONTROL, {control}); s.set(DB_STENCILREFMASK, {one, two}); s.set(PA_SU_SC_MODE_CNTL, {clockwise ? 4u : 0u});

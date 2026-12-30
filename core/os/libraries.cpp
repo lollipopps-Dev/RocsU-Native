@@ -2,6 +2,7 @@
 // saves (nn_save), the GamePad (vpad, vpadbase), Wii Remotes (padscore), the microphone (mic) and error messages (erreula).
 // Layouts and numbers: wut's headers. Behaviour: learned from Cemu's libraries with the same names.
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include "system.h"
 
@@ -51,7 +52,7 @@ void initSaveFolder(System& o, Thread& t) {
   answer(t, uint32_t(o.files && o.files->save ? o.files->save->makeFolder(folder) : FileError::Media));
 }
 
-// --- vpad: a GamePad that lies flat on a table and that nobody touches. Real buttons come with a later version --------------
+// --- vpad: buttons and sticks are real. For everything else, the GamePad lies flat on a table -------------------------------
 void readPad(System& o, Thread& t) {  // which one, where to, room for how many, error
   const uint32_t to = arg(t, 1), error = arg(t, 3);
   const bool there = arg(t, 0) == 0, fresh = there && arg(t, 2) && o.now() >= o.nextPad;
@@ -61,6 +62,11 @@ void readPad(System& o, Thread& t) {  // which one, where to, room for how many,
   o.nextPad = o.now() + TICKS_PER_SECOND / 200;  // the console asks the GamePad about 200 times a second
   memset(o.mem + to, 0, 0xAC);
   constexpr uint32_t ONE = 0x3F800000;
+  const Pad::Now is = o.pad ? o.pad->take() : Pad::Now{};
+  o.w32(to, is.buttons); o.w32(to + 4, is.buttons & ~o.lastButtons); o.w32(to + 8, o.lastButtons & ~is.buttons);
+  o.lastButtons = is.buttons;
+  const float sticks[] = {is.left.x, is.left.y, is.right.x, is.right.y};
+  for (uint32_t k = 0; k < 4; k++) o.w32(to + 0xC + 4 * k, std::bit_cast<uint32_t>(sticks[k]));
   o.w32(to + 0x20, ONE | 0x80000000);  // gravity
   o.w32(to + 0x28, ONE);               // and its size
   o.w32(to + 0x30, ONE);

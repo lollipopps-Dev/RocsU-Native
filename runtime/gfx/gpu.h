@@ -37,6 +37,8 @@ struct TextureUse {  // one picture that a shader reads
   uint32_t stage = 0, binding = 0;
   const Texture* texture = nullptr;       // from the program's memory. It lives until Renderer::forget. Null: the program drew it itself, on `drawn`
   Target drawn;
+  struct Part { Target target; uint32_t level = 0, layer = 0; uint64_t version = 0; };
+  std::vector<Part> parts;                // with `texture`: the program drew these parts of it. The same number: nothing was drawn on it since then
   bool compares = false, srgb = false;    // for `drawn`
   std::array<uint8_t, 4> order{0, 1, 2, 3};
   Sampler sampler;
@@ -116,10 +118,13 @@ class Gpu {
   void collect(Draw& d, const std::vector<Input>& inputs, uint32_t lowest, uint32_t number);
   std::string shaders(Draw& d, VertexState& state);
   std::string shader(uint32_t start, const char* kind, VertexState* vertex, PixelState* pixel, const Shader*& out);
-  std::string texture(uint32_t stage, const Sampling& s, TextureUse& out);
+  std::string texture(uint32_t stage, const Sampling& s, const Draw& d, TextureUse& out);
+  struct Drawn { Target target; uint64_t print = 0, lookedAt = 0, version = 0; };
   uint64_t printOf(uint32_t address, uint32_t bytes);
   void drawnOn(const Target& t);
-  const Target* drawnAt(const TextureInfo& i, std::string& error);
+  std::vector<Drawn*> drawnIn(uint32_t address, uint32_t bytes);
+  std::string drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use);
+  void smoothed(Target& t);
 
   std::string load(const uint32_t* a, size_t n, uint32_t base);
   std::string copy(const uint32_t* a);
@@ -140,8 +145,8 @@ class Gpu {
   std::map<std::array<uint32_t, 8>, Kept> textures_;
   // What the program drew on. The drawing is in the graphics chip's memory, not in the program's. As long as the program's memory there
   // stays the same, the drawing counts. If it changes, the program has put something else there.
-  struct Drawn { Target target; uint64_t print = 0, lookedAt = 0; };
   std::map<uint32_t, Drawn> drawn_;
+  uint64_t versions_ = 0;
   uint64_t batch_ = 0, swaps_ = 0, nextTexture_ = 1;
   mutable std::mutex skippedLock_;
   std::map<std::string, uint64_t> skipped_;

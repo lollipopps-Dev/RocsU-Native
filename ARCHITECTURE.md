@@ -120,6 +120,9 @@ How it works now: one host thread plays all three cores. The cores take turns. A
   `scripts/compare_tiling.sh` compares it with Cemu and decaf-emu. `texture.cpp` turns the chip's registers and the shuffled memory into plain pictures for Vulkan.
 - **When a texture changes:** after each batch of commands, a quick fingerprint of its memory says whether it must be read again. This is simple and safe, and
   not fast yet: speed comes after correct pictures.
+- **Parts of pictures:** a game can paint on one size or one layer of a picture. Each of them is a picture of its own for us, named by its address (`partOf`). When a shader reads the whole
+  picture, the drawn parts are copied into it first, but only those that changed.
+- **Controls:** Android's buttons and sticks go into `core/os/pad.h` from the screen's thread. The game reads them there as the Wii U's GamePad. A press that is shorter than the game's checks still counts once.
 - **Graphics states:** a game keeps several sets of settings in its memory. While one is in use, `gpu.cpp` writes every changed register into it, as the console's chip does.
 - **What we cannot draw yet** ends the run with its name. For real games, the option `skip` leaves it out instead, counts it, and lists it at the end: nothing is hidden.
 - **Sound:** `core/os/sound.cpp` has its own thread of the console, which makes a piece of sound every 3 ms, moves voices on and calls the program. It does not mix or play yet.

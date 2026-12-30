@@ -37,6 +37,7 @@ struct Texture {
   std::vector<size_t> levels;         // where each size starts in `bytes`. Layer after layer, without space between rows
   mutable std::vector<uint8_t> bytes; // the renderer may empty this when it has its own copy
 };
+uint32_t partOf(const TextureInfo& info, uint32_t level, uint32_t layer);  // see tiling.h
 // Reads the sizes that the shader sees. compares: the shader compares with it, so it must be one of the depth formats.
 std::string loadTexture(const uint8_t* mem, const TextureInfo& info, bool compares, Texture& out);
 

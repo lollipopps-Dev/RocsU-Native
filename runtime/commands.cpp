@@ -9,6 +9,7 @@
 //   rocsu-cli slow  game.rpx              run with the interpreter only
 // play and slow take: files=<game folder or .wua>  save=<folder>  messages (show the program's own messages; not for logs)
 //                      until=<library.function> (success is reaching that call)  limit=<seconds> (for until)  list (say which functions were called)
+//                      hands=<file> (for tests: what the user presses)
 //                      shuffle=<number> (for tests: threads take turns in another order)
 //                      skip (what we cannot draw yet is left out and listed, instead of ending the run. For games)
 //                      graphics=vulkan | checked (Vulkan's own checker looks at every call; any complaint is an error) | record:<file> (only write down what is drawn)
@@ -167,12 +168,13 @@ int command(int argc, char** argv, const Host& host) {
   bool messages = false, list = false, skip = false;
   uint32_t limit = 60;
   uint32_t shuffle = 0, compareAt = 0, pictureAt = 0;
-  std::string graphics, compareWith, pictureTo;
+  std::string graphics, compareWith, pictureTo, hands;
   auto numbered = [](const std::string& a, uint32_t& n, std::string& path) { char* end; n = uint32_t(strtoul(a.c_str(), &end, 10)); if (!n || *end != ':') return false; path = end + 1; return true; };
   for (int k = fast ? 4 : 3; k < argc; k++) {
     const std::string a = argv[k];
     if (a.rfind("files=", 0) == 0) game = a.substr(6);
     else if (a.rfind("save=", 0) == 0) saves = a.substr(5);
+    else if (a.rfind("hands=", 0) == 0) hands = a.substr(6);
     else if (a == "messages") messages = true;
     else if (a == "list") list = true;
     else if (a == "skip") skip = true;
@@ -258,13 +260,24 @@ int command(int argc, char** argv, const Host& host) {
     }
     return r;
   });
+  Pad scripted;
+  console.pad = host.pad;
+  if (!hands.empty()) {  // for tests: each line says after how many more milliseconds, which buttons, and where the sticks are
+    std::shared_ptr<FILE> f(fopen(hands.c_str(), "r"), [](FILE* f) { if (f) fclose(f); });
+    if (!f) return fail("cannot read what the hands do");
+    console.pad = &scripted;
+    std::thread([f, &scripted] {
+      unsigned after, buttons; float x, y, z, w;
+      while (fscanf(f.get(), "%u %x %f %f %f %f", &after, &buttons, &x, &y, &z, &w) == 6) { std::this_thread::sleep_for(std::chrono::milliseconds(after)); scripted.move({x, y}, {z, w}); scripted.press(buttons); }
+    }).detach();
+  }
   console.files = &files;
   console.renderer = renderer.get();
   console.shuffle(shuffle);
   console.showMessages(messages);
   if (!until.empty()) console.until(until, limit);
   console.skipDraws = skip;
-  console.firstSkip = [](const std::string& what) { fprintf(stderr, "LEFT OUT: %s\n", what.c_str()); };
+  console.firstSkip = [](const std::string& what) { fprintf(stderr, what.rfind("rough edges", 0) == 0 ? "NOTE: %s\n" : "LEFT OUT: %s\n", what.c_str()); };
   static std::atomic<Graphics*> drawing{nullptr};  // it lives until the end of the run
   static std::mutex reporting;
   drawing = nullptr;

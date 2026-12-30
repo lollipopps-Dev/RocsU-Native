@@ -5,6 +5,7 @@
 
 namespace rocsu {
 
+class Pad;
 namespace gfx { class VulkanRenderer; }
 
 struct Host {
@@ -14,6 +15,7 @@ struct Host {
   const char* windowExtension = nullptr;
   std::function<uint64_t(void*, void*)> makeWindow;
   std::function<void(std::function<void()>)> reporter;  // gets a function that writes down how far the run is. Any thread may call it
+  Pad* pad = nullptr;  // buttons and sticks, from any thread
   std::function<void(gfx::VulkanRenderer*)> started;  // the renderer is ready; and with nullptr: it is about to go away
 };
 int command(int argc, char** argv, const Host& host);  // the list is at the top of commands.cpp

@@ -1,8 +1,9 @@
 /* What games do around their drawings: two graphics states that remember their settings, a copy of a drawn picture, shapes that Vulkan does not have, and copies
    of pictures in memory between two orders of their points. There is one still picture that must look exactly like tests/make_states.py. No Nintendo code.
    WRONG is a planted mistake. LEAVEOUT also draws things that RocsU cannot draw yet: with "skip" they are left out and listed. */
+#define ROOM 112
 #include "stage.h"
-extern void GX2SetupContextStateEx(void*, int), GX2SetContextState(void*), GX2GetContextStateDisplayList(void*, void*, u32*), GX2CopySurface(void*, u32, u32, void*, u32, u32), GX2SetLineWidth(f32), GX2ConvertDepthBufferToTextureSurface(void*, void*, u32, u32), GX2ExpandDepthBuffer(void*);
+extern void GX2SetupContextStateEx(void*, int), GX2SetContextState(void*), GX2GetContextStateDisplayList(void*, void*, u32*), GX2CopySurface(void*, u32, u32, void*, u32, u32), GX2SetLineWidth(f32), GX2ResolveAAColorBuffer(void*, void*, u32, u32), GX2ConvertDepthBufferToTextureSurface(void*, void*, u32, u32), GX2ExpandDepthBuffer(void*);
 extern void GX2SetDepthStencilControl(int, int, int, int, int, int, int, int, int, int, int, int, int), GX2SetPolygonControl(int, int, int, int, int, int, int, int, int), GX2SetGeometryShader(void*), GX2SetStreamOutEnable(int), GX2SampleTopGPUCycle(void*), GX2SampleBottomGPUCycle(void*), GX2CalcDepthBufferHiZInfo(void*, u32*, u32*), GX2CalcColorBufferAuxInfo(void*, u32*, u32*);
 extern void GX2SetGeometryUniformBlock(u32, u32, const void*), GX2SetGeometryShaderInputRingBuffer(void*, u32), GX2SetGeometryShaderOutputRingBuffer(void*, u32); extern u32 GX2CalcGeometryShaderInputRingBufferSize(u32), GX2TempGetGPUVersion(void), GX2GetVertexShaderGPRs(void*), GX2GetVertexShaderStackEntries(void*);
 
@@ -12,7 +13,7 @@ static u8 fetchCode[256] __attribute__((aligned(256)));
 static u32 vertexCode[] __attribute__((aligned(256))) = {0, LE(0x89800000u), LE(0x0000A03Cu), LE(0x94000688u), LE(0x00014000u), LE(0x94200688u)};
 static u32 pixelCode[] __attribute__((aligned(256))) = {0, LE(0x94200688u)};
 static u8 stateA[0xA100] __attribute__((aligned(256))), stateB[0xA100] __attribute__((aligned(256)));
-static u32 other[0x9C / 4], memory[3][0x74 / 4];
+static u32 other[0x9C / 4], around[0x9C / 4], smooth[0x9C / 4], memory[3][0x74 / 4];
 
 typedef struct { f32 x, y, z, r, g, b, a; } Vertex;
 #define BOX(x0, y0, x1, y1, ...) {x0, y0, 0, __VA_ARGS__}, {x0, y1, 0, __VA_ARGS__}, {x1, y1, 0, __VA_ARGS__}, {x1, y0, 0, __VA_ARGS__}
@@ -68,7 +69,15 @@ int start(void) {
   pixelShader[0] = 1; pixelShader[1] = 2; pixelShader[2] = 1; pixelShader[4] = 1; pixelShader[0x94 / 4] = 15; pixelShader[0xA4 / 4] = sizeof pixelCode; pixelShader[0xA8 / 4] = (u32)pixelCode;
   for (int k = 0; k < sizeof all / sizeof *all; k++) { all[k].x = all[k].x / (W / 2) - 1; all[k].y = 1 - all[k].y / (H / 2); }
   GX2Invalidate(0x42, fetchCode, sizeof fetchCode); GX2Invalidate(0x40, all, sizeof all);
-  surface(other, 0x1A, 2 | 1); other[9] = (u32)get(other[8], other[14]); GX2InitColorBufferRegs(other);
+  /* The other picture is the second size of the second layer of a larger one. The layers and sizes around it get other colors, and must not touch it. */
+  other[0] = 5; other[1] = 2 * W; other[2] = 2 * H; other[3] = 3; other[4] = 3; other[5] = 0x1A; other[7] = 2 | 1; other[12] = 4; other[13] = 5 << 8;
+  GX2CalcSurfaceSizeAndAlignment(other); other[9] = (u32)get(other[8], other[14]); other[11] = (u32)get(other[10], other[14]);
+  for (int k = 0; k < 0x9C / 4; k++) around[k] = other[k];
+  other[0x74 / 4] = 1; other[0x78 / 4] = 1; other[0x7C / 4] = 1; around[0x7C / 4] = 3; GX2InitColorBufferRegs(other); GX2InitColorBufferRegs(around);
+#ifdef LEAVEOUT
+  smooth[0] = 6; smooth[1] = W; smooth[2] = H; smooth[3] = smooth[4] = 1; smooth[5] = 0x1A; smooth[6] = 1; smooth[7] = 2 | 1; smooth[12] = 4; smooth[0x7C / 4] = 1;
+  GX2CalcSurfaceSizeAndAlignment(smooth); smooth[9] = (u32)get(smooth[8], smooth[14]); GX2InitColorBufferRegs(smooth);
+#endif
   copies(); small();
 
   /* State A mixes colors on the other picture, on the left side only. State B draws on the right side of the screen's picture. Everything is set once. */
@@ -84,13 +93,19 @@ int start(void) {
 
   for (int n = 0; n < 20; n++) {
     GX2SetContextState(stateA);
+#ifdef LEAVEOUT   /* the same, by way of a picture with smoothed edges */
+    GX2ClearColor(other, 1, 1, 1, 1); GX2ClearColor(smooth, .1f, .1f, .15f, 1); GX2ResolveAAColorBuffer(smooth, other, 1, 1);
+#else
     GX2ClearColor(other, .1f, .1f, .15f, 1);
+#endif
     GX2DrawEx(0x13, 8, 0, 1);
     GX2SetContextState(stateB);
     GX2ClearColor(color, 0, .5f, 0, 1); GX2SetScissor(640, 0, 640, H);
     if (n & 1) GX2CallDisplayList((void*)list, size); else GX2SetContextState(stateA);   /* two ways for the same */
     GX2DrawEx(5, 4, 8, 1);
-    GX2CopySurface(other, 0, 0, color, 0, 0);
+    around[0x74 / 4] = 0; GX2ClearColor(around, 1, 0, 1, 1); around[0x74 / 4] = 2; GX2ClearColor(around, 1, 1, 0, 1);
+    around[0x74 / 4] = 1; around[0x7C / 4] = 1; GX2ClearColor(around, 0, 1, 1, 1); around[0x78 / 4] = 2; GX2ClearColor(around, 0, 1, 1, 1); around[0x78 / 4] = 0; around[0x7C / 4] = 3;
+    GX2CopySurface(other, 1, 1, color, 0, 0);
     GX2SetContextState(stateB);
     GX2DrawIndexedEx(6, 9, 4, strips, 12, 1);
     GX2DrawEx(0x14, 6, 20, 1);

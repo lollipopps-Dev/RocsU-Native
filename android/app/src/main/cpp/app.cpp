@@ -9,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include "../../../../../core/os/pad.h"
 #include "../../../../../core/selftest.h"
 #include "../../../../../runtime/commands.h"
 #include "../../../../../runtime/gfx/vulkan.h"
@@ -51,6 +52,7 @@ static std::mutex windowLock;
 static rocsu::gfx::VulkanRenderer* renderer;
 static bool windowLost;
 static std::function<void()> report;
+static rocsu::Pad pad;
 
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* env, jobject self, jobject surface, jstring text, jobjectArray words) {
   // Everything the program and we say goes into a file: the main app reads it, also after a crash.
@@ -75,6 +77,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* en
   jmethodID ended = env->GetMethodID(env->GetObjectClass(self), "ended", "(I)V");
   ANativeWindow* window = ANativeWindow_fromSurface(env, surface);
   rocsu::Host host;
+  host.pad = &pad;
   host.leave = [=](int code) {
     fflush(stdout);
     JNIEnv* mine;
@@ -98,6 +101,8 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* en
   host.reporter = [](std::function<void()> f) { std::lock_guard hold(windowLock); report = std::move(f); };
   host.leave(rocsu::command(int(command.size()), argv.data(), host));
 }
+extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_press(JNIEnv*, jclass, jint buttons) { pad.press(uint32_t(buttons)); }
+extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_move(JNIEnv*, jclass, jfloat x, jfloat y, jfloat rightX, jfloat rightY) { pad.move({x, y}, {rightX, rightY}); }
 // The user leaves: the last chance to say how far the program came.
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_report(JNIEnv*, jobject) {
   std::lock_guard hold(windowLock);

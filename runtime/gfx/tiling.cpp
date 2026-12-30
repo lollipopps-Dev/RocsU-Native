@@ -192,6 +192,15 @@ uint32_t offsetOfLevel(const Surface& s, uint32_t level, uint32_t swizzle) {
   return at;
 }
 
+uint32_t partOf(const Surface& s, uint32_t image, uint32_t smaller, uint32_t level, uint32_t layer, uint32_t swizzle) {
+  Level l;
+  if (!levelOf(s, level, l) || layer >= std::max(1u, l.depth) || !(level ? smaller : image)) return 0;
+  uint32_t at = level ? smaller + offsetOfLevel(s, level, swizzle) : image;
+  if (isMacro(l.mode)) at &= ~0x700u;
+  const uint32_t thick = thickness(l.mode), slice = l.pitch * l.height * (l.bits / 8) << s.smooth;
+  return at + layer / thick * thick * slice + layer % thick * 4;  // in thick layouts, the points of four layers are mixed
+}
+
 static uint32_t insideTile(uint32_t x, uint32_t y, uint32_t z, uint32_t bits, bool thick, bool depth) {
   auto at = [&](uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f) { return a | b << 1 | c << 2 | d << 3 | e << 4 | f << 5; };
   const uint32_t x0 = x & 1, x1 = x >> 1 & 1, x2 = x >> 2 & 1, y0 = y & 1, y1 = y >> 1 & 1, y2 = y >> 2 & 1;

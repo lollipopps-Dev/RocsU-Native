@@ -18,6 +18,9 @@ extern void GX2SetVertexUniformReg(u32, u32, const void*), GX2SetPixelUniformReg
 static u32 color[0x9C / 4], depth[0xAC / 4];
 
 static void surface(u32* s, u32 format, u32 use) { s[0] = 1; s[1] = W; s[2] = H; s[3] = 1; s[4] = 1; s[5] = format; s[7] = use; s[12] = 1; s[0x7C / 4] = 1; GX2CalcSurfaceSizeAndAlignment(s); }
+#ifndef ROOM
+#define ROOM 32   /* megabytes for all pictures */
+#endif
 static u32 heap;
 static void* get(u32 size, u32 align) { void* p = MEMAllocFromExpHeapEx(heap, size, align); if (!p) FAIL("no memory\n"); return p; }
 
@@ -32,7 +35,7 @@ static void show(void) { GX2CopyColorBufferToScanBuffer(color, 1); GX2CopyColorB
 
 static void begin(void) {
   u32 size = 0, more = 0, mem2 = MEMGetBaseHeapHandle(1);
-  u32 room = 32 << 20; void* block = MEMAllocFromExpHeapEx(mem2, room, 64);
+  u32 room = ROOM << 20; void* block = MEMAllocFromExpHeapEx(mem2, room, 64);
   if (!block) FAIL("no large memory\n");
   heap = MEMCreateExpHeapEx(block, room, 0);
   static u32 arguments[] = {0}; GX2Init(arguments);
