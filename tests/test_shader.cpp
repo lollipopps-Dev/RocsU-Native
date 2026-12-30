@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <random>
 #include <unistd.h>
 #include "../runtime/gfx/registers.h"
@@ -208,12 +209,19 @@ static bool same(uint32_t got, uint32_t right, char kind, float close, float siz
   return std::fabs(F(got) - F(right)) <= close * std::max(std::fabs(F(right)), size);
 }
 
-static int strangeWrong = 0;
+struct Odd { int count = 0; std::string example; };
+static std::map<std::string, Odd> strangeWrong;  // by calculation
 static bool strictNumbers = false;
 static void judge(const char* what, uint32_t got, uint32_t right, bool good, bool odd, const uint32_t* in) {
   g_checks++;
   if (good) return;
-  if (odd && !strictNumbers) { strangeWrong++; return; }
+  if (odd && !strictNumbers) {
+    std::string name = what;
+    name = name.substr(0, name.find('/'));
+    Odd& o = strangeWrong[name];
+    if (!o.count++) { char t[160]; snprintf(t, sizeof t, "%s: %08x %08x %08x gives %08x, right is %08x", what, in[0], in[1], in[2], got, right); o.example = t; }
+    return;
+  }
   if (++g_failed < 25) printf("FAILED: %s of %g %g %g (%08x %08x %08x): %08x %g, right is %08x %g\n", what, F(in[0]), F(in[1]), F(in[2]), in[0], in[1], in[2], got, F(got), right, F(right));
 }
 
@@ -394,7 +402,10 @@ static void drawAll(bool strict) {
     judge(p.name, got, right, same(got, right, p.close ? 'f' : 'i', p.close, 1), false, reinterpret_cast<const uint32_t*>(inputs[n][x].data()));
   }
   printf("%s\n", stage.chip->about().c_str());
-  if (strangeWrong) printf("note: %d answers with endless numbers or \"not a number\" differ from the console\n", strangeWrong);
+  int odd = 0;
+  for (const auto& [name, o] : strangeWrong) odd += o.count;
+  if (odd) printf("note: %d answers with endless numbers or \"not a number\" differ from the console\n", odd);
+  for (const auto& [name, o] : strangeWrong) printf("  %d x %s\n", o.count, o.example.c_str());
   printf("%zu calculations in %zu forms with 128 sets of numbers each, and %zu programs made by LLVM with %u each: %d answers, %d wrong\n", all.size() + 5 + std::size(CONDITIONS) + std::size(REAL_CONDITIONS) + std::size(KILLS), rows.size(), std::size(PROGRAMS), WIDTH, g_checks, g_failed);
   exit(g_failed ? 1 : 0);
 }

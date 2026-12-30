@@ -5,6 +5,17 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.8-b (build 15)
+
+A repair for the shader translator, found by the first run on a real graphics chip.
+**Games cannot be played yet.** Textures, the pictures that are glued onto shapes, move to 0.0.8-c.
+
+- **Fixed:** "1 divided by the square root of minus zero" lost its minus sign on the Thor's graphics chip (Adreno 740). RocsU now works out this case itself
+- **New:** "Test this device" lists which answers with endless numbers or "not a number" differ from the console, and says if the graphics driver can keep such numbers
+
+**Tested:** on Linux, also with a pretended driver that makes the same mistake: all 32,512 shader answers are right. With 0.0.8-a, on a Thor Max: "Test the graphics" passed, and 19 of 20 tests in "Test this device".
+**Not tested:** this version on a handheld. Please run "Test this device" again.
+
 ## 0.0.8-a (build 14)
 
 RocsU Native can now translate shaders: the small programs a game brings along to tell the graphics chip how things look.

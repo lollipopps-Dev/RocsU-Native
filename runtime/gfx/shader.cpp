@@ -419,10 +419,13 @@ std::string Translator::calculate(const Alu& a, Id& r, Id& b) {
       r = w.make(FDiv, F, {w.f(1), f(0)});
       if (op != OP2_RECIP_IEEE) r = op == OP2_RECIP_FF ? nothing(r) : largest(r);
       break;
-    case OP2_RECIPSQRT_IEEE: case OP2_RECIPSQRT_CLAMPED: case OP2_RECIPSQRT_FF:
-      r = w.glsl(InverseSqrt, F, {f(0)});
+    case OP2_RECIPSQRT_IEEE: case OP2_RECIPSQRT_CLAMPED: case OP2_RECIPSQRT_FF: {
+      const Id x = f(0), sign = w.make(BitwiseAnd, U, {toBits(x), w.u(0x80000000)});
+      const Id ofZero = toReal(w.make(BitwiseOr, U, {sign, w.u(op == OP2_RECIPSQRT_FF ? 0 : op == OP2_RECIPSQRT_CLAMPED ? 0x7F7FFFFF : 0x7F800000)}));
+      r = choose(F, compare(0, 'f', x, w.f(0)), ofZero, w.glsl(InverseSqrt, F, {x}));  // Adreno forgets the sign of -0
       if (op != OP2_RECIPSQRT_IEEE) r = op == OP2_RECIPSQRT_FF ? nothing(r) : largest(r);
       break;
+    }
     case OP2_SQRT_IEEE: r = w.glsl(Sqrt, F, {f(0)}); break;
     case OP2_SIN: r = w.glsl(Sin, F, {w.make(FMul, F, {f(0), w.f(6.2831853071795865f)})}); break;  // counts whole turns
     case OP2_COS: r = w.glsl(Cos, F, {w.make(FMul, F, {f(0), w.f(6.2831853071795865f)})}); break;
