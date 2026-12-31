@@ -35,7 +35,9 @@ struct Graphics {
   std::map<uint32_t, uint32_t> flipWaiting;         // threads that wait until so many pictures were visible
   uint64_t lastFlip = 0;
   uint64_t beat = 0;                                // when the screen began to count its pictures: it moves with a picture that comes too late
+  uint64_t due = 0;                                 // when the last requested picture should have been visible
   uint32_t lateFlips = 0;
+  std::map<uint32_t, uint32_t> lateSeen;            // for each thread that waits for the screen: lateFlips at that time
 
  private:
   void work();

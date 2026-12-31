@@ -5,6 +5,21 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.14-d (build 33)
+
+**Repairs a mistake of 0.0.14-c: games got stuck at about 30 pictures a second.**
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **What went wrong:** 0.0.14-c shows a late picture at once. But after that, a game that waits for the screen waited a whole extra refresh for every picture, and never got back to 60. That was our mistake: the test only tried one way of waiting, and games use three
+- **Now RocsU catches up,** as the Cemu project does it: after a slow picture, the next ones may come sooner, until the lost time is made up. Late pictures are still shown at once
+- **Two things of 0.0.14-c are taken back:** exact rounding in shaders, which was the try for the transparent coins, and a rule for endless numbers in shaders, which "What's new" did not mention and should have. Both cost the graphics chip time, and nobody has seen that they help. So the coins are not fixed yet
+- While you play, preparing new things now uses two threads and not four
+- From this version on, most updates keep the prepared graphics on your device. This one still starts a new list
+
+**Tested:** on Linux, with a program that waits in all three ways. With 20 ms for each picture it gets 49 a second. With quick pictures and a slow one now and then it gets 58, where 0.0.14-c fell to 32.
+**Not tested:** a real device. We found this mistake in our code, and it fits the 29 pictures a second that were seen on an AYN Thor Max, but only the device can show that nothing else is wrong.
+
 ## 0.0.14-c (build 32)
 
 **Heavy scenes: no more sudden fall from 60 to 30 pictures a second.**

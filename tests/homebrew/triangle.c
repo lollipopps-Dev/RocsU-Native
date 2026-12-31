@@ -76,18 +76,24 @@ int start(void) {
   }
 
 #ifdef LATE
-  /* Quick pictures come 60 times in a second. When each takes 20 ms, 50 must come, and not 30. Then quick ones again. */
-  for (int part = 0; part < 3; part++) {
+  /* Quick pictures come 60 times in a second. When each takes 20 ms, 50 must come, and not 30. After one slow picture, quick ones must be quick again.
+     Programs wait in three ways: until a picture is visible, for the next one to become visible, or for the screen. */
+  extern void GX2WaitForVsync(void);
+  static const int work[4] = {0, 20, 10, 13};  /* ms for each picture. In the last two, every 25th takes 45 */
+  for (int way = 0; way < 3; way++) for (int part = 0; part < 4; part++) {
     long long from = 0;
-    for (int n = 0; n < 50; n++) {
+    for (int n = 0; n < 60; n++) {
       if (n == 10) from = OSGetTime();
       const long long begun = OSGetTime();
+      const int ms = part >= 2 && n % 25 == 12 ? 45 : work[part];
       state(); GX2ClearColor(color, 0, 0, 0, 1);
-      while (part == 1 && OSGetTime() - begun < 62156 * 20) ;
+      while (OSGetTime() - begun < 62156 * ms) ;
       show();
-      for (;;) { u32 asked, shown; long long when[2]; GX2GetSwapStatus(&asked, &shown, &when[0], &when[1]); if (shown == asked) break; GX2WaitForFlip(); }
+      if (way == 0) for (;;) { u32 asked, shown; long long when[2]; GX2GetSwapStatus(&asked, &shown, &when[0], &when[1]); if (shown == asked) break; GX2WaitForFlip(); }
+      if (way == 1) GX2WaitForFlip();
+      if (way == 2) GX2WaitForVsync();
     }
-    OSReport("%d\n", 40 * 60699 / (int)((OSGetTime() - from) >> 10));  /* pictures in a second */
+    OSReport("%d\n", 50 * 60699 / (int)((OSGetTime() - from) >> 10));  /* pictures in a second */
   }
   exit(0);
 #endif
