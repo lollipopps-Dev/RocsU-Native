@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <string>
 
 namespace rocsu {
 
@@ -15,6 +16,8 @@ struct Host {
   // A window, if there is one. See VulkanOptions.
   const char* windowExtension = nullptr;
   std::function<uint64_t(void*, void*)> makeWindow;
+  // Opens Vulkan with a graphics driver of the user's, a file, and returns the library; or nullptr and why not. Without it, `driver=` is refused.
+  std::function<void*(const std::string& file, std::string& why)> openDriver;
   // What the user can do with a running program, from any thread. It gets this when the program starts, and empty ones when it ends.
   struct Numbers { double seconds; uint32_t pictures; uint64_t draws, leftOut; };
   struct Controls {

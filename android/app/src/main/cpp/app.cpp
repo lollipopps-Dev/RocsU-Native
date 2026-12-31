@@ -8,7 +8,11 @@
 #include <sys/resource.h>
 #include <unistd.h>
 #define VK_USE_PLATFORM_ANDROID_KHR
+#include <dlfcn.h>
 #include <vulkan/vulkan.h>
+#if defined(__aarch64__)
+#include <adrenotools/driver.h>
+#endif
 #include <atomic>
 #include <functional>
 #include <mutex>
@@ -110,7 +114,7 @@ static void openSound() {  // with soundLock held
   if (r != AAUDIO_OK) fprintf(stderr, "NOTE: no sound: %s\n", AAudio_convertResultToText(r));
 }
 
-// A picture must be ready in 16.7 ms. Android saves battery with slow cores and low speeds, and does not know that three threads work on the same picture.
+// A picture must be ready in 16.7 ms. Android saves battery with slow cores and low speeds, and does not know that several threads work on the same picture.
 static std::mutex busyLock;
 static std::vector<int32_t> busyThreads;
 static void busyThread() {  // called by each of them when it begins
@@ -132,7 +136,7 @@ static void busyThread() {  // called by each of them when it begins
   busyThreads.push_back(id);
   if (busyThreads.size() == 1) fprintf(stderr, "cores: %d, up to %u MHz. The game uses the %d faster ones: %s. It goes before other work: %s\n", cores, fastest / 1000, good, chosen ? "yes" : "no", first ? "yes" : "no");
 }
-static void tellAndroid() {  // after every picture: how long the busiest of the three worked. Then Android chooses the speed of the cores for that
+static void tellAndroid() {  // after every picture: how long the busiest of them worked. Then Android chooses the speed of the cores for that
   static APerformanceHintSession* session;
   static size_t known;
   static uint64_t before[rocsu::Timing::LANES];
@@ -156,6 +160,26 @@ static void tellAndroid() {  // after every picture: how long the busiest of the
   }
   const int64_t ns = int64_t(rocsu::Timing::milliseconds(most) * 1e6);
   if (session && ++pictures > 2 && ns > 0) APerformanceHint_reportActualWorkDuration(session, ns);
+}
+
+// Android's Vulkan with another driver than the device's. The file must be in our own folder: Android loads no code from the SD card.
+static void* openDriver(const std::string& file, std::string& why) {
+#if defined(__aarch64__)
+  Dl_info me{};
+  if (!dladdr(reinterpret_cast<void*>(openDriver), &me) || !me.dli_fname) { why = "our own folder was not found"; return nullptr; }
+  const std::string own = me.dli_fname, hooks = own.substr(0, own.rfind('/') + 1);  // where Android unpacked our libraries
+  const size_t name = file.rfind('/') + 1;
+  void* tools = dlopen((hooks + "libadrenotools.so").c_str(), RTLD_NOW);
+  const auto open = tools ? reinterpret_cast<decltype(&adrenotools_open_libvulkan)>(dlsym(tools, "adrenotools_open_libvulkan")) : nullptr;
+  if (!open) { const char* e = dlerror(); why = e ? e : "a part of RocsU is missing"; return nullptr; }
+  void* library = open(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, nullptr, hooks.c_str(), file.substr(0, name).c_str(), file.c_str() + name, nullptr, nullptr);
+  if (!library) { const char* e = dlerror(); why = e ? e : "Android does not let us load it"; }
+  return library;
+#else
+  (void)file;
+  why = "only for ARM64 devices with an Adreno graphics chip";
+  return nullptr;
+#endif
 }
 
 static uint64_t surfaceFor(void* instance, void* find) {
@@ -194,6 +218,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* en
   { std::lock_guard hold(windowLock); if (!windowNumber++) window = ANativeWindow_fromSurface(env, surface); }
   rocsu::Host host;
   host.pad = &pad;
+  host.openDriver = openDriver;
   rocsu::Timing::begins = busyThread;
   host.pictureDone = tellAndroid;
   host.speaker = &speaker;

@@ -1,8 +1,9 @@
 // The Wii U's system, as far as a program can see it: threads on three processor cores, locks, timers, memory.
 //
-// One host thread runs everything. The three cores take turns. A turn ends at a system function, or after a fixed number of jumps
-// back, so the same program takes the same steps every time (only real time differs). That is slower than it could be, but a mistake
-// can be repeated.
+// There are two ways to run it. In turns: one host thread runs everything, and the three cores take turns. A turn ends at a system function, or after
+// a fixed number of jumps back, so the same program takes the same steps every time (only real time differs), and a mistake can be repeated.
+// At the same time (`atOnce`): each core has a host thread of its own. The program's code runs without any lock. Everything in this file, and every system
+// function, belongs to the core that holds `kernel_`, so those never see each other's half-done work.
 #pragma once
 #include <condition_variable>
 #include <mutex>
@@ -32,7 +33,7 @@ struct Thread {
   uint32_t entry = 0, arg1 = 0, arg2 = 0, result = 0;
   int priority = 16, suspended = 0, core = -1;  // core: where it runs right now, or -1. A low priority number goes first
   uint32_t cores = 7;           // bit n: may run on core n
-  bool detached = false, waiting = false, done = false, timedOut = false;
+  bool detached = false, waiting = false, done = false, timedOut = false, settling = false;
   uint32_t waitsOn = 0;         // the address of the lock, event, ... it waits for
   const char* waitsFor = "";
   uint64_t wakeAt = 0;          // or after this time. 0: never
@@ -50,6 +51,7 @@ class System {
     const char* name;
     void (*run)(System&, Thread&);
     bool stub = false;          // does less than on a console, on purpose. The log says so
+    bool quick = false;         // touches nothing but its own thread and the memory that the program gives it. So it needs no lock
   };
   struct Library { const char* name; const Function* functions; };
   // Runs a thread until it reaches a system function or stops. Stop::Limit: long enough, now the others.
@@ -60,6 +62,7 @@ class System {
   Files* files = nullptr;       // what /vol/content and /vol/save are
   gfx::Renderer* renderer = nullptr;  // makes the pictures. Without one, a program that draws stops at GX2Init
   Pad* pad = nullptr;           // the user's hands. Without them, nobody touches the GamePad
+  bool atOnce = false;          // the three cores run at the same time. Not with shuffle()
   bool skipDraws = false;       // leave out what we cannot draw yet, and write it down, instead of stopping
   bool doubts = false;          // for tests: the graphics check what they have kept
   std::function<void(const std::string&)> firstSkip;
@@ -102,7 +105,12 @@ class System {
   uint8_t* const mem;
   uint32_t r32(uint32_t a) const { return rd32(mem, a); }
   void w32(uint32_t a, uint32_t v) { wr32(mem, a, v); }
-  void fail(const std::string& why) { if (error_.empty()) error_ = why; }
+  void fail(const std::string& why) {
+    const bool alone = !quickly_;  // or this core has no lock
+    if (!alone) enter();
+    if (error_.empty()) error_ = why;
+    if (!alone) { news(); leave(); }
+  }
   void exit(int code) { exited_ = true; exitCode_ = code; }
   bool range(uint32_t a, uint64_t size) { if (a + size <= 1ull << 32) return true; fail("a memory function got a size that is too large"); return false; }
   void graphicsNews(bool all);                     // an error of the thread for graphics is our error. all: when it has done everything so far
@@ -119,11 +127,12 @@ class System {
   Thread* wakeOne(uint32_t on, const std::function<bool(const Thread&)>& only = {});
   void wakeAll(uint32_t on);
   bool anyWaiting(uint32_t on) const;
-  void yield(Thread& t) { t.order = ++order_; current_[t.core] = nullptr; turnOver_ = true; }
+  void yield(Thread& t) { t.order = ++order_; current_[t.core] = nullptr; news(); }
 
   Thread* find(uint32_t addr);
   Thread& create(uint32_t addr, uint32_t entry, uint32_t a, uint32_t b, uint32_t stackTop, uint32_t stackSize, int priority, uint32_t attributes);
-  void resumed() { turnOver_ = true; }
+  void resumed() { news(); }
+  void settle(Thread& by, const Thread& t);  // waits until a thread that was suspended has really stopped on its core
   void finish(Thread& t);
   void show(Thread& t);         // writes a thread's state where the program can see it
   void call(Thread& t, uint32_t function, uint32_t a, uint32_t b, const char* then);  // then: one of our own functions
@@ -176,6 +185,15 @@ class System {
   std::string threadList() const;
   std::string place(const Thread& t) const;  // where it is, and what a loop without system calls keeps reading. Only addresses
   std::string turn(Thread& t);
+  std::string takeTurns();
+  std::string runAtOnce();
+  void runCore(int core);
+  uint64_t nextTime() const;    // when something happens by itself, or 0
+  void enter();                 // takes the lock
+  void leave();                 // gives it back, and wakes up the cores that have nothing to do, if there is news for them
+  void sleep(int core, uint64_t until);  // until there is news, or until that time. 0: only news
+  // Something has changed that can make another thread the right one to run.
+  void news() { for (bool& over : turnOver_) over = true; news_.fetch_add(1, std::memory_order_release); tellOthers_ = true; }
 
   const Rpx& program_;
   Runner run_;
@@ -189,7 +207,14 @@ class System {
   struct Callback { uint32_t function, alarm; };
   std::deque<Callback> due_;
   uint64_t order_ = 0;
-  bool turnOver_ = false, exited_ = false, messages_ = false;
+  bool turnOver_[3] = {}, exited_ = false, messages_ = false;
+  static inline thread_local bool quickly_ = false;
+  std::mutex kernel_;
+  std::condition_variable wakeUp_;
+  std::atomic<uint32_t> news_{0};
+  bool tellOthers_ = false, asleep_[3] = {};
+  int waiting_ = 0;                            // so many cores need wakeUp_
+  uint64_t sleepsUntil_[3] = {};
   int exitCode_ = 0;
   uint32_t shuffle_ = 0;
   std::atomic<uint64_t> calls_{0}, steps_{0};
@@ -198,6 +223,9 @@ class System {
   Step trail_[TRAIL];
   static constexpr size_t COUNTED = 4096;
   std::atomic<uint32_t> recent_[COUNTED] = {}; // calls since the last mostCalled()
+  std::atomic<const Function*> quick_[COUNTED] = {};  // those of functions_ that are quick
+  std::atomic<uint64_t> quickCalls_[COUNTED] = {};
+  void runQuick(Thread& t, Stop& r, uint32_t seen);
   Thread* running_ = nullptr;
   std::vector<uint64_t> count_;                // calls of each function
   std::string until_;

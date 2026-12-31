@@ -264,6 +264,7 @@ std::string Vulkan::check(VkResult r, const char* what) {
 #define TRY(x) do { if (std::string e_ = (x); !e_.empty()) return e_; } while (0)
 
 std::string Vulkan::start(const VulkanOptions& options) {
+  library_ = options.library;
   for (const char* n : {"libvulkan.so.1", "libvulkan.so"}) if (!library_) library_ = dlopen(n, RTLD_NOW | RTLD_LOCAL);
   if (library_) vk.GetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(library_, "vkGetInstanceProcAddr"));
   if (!vk.GetInstanceProcAddr) return "this device has no Vulkan graphics";
@@ -336,7 +337,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
     VkPhysicalDeviceVulkan12Properties p12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
     VkPhysicalDeviceProperties2 more{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p12, {}};
     vk.GetPhysicalDeviceProperties2(c, &more);
-    about_ = std::string(p.deviceName) + ", Vulkan " + version + ", driver " + std::to_string(p.driverVersion) + (p12.shaderSignedZeroInfNanPreserveFloat32 ? ", can keep endless numbers" : ", cannot keep endless numbers") + ", " + std::to_string(2 * movingLimit_) + " moving blocks" + (packed_ ? "" : ", no packed textures (BC)");
+    about_ = std::string(p.deviceName) + ", Vulkan " + version + ", driver " + p12.driverName + " " + p12.driverInfo + " (" + std::to_string(p.driverVersion) + ")" + (p12.shaderSignedZeroInfNanPreserveFloat32 ? ", can keep endless numbers" : ", cannot keep endless numbers") + ", " + std::to_string(2 * movingLimit_) + " moving blocks" + (packed_ ? "" : ", no packed textures (BC)");
     break;
   }
   if (!chip_) return "graphics: " + why;

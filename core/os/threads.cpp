@@ -103,7 +103,7 @@ const System::Function THREAD_FUNCTIONS[] = {
     o.show(*x);
   }},
   {"OSSuspendThread", [](System& o, Thread& t) {
-    if (Thread* x = which(o, arg(t, 0))) { answer(t, uint32_t(x->suspended++)); o.show(*x); }
+    if (Thread* x = which(o, arg(t, 0))) { answer(t, uint32_t(x->suspended++)); o.show(*x); o.settle(t, *x); }
   }},
   {"OSJoinThread", [](System& o, Thread& t) {
     Thread* x = which(o, arg(t, 0));
@@ -124,8 +124,8 @@ const System::Function THREAD_FUNCTIONS[] = {
     if (Thread* x = exists(o, arg(t, 0))) answer(t, x->done);
     else if (canBe(o, arg(t, 0))) answer(t, 1);
   }},
-  {"OSGetCurrentThread", [](System&, Thread& t) { answer(t, t.addr); }},
-  {"OSGetCoreId", [](System&, Thread& t) { answer(t, t.s.coreId); }},
+  {"OSGetCurrentThread", [](System&, Thread& t) { answer(t, t.addr); }, false, true},
+  {"OSGetCoreId", [](System&, Thread& t) { answer(t, t.s.coreId); }, false, true},
   {"OSYieldThread", [](System& o, Thread& t) { o.yield(t); }},
   {"OSSleepTicks", [](System& o, Thread& t) { o.wait(t, 0, "sleeps", false, o.now() + std::max<uint64_t>(1, arg64(t, 0))); }},
   {"OSGetThreadPriority", [](System& o, Thread& t) { 
@@ -153,9 +153,9 @@ const System::Function THREAD_FUNCTIONS[] = {
   {"OSSleepThread", [](System& o, Thread& t) { o.wait(t, arg(t, 0), "sleeps in a queue", false); }},
   {"OSWakeupThread", [](System& o, Thread& t) { o.wakeAll(arg(t, 0)); }},
 
-  {"OSGetTime", [](System& o, Thread& t) { answer64(t, o.since2000()); }},
-  {"OSGetSystemTime", [](System& o, Thread& t) { answer64(t, o.now()); }},
-  {"OSGetTick", [](System& o, Thread& t) { answer(t, uint32_t(o.since2000())); }},
+  {"OSGetTime", [](System& o, Thread& t) { answer64(t, o.since2000()); }, false, true},
+  {"OSGetSystemTime", [](System& o, Thread& t) { answer64(t, o.now()); }, false, true},
+  {"OSGetTick", [](System& o, Thread& t) { answer(t, uint32_t(o.since2000())); }, false, true},
   {"OSTicksToCalendarTime", [](System& o, Thread& t) { calendar(o, arg64(t, 0), arg(t, 2)); }},
 
   {"OSCreateAlarm", [](System& o, Thread& t) {

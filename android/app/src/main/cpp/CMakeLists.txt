@@ -4,3 +4,8 @@ add_subdirectory(../../../../.. rocsu)
 add_library(rocsu_app SHARED app.cpp)
 target_compile_features(rocsu_app PRIVATE cxx_std_20)
 target_link_libraries(rocsu_app rocsu vulkan android aaudio)
+if(ANDROID_ABI STREQUAL arm64-v8a)
+  add_subdirectory(../../../../../third_party/libadrenotools adrenotools)
+  target_include_directories(rocsu_app PRIVATE ../../../../../third_party/libadrenotools/include)
+  add_dependencies(rocsu_app adrenotools main_hook)  # opened by name, and only when they are needed
+endif()

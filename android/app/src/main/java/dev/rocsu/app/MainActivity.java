@@ -41,6 +41,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -70,7 +71,7 @@ public class MainActivity extends Activity {
     static native String selfTest();  // "" means it passed
 
     private interface Job { void run() throws Exception; }
-    private enum Page { HOME, GAME, PROBLEM, CHECK, FOLDERS, ALLOW, BROWSE, OUTPUT, LOG, MORE, UPDATE, FILES, ABOUT }
+    private enum Page { HOME, GAME, PROBLEM, CHECK, FOLDERS, ALLOW, BROWSE, OUTPUT, LOG, MORE, UPDATE, FILES, ABOUT, DRIVERS }
 
     // The screen
     private Page page = Page.HOME;
@@ -438,6 +439,7 @@ public class MainActivity extends Activity {
             case MORE: more(); break;
             case FILES: filesPage(); break;
             case ABOUT: aboutPage(); break;
+            case DRIVERS: driversPage(); break;
         }
         hints();
         if (!wide) {  // the stone sits on top: buttons come first, and the stone gets the room that is left
@@ -461,7 +463,7 @@ public class MainActivity extends Activity {
     /** Going deeper, pages come from the right; going back, from the left. The same page again just changes. */
     private void change(LinearLayout old) {
         String place = page + (page == Page.BROWSE ? String.valueOf(browsing) : page == Page.GAME ? fingerprint : "");
-        int depth = page == Page.HOME ? 0 : page == Page.BROWSE ? 2 + (browsing == null ? 0 : browsing.getPath().length()) : page == Page.OUTPUT || page == Page.LOG || page == Page.CHECK || page == Page.FOLDERS || page == Page.FILES || page == Page.ABOUT ? 2 : 1;
+        int depth = page == Page.HOME ? 0 : page == Page.BROWSE ? 2 + (browsing == null ? 0 : browsing.getPath().length()) : page == Page.OUTPUT || page == Page.LOG || page == Page.CHECK || page == Page.FOLDERS || page == Page.FILES || page == Page.ABOUT || page == Page.DRIVERS ? 2 : 1;
         int side = depth < shownDepth ? -1 : 1;
         boolean same = place.equals(shownPlace);
         shownPlace = place;
@@ -777,6 +779,49 @@ public class MainActivity extends Activity {
         row("Add games", (Runnable) this::pickFolder, "Back", (Runnable) () -> show(Page.MORE));
     }
 
+    // --- graphics drivers ----------------------------------------------------------------------------
+
+    private boolean allCores() { return getPreferences(MODE_PRIVATE).getBoolean("cores", true); }
+    private Drivers drivers() { return new Drivers(getFilesDir()); }
+    /** The chosen one, or null for the device's own. */
+    private Drivers.Driver driver() { String id = getPreferences(MODE_PRIVATE).getString("driver", ""); return id.isEmpty() ? null : drivers().find(id); }
+    private void choose(Drivers.Driver d) { getPreferences(MODE_PRIVATE).edit().putString("driver", d == null ? "" : d.id()).apply(); }
+    private void driversPage() {
+        title("Graphics driver");
+        if (!notice.isEmpty()) line(notice, noticeIsBad ? Look.GARNET : Look.TURQUOISE);
+        else line("RocsU brings no drivers. Add a .zip file with one, like Turnip, from someone you trust: a driver can do everything that RocsU can. Then use \"Test the graphics\".", Look.HAZE);
+        LinearLayout list = list();
+        Drivers.Driver now = driver();
+        Button own = entry(list, now == null ? "The device's own  (in use)" : "The device's own", () -> { choose(null); say("The device's own driver is in use.", false); show(Page.DRIVERS); });
+        if (now == null) own.setTextColor(Look.GOLD);
+        for (Drivers.Driver d : drivers().all()) {
+            boolean used = now != null && now.id().equals(d.id());
+            Button b = entry(list, used ? d.title + "  (in use)" : d.title, () -> { choose(d); say(d.title + " is in use from the next start of a game.", false); show(Page.DRIVERS); });
+            if (used) { b.setTextColor(Look.GOLD); first = b; }
+        }
+        Runnable add = () -> {
+            if (!Environment.isExternalStorageManager()) { say("RocsU needs access to your files first. Add your games, then come back.", true); show(Page.DRIVERS); return; }
+            wantsDriver = true;
+            File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            browsing = downloads.isDirectory() ? downloads : null;
+            cameFrom = "";
+            say("", false);
+            show(Page.BROWSE);
+        };
+        if (now == null) row("Add a driver", add, "Back", (Runnable) this::back);
+        else row("Add a driver", add, "Delete it", (Runnable) () -> { drivers().remove(now); choose(null); say(now.title + " is deleted. The device's own driver is in use.", false); show(Page.DRIVERS); }, "Back", (Runnable) this::back);
+    }
+    private boolean wantsDriver;  // the browser looks for a driver, not for a game
+    private void addDriver(File zip) {
+        begin("Adding the graphics driver " + zip.getName());
+        Drivers.Driver[] got = {null};
+        work(false, Page.OUTPUT, () -> { try { got[0] = drivers().add(zip); } catch (Drivers.Refused e) { throw new GameFolder.Refused(e.getMessage()); } }, () -> {
+            wantsDriver = false;
+            if (got[0] != null) { choose(got[0]); note(got[0].title + " is added"); say(got[0].title + " is in use. Try \"Test the graphics\" in the settings now.", false); sounds.play(Sounds.Sound.DONE); }
+            show(Page.DRIVERS);
+        });
+    }
+
     private LinearLayout list() {
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -843,6 +888,13 @@ public class MainActivity extends Activity {
         }));
         cards.add(new Card(this, Sign.Kind.SOUND, "Sound effects", sounds.effects(), "A stone, gem or drop of water for everything you do in the app. Games are not changed.", () -> { sounds.nextEffects(); show(Page.MORE); }));
         cards.add(new Card(this, Sign.Kind.MUSIC, "Lobby music", sounds.music(), "RocsU's own music, played on stones and gems. It stops when a game starts, and stays silent while you listen to something else.", () -> { sounds.nextMusic(); show(Page.MORE); }));
+        cards.add(new Card(this, Sign.Kind.GAUGE, "Processor cores", allCores() ? "All at once" : "One at a time", "A Wii U has three cores that work at the same time. All at once is faster. If a game stops, stands still or behaves strangely, try one at a time.", () -> {
+            notes.edit().putBoolean("cores", !allCores()).apply();
+            sounds.play(allCores() ? Sounds.Sound.ON : Sounds.Sound.OFF);
+            show(Page.MORE);
+        }));
+        Drivers.Driver driver = driver();
+        cards.add(new Card(this, Sign.Kind.SLIDERS, "Graphics driver", driver == null ? "The device's own" : driver.title, "The part of the system that talks to the graphics chip. You can add another one, like Turnip, for Adreno chips. It can be faster or slower, or not work at all.", () -> show(Page.DRIVERS)));
         cards.add(new Card(this, Sign.Kind.DEVICE, "Test this device", notes.getString("deviceTest", "Not done yet"), "Runs all of RocsU's own tests here. It takes a few minutes.", this::testDevice, "Last result", notes.getString("deviceTest", "Not done yet")));
         cards.add(new Card(this, Sign.Kind.PICTURE, "Test the graphics", notes.getString("graphicsTest", "Not done yet"), "Draws three turning cubes, then compares a still picture point by point with the right one.", this::testGraphics, "Last result", notes.getString("graphicsTest", "Not done yet")));
         cards.add(new Card(this, Sign.Kind.PROGRAMS, "Test programs", "Copy them to Documents", "Three small programs of our own, to try building and running without a game.", this::copySamples));
@@ -985,7 +1037,12 @@ public class MainActivity extends Activity {
         else if (page != Page.HOME) back();
         else super.onBackPressed();
     }
-    private void back() { sounds.play(Sounds.Sound.BACK); say("", false); show((page == Page.OUTPUT || page == Page.LOG || page == Page.CHECK || page == Page.FILES) && game != null ? Page.GAME : page == Page.FOLDERS || page == Page.ABOUT || page == Page.LOG || page == Page.OUTPUT ? Page.MORE : Page.HOME); }
+    private void back() {
+        sounds.play(Sounds.Sound.BACK);
+        say("", false);
+        if (page == Page.BROWSE) { endBrowsing(); return; }
+        show((page == Page.OUTPUT || page == Page.LOG || page == Page.CHECK || page == Page.FILES) && game != null ? Page.GAME : page == Page.FOLDERS || page == Page.ABOUT || page == Page.DRIVERS || page == Page.LOG || page == Page.OUTPUT ? Page.MORE : Page.HOME);
+    }
     @Override protected void onDestroy() { cancel(); unregisterReceiver(installing); sounds.close(); super.onDestroy(); }
 
     // --- updates of this app -----------------------------------------------------------------------
@@ -1203,6 +1260,7 @@ public class MainActivity extends Activity {
     // --- 1. pick -----------------------------------------------------------------------------------
 
     private void pickFolder() {
+        wantsDriver = false;
         if (!Environment.isExternalStorageManager()) { show(Page.ALLOW); return; }
         String last = getPreferences(MODE_PRIVATE).getString("path", null);
         if (browsing == null && last != null) { browsing = new File(last).getParentFile(); cameFrom = new File(last).getName(); }
@@ -1231,22 +1289,23 @@ public class MainActivity extends Activity {
     @Override protected void onPause() { motion.stop(); sounds.stop(); super.onPause(); }
 
     private void browsePage() {
-        title(browsing == null ? "Where is your game?" : isStorage(browsing) ? storageName(browsing) : browsing.getName());
+        title(browsing == null ? wantsDriver ? "Where is the driver?" : "Where is your game?" : isStorage(browsing) ? storageName(browsing) : browsing.getName());
         List<File> folders = new ArrayList<>();
         if (browsing == null) for (StorageVolume v : getSystemService(StorageManager.class).getStorageVolumes()) { if (v.getDirectory() != null) folders.add(v.getDirectory()); }
         else {
-            File[] all = browsing.listFiles(f -> !f.getName().startsWith(".") && (f.isDirectory() || GameFolder.isArchive(f) || GameFolder.isDiscImage(f)));
+            File[] all = browsing.listFiles(f -> !f.getName().startsWith(".") && (f.isDirectory() || (wantsDriver ? isZip(f) : GameFolder.isArchive(f) || GameFolder.isDiscImage(f))));
             if (all != null) folders.addAll(Arrays.asList(all));
             folders.sort((x, y) -> x.getName().compareToIgnoreCase(y.getName()));
         }
         String[] here = browsing == null ? null : browsing.list();
         if (!notice.isEmpty()) line(notice, noticeIsBad ? Look.GARNET : Look.HAZE);
-        else if (browsing != null && folders.isEmpty()) line(here == null ? "Cannot read this folder." : GameFolder.whyNot(here), Look.GARNET);
-        else line("Wii U games are gold.", Look.HAZE);
+        else if (browsing != null && folders.isEmpty()) line(here == null ? "Cannot read this folder." : wantsDriver ? "No .zip file in here." : GameFolder.whyNot(here), Look.GARNET);
+        else line(wantsDriver ? "Pick the driver's .zip file. Do not unpack it." : "Wii U games are gold.", Look.HAZE);
 
         LinearLayout list = list();
         for (File f : folders) {
-            boolean archive = f.isFile() && GameFolder.isArchive(f), image = f.isFile() && !archive, isGame = archive || browsing != null && !image && GameFolder.looksLikeOne(f);
+            if (wantsDriver && f.isFile()) { entry(list, f.getName(), () -> addDriver(f)).setTextColor(Look.GOLD); continue; }
+            boolean archive = f.isFile() && GameFolder.isArchive(f), image = f.isFile() && !archive, isGame = archive || browsing != null && !image && !wantsDriver && GameFolder.looksLikeOne(f);
             Button b = entry(list, browsing == null ? storageName(f) : archive ? Library.withoutEnding(f) : image ? f.getName() + "  (encrypted)" : isGame ? GameFolder.title(f, f.getName()) : f.getName(), () -> {
                 if (isGame) add(f);
                 else if (image) { say(GameFolder.ENCRYPTED, true); cameFrom = f.getName(); show(Page.BROWSE); say("", false); }
@@ -1256,9 +1315,11 @@ public class MainActivity extends Activity {
             if (image) b.setTextColor(Look.HAZE);
             if (f.getName().equals(cameFrom)) first = b;
         }
-        if (browsing == null) row("Back", (Runnable) () -> show(Page.HOME));
-        else row("Up one folder", (Runnable) this::up, "Close", (Runnable) () -> show(Page.HOME));
+        if (browsing == null) row("Back", (Runnable) this::endBrowsing);
+        else row("Up one folder", (Runnable) this::up, "Close", (Runnable) this::endBrowsing);
     }
+    private void endBrowsing() { boolean d = wantsDriver; wantsDriver = false; show(d ? Page.DRIVERS : Page.HOME); }
+    private static boolean isZip(File f) { return f.getName().toLowerCase(Locale.ROOT).endsWith(".zip"); }
     private void up() {
         cameFrom = browsing.getName();
         browsing = isStorage(browsing) ? null : browsing.getParentFile();
@@ -1496,8 +1557,15 @@ public class MainActivity extends Activity {
 
     private File screenText() { return new File(getCacheDir(), "screen.txt"); }
     /** Opens the screen that programs draw on. Its result comes back in onActivityResult. */
-    private void onScreen(String... command) {
+    private void onScreen(String... words) {
         screenText().delete();
+        List<String> all = new ArrayList<>(Arrays.asList(words));
+        if (allCores()) all.add("at-once");
+        driverFailed(null);  // the last time, if this app was closed too
+        Drivers.Driver driver = driver();
+        if (driver != null) try { drivers().tryNow(driver); all.add("driver=" + driver.library.getPath()); note("With the graphics driver " + driver.title); } catch (IOException e) { note("The graphics driver cannot be used: " + e.getMessage()); }
+        note(allCores() ? "All three cores at once" : "The cores take turns");
+        String[] command = all.toArray(new String[0]);
         Intent i = new Intent(this, GameActivity.class).putExtra(GameActivity.COMMAND, command).putExtra(GameActivity.TEXT, screenText().getPath());
         File before = new File(getCacheDir(), "before.txt"), cover = new File(getCacheDir(), "cover.png");
         cover.delete();
@@ -1523,7 +1591,19 @@ public class MainActivity extends Activity {
         if (test && result != GameActivity.LEFT) add((result == GameActivity.ENDED ? "PASSED" : "FAILED") + ": the picture on this screen\n");
         say("", false);
         note(outputTitle);
+        if (result == GameActivity.ENDED) Drivers.trying(getFilesDir()).delete();  // it ran to its end
+        driverFailed(text);
         show(Page.OUTPUT);
+    }
+    /** Goes back to the device's own graphics driver if the chosen one did not show pictures. `text`: what the program said, or null if that is gone. */
+    private void driverFailed(String text) {
+        boolean unused = text != null && (text.contains("NOTE: your graphics driver ") || text.contains("NOTE: Android could not load your graphics driver"));
+        String tried = drivers().failed();
+        Drivers.Driver d = driver();
+        if (d == null || !unused && !tried.equals(d.id())) return;
+        choose(null);
+        note("The graphics driver " + d.title + (unused ? " cannot be used here" : " did not show pictures") + ". The next start uses the device's own.");
+        Toast.makeText(this, d.title + (unused ? " cannot be used here." : " did not show pictures.") + " RocsU uses the device's own graphics driver again.", Toast.LENGTH_LONG).show();
     }
 
     // If generated code crashes here, the whole app closes. A note written first tells us at the next start.
