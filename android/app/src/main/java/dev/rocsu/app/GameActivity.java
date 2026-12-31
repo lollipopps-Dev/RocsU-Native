@@ -43,6 +43,7 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
@@ -72,6 +73,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
     private native void newWindow(Surface window);
     private native void pause(boolean on);
     private native void look(int shape, boolean sharp);
+    private native int preparing();  // thousandths of what the last runs drew, or -1
     private native boolean numbers(long[] to);  // milliseconds played, pictures, draws, draws left out
     private static native void press(int buttons);  // all that are down, in the Wii U's numbers
     private static native void move(float x, float y, float rightX, float rightY);
@@ -97,6 +99,8 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
     private SurfaceView view;
     private Filter filter;
     private TextView overlay;
+    private LinearLayout waiting;         // while the drawings of the last runs are prepared
+    private ProgressBar bar;
     private Lower lower;                  // the second screen, or null
     private GameMenu menu;
     private boolean menuOpen, paused, hasWindow, visible;
@@ -133,6 +137,22 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
         overlay.setBackgroundColor(0x99000000);
         overlay.setVisibility(View.GONE);
         stage.addView(overlay, new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        if (game) {
+            waiting = new LinearLayout(this);
+            waiting.setOrientation(LinearLayout.VERTICAL);
+            waiting.setGravity(android.view.Gravity.CENTER);
+            TextView head = Look.text(this, "Getting the graphics ready", 22, 700, Look.QUARTZ), why = Look.text(this, "So the game does not stutter when things appear that you have seen before", 14, 400, Look.QUARTZ);
+            bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            bar.setMax(1000);
+            bar.setProgressTintList(android.content.res.ColorStateList.valueOf(Look.QUARTZ));
+            LinearLayout.LayoutParams wide = new LinearLayout.LayoutParams(dp(320), dp(24));
+            wide.topMargin = dp(14);
+            waiting.addView(head); waiting.addView(why); waiting.addView(bar, wide);
+            for (TextView t : new TextView[]{head, why}) t.setGravity(android.view.Gravity.CENTER);
+            waiting.setVisibility(View.GONE);
+            stage.addView(waiting);
+            clock.post(this::showWaiting);
+        }
         main = new FrameLayout(this);
         main.setBackgroundColor(Color.BLACK);
         main.addView(stage);
@@ -304,7 +324,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
     @Override public void share() {
         report();
         String s = read(getIntent().getStringExtra(LOG)) + read(getIntent().getStringExtra(TEXT));
-        if (s.length() > 100_000) s = s.substring(0, 5_000) + "\n(too much text: a part is left out here)\n" + s.substring(s.length() - 90_000);
+        if (s.length() > 12_000) s = s.substring(0, 2_500) + "\n(too much text: a part is left out here)\n" + s.substring(s.length() - 9_500);  // what comes after is often cut off on the way
         startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, s), "Share the log"));
     }
     private static String read(String path) {
@@ -379,6 +399,13 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
                 try (OutputStream out = Files.newOutputStream(picture.toPath())) { b.compress(Bitmap.CompressFormat.JPEG, 85, out); } catch (IOException e) { /* then there is none */ }
             }, clock);
         } catch (IllegalArgumentException e) { /* the window went away just now */ }
+    }
+    private void showWaiting() {
+        if (isFinishing() || isDestroyed()) return;
+        int part = preparing();
+        waiting.setVisibility(part < 0 ? View.GONE : View.VISIBLE);
+        if (part >= 0) bar.setProgress(part, true);
+        if (!numbers(now)) clock.postDelayed(this::showWaiting, 100);  // until the game runs
     }
     private void everySecond() {
         clock.removeCallbacks(second);

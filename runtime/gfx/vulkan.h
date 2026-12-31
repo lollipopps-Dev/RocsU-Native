@@ -40,8 +40,9 @@ class VulkanRenderer : public Renderer {
   virtual uint32_t swaps() const = 0, shown() const = 0;  // finished pictures, and how many of them went to the window
   // Writes VulkanOptions::keep if there is something new and nothing more came for a while, or at the end. Call it every few seconds, from any thread.
   virtual void save(bool end = false) = 0;
+  std::atomic<bool> started{false};  // the program runs. Before that, remembered ways of drawing are prepared
   // Since the start. Times in microseconds. ways: prepared ways of drawing. missed: drawings left out for a moment. memory: asked the driver for more.
-  struct Made { std::atomic<uint32_t> ways{0}, wayTime{0}, slowestWay{0}, missed{0}, textures{0}, memory{0}, remembered{0}, early{0}; } made;  // remembered: ways of the last runs. early: how many of them are ready
+  struct Made { std::atomic<uint32_t> ways{0}, wayTime{0}, slowestWay{0}, missed{0}, textures{0}, memory{0}, remembered{0}, early{0}, sets{0}, passes{0}; } made;  // remembered: ways of the last runs. early: how many of them are ready. sets: lists of what a shader reads, made new. passes: how often the chip began to draw on other pictures
   virtual std::string about() const = 0;  // the graphics chip and its driver
 };
 

@@ -42,10 +42,11 @@ if [ $name = cube ]; then  # something new appears, and its shaders take 900 ms.
   for f in ways shaders; do [ -s $t/first/kept.$f ] || say "nothing was kept" $t/first.err; cp $t/first/kept.$f $t/second/; cp $t/first/kept.$f $t/damaged/; done
   for f in ways shaders; do n=$(stat -c %s $t/first/kept.$f); printf 'damage' | dd of=$t/damaged/kept.$f bs=1 seek=$((n - 300)) conv=notrunc 2> /dev/null; done
   cp $t/first/kept.shaders $t/crashed/; cp $t/first/kept.ways $t/crashed/kept.ways.trying
-  again second slowly=300 & x=$!; again damaged & y=$!; again crashed & wait $x $y $!
+  again second "slowly=300 first" & x=$!; again damaged & y=$!; again crashed & wait $x $y $!
   for f in first second damaged crashed; do grep -q "^picture 470 is right" $t/$f.out || say "a run that remembers is wrong: $f" $t/$f.err; done
   grep -q "last runs: 0 shaders, 0 ways" $t/first.err || say "the first run remembers something" $t/first.err
   grep -q ": 0 drawings missing.*last runs: 4 shaders, 2 ways of drawing, 2 of them ready" $t/second.err || say "the second run did not use what the first one kept" $t/second.err
+  grep -q "^prepared 2 of 2 ways of drawing before the start" $t/second.err || say "nothing was prepared before the start" $t/second.err
   cmp -s $t/second/kept.ways $t/first/kept.ways || say "the same things were kept twice"
   grep -q "last runs: 3 shaders, 1 ways of drawing" $t/damaged.err || say "a damaged piece was used" $t/damaged.err
   cmp -s $t/damaged/kept.shaders $t/first/kept.shaders || say "the damaged piece was not replaced"
