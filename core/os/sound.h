@@ -5,6 +5,7 @@
 #include <deque>
 #include <map>
 #include <vector>
+#include "limiter.h"
 
 namespace rocsu {
 
@@ -26,10 +27,12 @@ struct Sound {
     Level tv[6][4], pad[4][4];            // for each channel: how loud directly, and for the three effects
   };
   enum : uint32_t { VOLUME = 1, PACKED = 2, PACKED_LOOP = 4, KIND = 8, LAST = 16, LOW = 32, LOW_NUMBERS = 64, FILTER = 128, FILTER_NUMBERS = 256, TV = 512, PAD = 1024 };
+  enum : uint32_t { EVERY = 1, LOOPS = 2, LOOP = 4, END = 8 };  // which part of a place in memory is new
   struct Voice {
     Tone wantedTone, tone; uint32_t newTone = 0;
     Play asked, playing;                  // what the program wants, and what the sound chip does. They meet once in 3 ms
-    bool newState = false, newPlace = false, newSpeed = false, newPart = false;
+    bool newState = false, newSpeed = false, newPart = false;
+    uint32_t newPlace = 0;
     uint32_t protectedBy = 0;             // a thread that is still changing it
     uint32_t looped = 0, before = 0;
   };
@@ -41,10 +44,13 @@ struct Sound {
   uint32_t thread = 0, mixer = 1;
   uint64_t next = 0, began = 0;           // when the next piece is due, and when the last one began
   uint64_t pieces = 0;
+  uint32_t playing = 0;                   // voices in the piece that is being made
   struct Call { uint32_t function, a, b, c, data = 0; };  // data: where its sound is, if it gets some. No function: a step of our own, a says which
   std::deque<Call> calls;                 // functions of the program that belong to this piece
   std::vector<uint32_t> everyPiece;
-  uint32_t lastMix[3] = {}, bus[3][3] = {}, busValue[3][3] = {}, busLevel[3][3] = {};  // TV, first GamePad, second GamePad. The last mix: TV, GamePads, Wii Remotes (only remembered)
+  uint32_t lastMix[3] = {}, bus[3][3] = {}, busValue[3][3] = {}, busLevel[3][3] = {}, deviceLevel[3] = {0x8000, 0x8000, 0x8000};
+  Limiter limiter;                        // for the speaker
+    // TV, first GamePad, second GamePad. The last mix: TV, GamePads, Wii Remotes (only remembered)
   float main[2][4][6][96] = {};           // for the TV and the GamePad: directly and three effects, 6 or 4 channels
   uint32_t effects = 0, ready = 0, turn = 0;  // memory for the program's effects (this piece and the one before take turns) and for finished sound
   int32_t history[2][6] = {};

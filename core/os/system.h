@@ -70,7 +70,11 @@ class System {
   std::function<void(const int16_t*, uint32_t)> speaker;  // gets the finished sound for the TV: left and right, 48000 times in a second
   // For the log: how far the sound comes, since somebody set these to 0. Voices that started, the most at a time that play or wait for the end of a change,
   // how often the program was told that something is being changed, and the loudest sample in the sound data, after the voices' volume, and all together.
-  struct SoundCounts { std::atomic<uint32_t> started, playing, waiting, busy, data, voices, mixed; } soundCounts{};
+  struct SoundCounts { std::atomic<uint32_t> started, playing, waiting, busy, data, voices, mixed;
+    // For every playing voice and piece of sound: all of them, those that repeat, with nothing but zeros in their data, with volume 0, and those whose place is before
+    // the start that the program counts from. Then pieces in which something played but nothing could be heard, and the most of them in a row.
+    std::atomic<uint32_t> voicePieces, repeating, zeros, noVolume, below, silent, silentInARow, limited; } soundCounts{};
+  uint32_t silentNow = 0;                                 // so many silent pieces until now
   // For the log as well: slides of the volume that went too far, pieces of sound that began more than 3 ms late, and pieces left out.
   std::atomic<uint32_t> slidTooFar{0}, latePieces{0}, lostPieces{0};
   struct Busy { std::atomic<uint32_t> thread, core; std::atomic<int32_t> priority; std::atomic<uint64_t> ticks; } busy[32]{};  // the time of each thread, in Timing::ticks

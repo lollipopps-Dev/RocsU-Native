@@ -136,6 +136,7 @@ How it works now: one host thread plays all three cores. The cores take turns. A
 - **The sound thread goes first:** a thread that is woken by the sound (and one woken by that thread) gets turns until it waits again, for at most 2 ms. Pieces of sound are at least 1.7 ms apart, as in Cemu, so that the program can answer in between.
 - **The app's own sounds** come from `scripts/make_sounds.py`: sine waves and noise, no recordings. `Sounds.java` plays them.
 - **Sound:** `core/os/sound.cpp` has its own thread of the console, which makes a piece of sound every 3 ms, moves voices on and calls the program. It unpacks, resamples, filters and mixes them (32,000 samples in a second), runs the program's effects one piece later as on the console, and makes 48,000 samples in a second.
+  A program may count the places of a voice from any block of its sound, also from one that comes later. Places are therefore turned into places from the start of memory before they are used (`fromBelow`).
   `core/os/speaker.h` keeps 50 ms of finished sound waiting for the device's speaker, and plays it up to half a percent faster or slower to keep that amount. The app plays it with Android's AAudio. Only the TV's sound is played.
 - **Reading what was drawn:** a drawing stays in the graphics chip's memory. If a program reads that place as a texture, it gets the drawing, as long as the
   console's memory there has not changed. Reading it in another size or format is refused by name for now.
