@@ -39,7 +39,7 @@ add_test(NAME check_game COMMAND ${ROOT}/tests/run_homebrew.sh report ${HB} ${EM
 add_test(NAME cancel COMMAND ${ROOT}/tests/run_homebrew.sh cancel ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
 add_test(NAME system_interpreter COMMAND ${ROOT}/tests/run_system.sh slow ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
 add_test(NAME sound_interpreter COMMAND ${ROOT}/tests/run_sound.sh slow ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
-set_tests_properties(sound_interpreter PROPERTIES RUN_SERIAL TRUE)  # it needs real time
+set_tests_properties(sound_interpreter PROPERTIES RUN_SERIAL TRUE LABELS realtime)  # it needs real time
 add_test(NAME speaker COMMAND test_speaker)
 add_test(NAME relay COMMAND test_relay)
 add_test(NAME mix_interpreter COMMAND ${ROOT}/tests/run_mix.sh slow ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
@@ -61,7 +61,7 @@ if(ARM64)
   add_test(NAME translator_relays COMMAND test_translator relays)
   add_test(NAME system_translated COMMAND ${ROOT}/tests/run_system.sh play ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
   add_test(NAME sound_translated COMMAND ${ROOT}/tests/run_sound.sh play ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
-  set_tests_properties(sound_translated PROPERTIES RUN_SERIAL TRUE)
+  set_tests_properties(sound_translated PROPERTIES RUN_SERIAL TRUE LABELS realtime)
   add_test(NAME mix_translated COMMAND ${ROOT}/tests/run_mix.sh play ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
   add_test(NAME pad_translated COMMAND ${ROOT}/tests/run_pad.sh play ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
   add_test(NAME boot_translated COMMAND ${ROOT}/tests/run_boot.sh play ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
