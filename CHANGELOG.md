@@ -5,6 +5,21 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.13-d (build 29)
+
+**About the short pause when a level starts,** and other moments with many new things at once.
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **RocsU remembers what a game needs to draw.** The log of 0.0.13-c showed it: the slowest picture at the start of a level took 272 ms, and 220 of them were waiting for shaders (small programs that draw something). Now RocsU keeps a list of them on your device, and gets them all ready in the background when the game starts. **This helps from the second time on:** the first run with this version makes the list, and so does the first visit to every new level
+- The list is made from your own game and never leaves your device. "Delete the build" deletes it too. If something in it is damaged, or the game crashed while it was used, RocsU makes a new one
+- **New in the log:** how many shaders were remembered, and whether a game uses dots for transparency. RocsU does not draw those dots yet, and until now it did not say so
+
+**Not repaired yet:** coins that become transparent from some viewpoints in Captain Toad. We do not know the reason yet. A photo of it helps. New textures at the start of a level, and files that the game reads, can still make single pictures late.
+
+**Tested:** on Linux. A second run has everything ready before it is needed, damaged lists are not used, and the picture is the same.
+**Not tested:** Captain Toad with this version, and how much shorter the pause gets on a handheld.
+
 ## 0.0.13-c (build 28)
 
 **Only about the frame drops when something happens,** such as getting the diamond or pulling a plant. It also has the sound repair of 0.0.13-b.
