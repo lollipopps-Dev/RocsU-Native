@@ -120,6 +120,7 @@ class Gpu {
   // The program says that it has changed this memory. On a console it must do so (DCFlushRange and others), because the graphics chip cannot see the
   // processor's cache. So we need not read everything again and again. Some memory is still looked at in between, in case we miss something.
   void touched(uint32_t address, uint64_t bytes);
+  std::atomic<uint32_t> shadersMade{0};  // translated since the start
   std::atomic<uint64_t> looked{0};  // bytes read to find changes
 
   // What we cannot draw yet stops the program. With `skips`, it is left out and written down: a game then shows what works, and the list says what is missing.

@@ -1,5 +1,6 @@
 // The renderer for Vulkan, the graphics interface of Android and Linux. No Android code in here: whoever has a window passes it in.
 #pragma once
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <string>
@@ -14,6 +15,10 @@ struct VulkanOptions {
   const char* windowExtension = nullptr;
   std::function<uint64_t(void*, void*)> makeWindow;
   std::string keep;            // a file for the work that the driver does with shaders. The next run of the same game then need not wait for it again
+  // Prepare new ways of drawing in other threads. Until one is ready, a drawing that comes again in the next picture anyway may be missing, so that
+  // nothing stands still. Tests that compare single pictures leave this off.
+  bool later = false;
+  uint32_t slowly = 0;         // for tests: every preparation takes so many milliseconds longer
 };
 
 class VulkanRenderer : public Renderer {
@@ -32,7 +37,10 @@ class VulkanRenderer : public Renderer {
   // Shows the last picture once more if the window or the look is new. For while the program rests; only its own thread may call this.
   virtual std::string again() = 0;
   virtual uint32_t swaps() const = 0, shown() const = 0;  // finished pictures, and how many of them went to the window
-  virtual void save() = 0;  // writes VulkanOptions::keep if there is something new. Call it once in a while, from any thread
+  // Writes VulkanOptions::keep if there is something new and nothing more came for a while, or at the end. Call it every few seconds, from any thread.
+  virtual void save(bool end = false) = 0;
+  // Since the start. Times in microseconds. ways: prepared ways of drawing. missed: drawings left out for a moment. memory: asked the driver for more.
+  struct Made { std::atomic<uint32_t> ways{0}, wayTime{0}, slowestWay{0}, missed{0}, textures{0}, memory{0}; } made;
   virtual std::string about() const = 0;  // the graphics chip and its driver
 };
 

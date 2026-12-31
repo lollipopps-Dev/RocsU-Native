@@ -8,8 +8,8 @@
 
 namespace rocsu {
 
-enum class Work { Game, System, Commands, FindTextures, FindShaders, Memory, Textures, Vertices, Shaders, Drawing, Chip, Idle, Count };
-constexpr const char* WORK_NAMES[] = {"game code", "system", "graphics commands", "finding textures", "finding shaders", "looking for changes in memory", "textures", "vertices", "shaders", "drawing", "waiting for the graphics chip", "idle"};
+enum class Work { Game, System, Commands, FindTextures, FindShaders, Memory, Textures, Vertices, Shaders, Drawing, Chip, Files, Idle, Count };
+constexpr const char* WORK_NAMES[] = {"game code", "system", "graphics commands", "finding textures", "finding shaders", "looking for changes in memory", "textures", "vertices", "shaders", "drawing", "waiting for the graphics chip", "reading files", "idle"};
 
 class Timing {
  public:

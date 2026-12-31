@@ -1,6 +1,7 @@
 // The console's file functions. Layouts and numbers: wut's headers. Behaviour: learned from Cemu's coreinit_FS and iosu_fsa.
 // A read is done at once instead of in the background, so a program cannot see it halfway.
 #include <cstring>
+#include "../timing.h"
 #include "files.h"
 #include "system.h"
 
@@ -76,6 +77,7 @@ void move(System& o, Thread& t, bool write) {  // client, command, memory, size 
   if (!one || !size) return done(o, t, FileError::None, arg(t, 7));
   if (!o.range(buffer, size)) return;
   if (write && h->append) h->at = h->file->size();
+  const Doing doing(Work::Files);
   const int64_t n = write ? h->file->write(h->at, o.mem + buffer, size_t(size)) : h->file->read(h->at, o.mem + buffer, size_t(size));
   if (n < 0) return done(o, t, FileError::Media, arg(t, 7));
   h->at += uint64_t(n);
