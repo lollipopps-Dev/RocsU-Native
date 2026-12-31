@@ -4,7 +4,8 @@ extern void OSReport(const char*, ...), exit(int), OSSleepTicks(long long); exte
 extern int MICInit(u32, u32, void*, s32*), MICOpen(int), MICClose(int), MICUninit(int), MICGetState(int, u32, u32*), MICGetStatus(int, void*), MICSetDataConsumed(int, int);
 typedef unsigned short u16;
 volatile u32 filled = 1;
-static short heard[0x2800] __attribute__((aligned(64)));
+#define ROOM 0x10000  /* two seconds: this computer may be busy with something else */
+static short heard[ROOM] __attribute__((aligned(64)));
 static u32 pad[0xAC / 4]; static f32* stick = (f32*)&pad[3];
 void start(void) {
   u32 last = 0, down = 0, up = 0, twice = 0, wrong = 0; s32 error = 0;
@@ -35,20 +36,22 @@ void start(void) {
   }
   OSReport("moved %s, ended at %d %d\n", moves >= 2 ? "yes" : "no", x, y);
   /* the microphone: quiet, then loud, then quiet */
-  struct { u32 size; short* at; } room = {0x2800, heard}; struct { u32 flags, waiting, from; } now; u32 speed = 0;
+  struct { u32 size; short* at; } room = {ROOM, heard}; struct { u32 flags, waiting, from; } now; u32 speed = 0;
+  long long early = OSGetTime(), asked = 0, answered = 0;
   if (MICInit(0, 0, &room, &error) != 0 || error || MICInit(0, 0, &room, &error) != -1 || MICOpen(0) || MICOpen(0) != -5 || MICGetState(0, 0, &speed) || speed != 32000) { OSReport("no microphone\n"); exit(1); }
   int turns = 0, loud = 0, all = 0; long long since = OSGetTime();
   while (turns < 2) {
     OSSleepTicks(62156 * 10);
-    if (MICGetStatus(0, &now) || now.flags != 7 || now.waiting >= 0x2800) { OSReport("wrong state of the microphone\n"); exit(1); }
+    asked = OSGetTime(); int bad = MICGetStatus(0, &now); answered = OSGetTime();
+    if (bad || now.flags != 7 || now.waiting >= ROOM) { OSReport("wrong state of the microphone\n"); exit(1); }
     int most = 0;
-    for (u32 k = 0; k < now.waiting; k++) { int v = heard[(now.from + k) % 0x2800]; if (v < 0) v = -v; if (v > most) most = v; }
+    for (u32 k = 0; k < now.waiting; k++) { int v = heard[(now.from + k) % ROOM]; if (v < 0) v = -v; if (v > most) most = v; }
     all += now.waiting;
     if (MICSetDataConsumed(0, now.waiting)) { OSReport("not read\n"); exit(1); }
     if (now.waiting > 100 && (most > 8000) != loud) { loud = !loud; turns++; }
   }
-  int right = (int)(OSGetTime() - since) / 1942;
-  OSReport("blown once, samples %s, ", all > right - 200 && all < right + 200 ? "right" : "wrong");
-  OSReport("%d %d %d\n", MICSetDataConsumed(0, 0x2000), MICClose(0), MICUninit(0));
+  int least = (int)(asked - since) / 1943 - 2, most = (int)(answered - early) / 1942 + 2;  /* 32000 in a second */
+  OSReport("blown once, samples %s, ", all >= least && all <= most ? "right" : "wrong");
+  OSReport("%d %d %d\n", MICSetDataConsumed(0, ROOM - 1), MICClose(0), MICUninit(0));
   exit(0);
 }
