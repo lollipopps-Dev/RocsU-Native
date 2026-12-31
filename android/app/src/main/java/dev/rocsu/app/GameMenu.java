@@ -24,6 +24,7 @@ import java.util.function.Supplier;
 class GameMenu extends FrameLayout {
     /** What the menu shows and does. The texts are asked for again whenever something may have changed. */
     interface Host {
+        boolean canFeel();  // how the device is turned
         Sounds sounds();
         void back(); void pause(); void arrange(); void backUp(); void share(); void stop();
         boolean paused();
@@ -237,8 +238,8 @@ class GameMenu extends FrameLayout {
             part("Only on a Wii U");
             choice("Touch the game's picture", PlaySettings.Choice.TOUCH);
             button(Buttons.Wii.BLOW);
-            row("Turning the GamePad", () -> "Not made yet", null);
-            row("Vibration", () -> "Not made yet", null);
+            if (host.canFeel()) choice("Turning the device", PlaySettings.Choice.MOTION); else row("Turning the device", () -> "No sensor", null);
+            choice("Vibration", PlaySettings.Choice.VIBRATION);
             words("The game's picture is also the GamePad's touch screen: tap or drag on it with a finger. Some games want you to blow into the microphone. Hold that button instead.");
             part("Camera (right stick)");
             choice("Left and right", PlaySettings.Choice.CAMERA_X);

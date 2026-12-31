@@ -10,13 +10,22 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.hardware.display.DisplayManager;
 import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
+import android.os.VibrationAttributes;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.InputDevice;
@@ -67,6 +76,10 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
     private static native void press(int buttons);  // all that are down, in the Wii U's numbers
     private static native void move(float x, float y, float rightX, float rightY);
     private static native void touch(float x, float y, boolean down);  // a finger on the GamePad's screen, 0 to 1 from the left and the top
+    private static native void feel(int sense, float x, float y, float z, float w, int turned, long time);  // 0: force, 1: turning, 2: place
+    private static native void still(boolean flat);  // no sensors any more; flat: as if it lay on a table
+    private static native int shake();   // waits until the game wants a vibration: milliseconds << 8 | strength. No milliseconds: stop
+    private static native void calm();   // stop shaking
     private static native void blow(boolean on);  // into the microphone
     private native void report();  // writes down how far the program came
 
@@ -131,6 +144,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
         }
         if (!game) return;
         sounds = new Sounds(this);
+        new Thread(this::shaking, "vibration").start();
         remember();
         Toast.makeText(this, "The Back button opens the menu", Toast.LENGTH_LONG).show();
         changed();
@@ -153,7 +167,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
     /** The window must not be used after this returns. */
     @Override public void surfaceDestroyed(SurfaceHolder holder) { hasWindow = false; rest(); loseWindow(); }
-    private void rest() { pause(paused || !hasWindow || !visible); lastTime = 0; }
+    private void rest() { boolean rests = paused || !hasWindow || !visible; pause(rests); if (game) { sense(!rests); if (rests) calm(); } lastTime = 0; }
 
     @Override protected void onStart() {
         super.onStart();
@@ -434,6 +448,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
         filter.invalidate();
         int corner = settings.get(PlaySettings.Choice.CORNER);
         overlay.setLayoutParams(new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, (corner < 2 ? Gravity.TOP : Gravity.BOTTOM) | (corner % 2 == 0 ? Gravity.LEFT : Gravity.RIGHT)));
+        if (visible) sense(!paused && hasWindow);
         if (visible) { long t = lastTime; everySecond(); if (t == 0) lastTime = 0; }
     }
     /** A thin layer over the picture. Android lays it on top; the game does not know. */
@@ -477,6 +492,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
         if (!isButton(code)) return super.dispatchKeyEvent(e);
         if (down && e.getRepeatCount() > 0) return true;  // held since before the menu closed
         if (down) keys.add(code); else keys.remove(code);
+        lastPad = e.getDeviceId();
         send();
         return true;
     }
@@ -535,6 +551,50 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
         else if (!clock.hasCallbacks(held)) clock.postDelayed(held, 1000);
     }
     private static boolean isButton(int key) { return KeyEvent.isGamepadButton(key) || key >= KeyEvent.KEYCODE_DPAD_UP && key <= KeyEvent.KEYCODE_DPAD_RIGHT; }
+
+    // --- how the device moves, and vibration ----------------------------------------------------------
+
+    private SensorManager sensors;
+    private HandlerThread sensing;
+    private int turned;
+    private boolean senses;
+    private static final int[] SENSES = {Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_GYROSCOPE, Sensor.TYPE_GAME_ROTATION_VECTOR};
+    private final SensorEventListener felt = new SensorEventListener() {
+        @Override public void onSensorChanged(SensorEvent e) {
+            for (int k = 0; k < SENSES.length; k++) if (SENSES[k] == e.sensor.getType()) feel(k, e.values[0], e.values[1], e.values[2], e.values.length > 3 ? e.values[3] : 0, turned, e.timestamp);
+        }
+        @Override public void onAccuracyChanged(Sensor s, int a) { }
+    };
+    @Override public boolean canFeel() { return getSystemService(SensorManager.class).getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null; }
+    /** Only while the game runs: the sensors need a little battery. */
+    private void sense(boolean on) {
+        boolean wanted = settings.get(PlaySettings.Choice.MOTION) == 0;
+        on &= wanted && canFeel();
+        Display d = getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);  // the sensors count from this screen, wherever the game is
+        if (d != null) turned = d.getRotation();
+        if (on == senses) { if (!wanted) still(true); return; }
+        senses = on;
+        if (sensors == null) { sensors = getSystemService(SensorManager.class); sensing = new HandlerThread("sensors"); sensing.start(); }
+        if (on) for (int kind : SENSES) { Sensor s = sensors.getDefaultSensor(kind); if (s != null) sensors.registerListener(felt, s, 10_000, new Handler(sensing.getLooper())); }
+        else { sensors.unregisterListener(felt); still(!wanted); }
+    }
+    /** The motor of the gamepad in use, or the device's own. */
+    private Vibrator motor() {
+        InputDevice pad = lastPad < 0 ? null : InputDevice.getDevice(lastPad);
+        if (pad != null && pad.getVibratorManager().getVibratorIds().length > 0) return pad.getVibratorManager().getDefaultVibrator();
+        return getSystemService(VibratorManager.class).getDefaultVibrator();
+    }
+    private volatile int lastPad = -1;
+    private void shaking() {
+        VibrationAttributes forGames = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_MEDIA);
+        Vibrator now = null;
+        for (int v; (v = shake()) >= 0; ) {
+            if (v >> 8 == 0) { if (now != null) now.cancel(); continue; }
+            if (settings.get(PlaySettings.Choice.VIBRATION) == 1) continue;
+            now = motor();
+            if (now.hasVibrator()) now.vibrate(VibrationEffect.createOneShot(v >> 8, now.hasAmplitudeControl() ? Math.max(1, v & 255) : VibrationEffect.DEFAULT_AMPLITUDE), forGames);
+        }
+    }
 
     // --- touch: the game's picture is the GamePad's screen --------------------------------------------
 

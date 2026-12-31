@@ -14,6 +14,8 @@ class PlaySettings {
         BUTTONS("By letter", "By place"),
         HOLD("Opens this menu", "Does nothing"),
         TOUCH("On", "Off"),
+        MOTION("On", "Off"),
+        VIBRATION("On", "Off"),
         CAMERA_X("Normal", "Reversed"),
         CAMERA_Y("Normal", "Reversed"),
         PAUSES("The game pauses", "The game goes on"),

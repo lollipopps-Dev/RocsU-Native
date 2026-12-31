@@ -5,6 +5,20 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.14-b (build 31)
+
+**Turning the device, and vibration.** These were the two things that 0.0.14 still called "Not made yet".
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **Turning the device:** the game now feels how you turn and tilt your device, as a Wii U feels its GamePad. In games that use it, this moves the camera
+- **Vibration:** when a game makes the GamePad shake, your device or your controller shakes
+- Each has its own switch on the controls page in the menu: press Back in a game, then open the page with the gamepad sign. If the camera moves when you do not want it to, switch "Turning the device" off there
+- The sensors are only used while the game runs, not while it is paused
+
+**Tested:** on Linux, against directions that were read from a real Wii U GamePad (noted by the Cemu project). In an Android emulator on a PC: faked sensors reach the game with the right directions, and Android gets every vibration with the right length and strength.
+**Not tested:** a real device, and Captain Toad. We do not know yet how strong the vibration feels, or how much battery the sensors need.
+
 ## 0.0.14 (build 30)
 
 **The things that only a Wii U has: touch, and blowing into the microphone.** And you can now choose every button yourself.

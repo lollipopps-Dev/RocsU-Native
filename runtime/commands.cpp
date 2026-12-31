@@ -9,7 +9,7 @@
 //   rocsu-cli slow  game.rpx              run with the interpreter only
 // play and slow take: files=<game folder or .wua>  save=<folder>  messages (show the program's own messages; not for logs)
 //                      until=<library.function> (success is reaching that call)  limit=<seconds> (for until)  list (say which functions were called)
-//                      hands=<file> (for tests: what the user presses; ffffffff: pause the program, fffffffe: go on, fffffffd: touch at x y, and 1 or 0 for down or up, fffffffc: blow, 1 or 0)
+//                      hands=<file> (for tests: what the user presses; ffffffff: pause the program, fffffffe: go on, fffffffd: touch at x y, and 1 or 0 for down or up, fffffffc: blow, 1 or 0, fffffffb to fffffff9: a sensor, see Pad::Sense)
 //                      disturb=<number> (for tests: pause, change the window and how the picture fills it, again and again)
 //                      shuffle=<number> (for tests: threads take turns in another order)
 //                      skip (what we cannot draw yet is left out and listed, instead of ending the run. For games)
@@ -297,9 +297,13 @@ int command(int argc, char** argv, const Host& host) {
     console.pad = &scripted;
     std::thread([f, &scripted, &console] {
       unsigned after, buttons; float x, y, z, w;
-      while (fscanf(f.get(), "%u %x %f %f %f %f", &after, &buttons, &x, &y, &z, &w) == 6) { std::this_thread::sleep_for(std::chrono::milliseconds(after)); scripted.move({x, y}, {z, w}); if (buttons >= 0xFFFFFFFE) console.pause(buttons & 1); else if (buttons == 0xFFFFFFFD) scripted.touch(x, y, z > 0); else if (buttons == 0xFFFFFFFC) scripted.blow(x > 0); else scripted.press(buttons); }
+      while (fscanf(f.get(), "%u %x %f %f %f %f", &after, &buttons, &x, &y, &z, &w) == 6) { std::this_thread::sleep_for(std::chrono::milliseconds(after)); scripted.move({x, y}, {z, w}); if (buttons >= 0xFFFFFFFE) console.pause(buttons & 1); else if (buttons == 0xFFFFFFFD) scripted.touch(x, y, z > 0); else if (buttons == 0xFFFFFFFC) scripted.blow(x > 0); else if (buttons >= 0xFFFFFFF9) { const float v[] = {x, y, z, w}; scripted.feel(Pad::Sense(0xFFFFFFFB - buttons), v, buttons == 0xFFFFFFF9 ? 0 : int(w), console.now()); } else scripted.press(buttons); }
     }).detach();
   }
+  struct Shakes { Pad& pad; std::thread thread; ~Shakes() { pad.noMoreShaking(); if (thread.joinable()) thread.join(); } } shakes{scripted, {}};
+  if (!hands.empty()) shakes.thread = std::thread([&scripted] {
+    for (;;) { const Pad::Shake s = scripted.nextShake(); if (s.milliseconds < 0) break; fprintf(stderr, "shakes for %d ms, strength %d\n", s.milliseconds, s.strength); }
+  });
   if (!soundTo.empty()) {  // for tests: left and right, 16 bits each, 48000 times in a second
     std::shared_ptr<FILE> f(fopen(soundTo.c_str(), "wb"), [](FILE* f) { if (f) fclose(f); });
     if (!f) return fail("cannot save the sound");
