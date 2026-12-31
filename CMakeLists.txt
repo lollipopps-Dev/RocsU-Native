@@ -17,12 +17,21 @@ target_compile_options(rocsu_third_party PRIVATE -w -fno-sanitize=all)
 
 add_library(rocsu STATIC
   core/selftest.cpp core/loader/report.cpp core/loader/rpx.cpp core/loader/wua.cpp core/loader/zstd.cpp core/ppc/decode.cpp core/ppc/estimate.cpp core/ppc/interpreter.cpp core/os/system.cpp
-  core/os/threads.cpp core/os/locks.cpp core/os/memory.cpp core/os/files.cpp core/os/filesystem.cpp core/os/text.cpp core/os/runtime.cpp core/os/libraries.cpp core/os/gx2.cpp core/os/sound.cpp runtime/gfx/gpu.cpp runtime/gfx/relay.cpp runtime/gfx/tiling.cpp runtime/gfx/texture.cpp runtime/gfx/shader.cpp runtime/gfx/vulkan.cpp runtime/commands.cpp
+  core/os/threads.cpp core/os/locks.cpp core/os/memory.cpp core/os/files.cpp core/os/filesystem.cpp core/os/text.cpp core/os/runtime.cpp core/os/libraries.cpp core/os/gx2.cpp core/os/sound.cpp runtime/gfx/gpu.cpp runtime/gfx/relay.cpp runtime/gfx/tiling.cpp runtime/gfx/texture.cpp runtime/gfx/shader.cpp runtime/gfx/notes.cpp runtime/gfx/vulkan.cpp runtime/commands.cpp
   core/translator/translate.cpp core/translator/savefile.cpp core/translator/sha256.cpp core/translator/run.cpp)
 target_link_libraries(rocsu PUBLIC rocsu_third_party ${CMAKE_DL_LIBS})
 target_compile_options(rocsu PRIVATE -Wall -Wextra)
 # The interpreter changes the rounding mode, and must not merge a multiply and an add by itself.
 set_source_files_properties(core/ppc/interpreter.cpp PROPERTIES COMPILE_OPTIONS "-frounding-math;-ffp-contract=off")
+# What RocsU remembers about a game's shaders is only right for the same translation. So its version is a fingerprint of these files.
+set(pictures "")
+foreach(f shader.h shader.cpp shader_ops.def spirv.h registers.h gpu.h gpu.cpp texture.h texture.cpp vulkan.cpp notes.h)
+  file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/gfx/${f}" one)
+  string(APPEND pictures "${one}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "runtime/gfx/${f}")
+endforeach()
+string(SHA256 pictures "${pictures}")
+set_source_files_properties(runtime/gfx/notes.cpp PROPERTIES COMPILE_DEFINITIONS "ROCSU_PICTURES_VERSION=\"${pictures}\"")
 # Vulkan's structures are meant to be filled in part: the rest is zero.
 set_source_files_properties(runtime/gfx/vulkan.cpp PROPERTIES COMPILE_OPTIONS "-Wno-missing-field-initializers")
 

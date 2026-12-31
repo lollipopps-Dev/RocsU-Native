@@ -15,6 +15,7 @@ struct VulkanOptions {
   const char* windowExtension = nullptr;
   std::function<uint64_t(void*, void*)> makeWindow;
   std::string keep;            // a file for the work that the driver does with shaders. The next run of the same game then need not wait for it again
+                               // With `later`, also <keep>.ways: every way of drawing, to prepare them all when the next run starts
   // Prepare new ways of drawing in other threads. Until one is ready, a drawing that comes again in the next picture anyway may be missing, so that
   // nothing stands still. Tests that compare single pictures leave this off.
   bool later = false;
@@ -40,7 +41,7 @@ class VulkanRenderer : public Renderer {
   // Writes VulkanOptions::keep if there is something new and nothing more came for a while, or at the end. Call it every few seconds, from any thread.
   virtual void save(bool end = false) = 0;
   // Since the start. Times in microseconds. ways: prepared ways of drawing. missed: drawings left out for a moment. memory: asked the driver for more.
-  struct Made { std::atomic<uint32_t> ways{0}, wayTime{0}, slowestWay{0}, missed{0}, textures{0}, memory{0}; } made;
+  struct Made { std::atomic<uint32_t> ways{0}, wayTime{0}, slowestWay{0}, missed{0}, textures{0}, memory{0}, remembered{0}, early{0}; } made;  // remembered: ways of the last runs. early: how many of them are ready
   virtual std::string about() const = 0;  // the graphics chip and its driver
 };
 

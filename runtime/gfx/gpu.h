@@ -11,6 +11,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "notes.h"
 #include "shader.h"
 #include "texture.h"
 
@@ -121,6 +122,9 @@ class Gpu {
   // processor's cache. So we need not read everything again and again. Some memory is still looked at in between, in case we miss something.
   void touched(uint32_t address, uint64_t bytes);
   std::atomic<uint32_t> shadersMade{0};  // translated since the start
+  std::atomic<uint32_t> shadersRemembered{0};  // of the last runs
+  void remember(const std::string& file);  // keep translated shaders in this file, and use those that are in it. Before the first draw
+  void save() { notes_.write(); }          // any thread
   std::atomic<uint64_t> looked{0};  // bytes read to find changes
 
   // What we cannot draw yet stops the program. With `skips`, it is left out and written down: a game then shows what works, and the list says what is missing.
@@ -175,6 +179,8 @@ class Gpu {
   // Translated shaders. A program may put another shader in the same place, so the code itself is compared.
   struct Program { std::vector<uint8_t> code; std::string name; uint32_t textures = 0; std::map<std::string, std::unique_ptr<Shader>> forms; std::map<std::string, std::string> errors; std::string last; const Shader* lastForm = nullptr; };  // last: most draws use the same form as the one before
   std::map<std::string, Program> programs_;  // by fingerprint
+  Notes notes_;
+  std::unordered_map<std::string, std::string> remembered_;  // by the program's fingerprint and the key of the form: a packed Shader
   std::map<uint64_t, Program*> places_;      // by address and size
   // Pictures from the program's memory, by their registers. Their memory is looked at again after every batch of commands.
   std::map<std::array<uint32_t, 8>, Kept> textures_;

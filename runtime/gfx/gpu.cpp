@@ -328,6 +328,17 @@ void Gpu::collect(Draw& d, const std::vector<Input>& inputs, uint32_t lowest, ui
   }
 }
 
+void Gpu::remember(const std::string& file) {
+  for (std::string& piece : notes_.open(file)) {
+    Unpack get{piece};
+    std::string key;
+    get(key);
+    if (get.good) remembered_[key] = piece.substr(get.at);
+  }
+  shadersRemembered = uint32_t(remembered_.size());
+  notes_.trust();  // nothing in here goes to a driver by itself
+}
+
 std::string Gpu::shader(uint32_t start, const char* kind, VertexState* vertex, PixelState* pixel, const Shader*& out) {
   const uint32_t at = regs_[start] << 8, size = regs_[start + 1] << 3;
   if (!at || !size || size > 1 << 20 || uint64_t(at) + size > 1ull << 32) return std::string("a draw without a ") + kind + " shader";
@@ -353,9 +364,22 @@ std::string Gpu::shader(uint32_t start, const char* kind, VertexState* vertex, P
   if (!s) {
     const Doing doing(Work::Shaders);
     s = std::make_unique<Shader>();
+    const std::string full = p->name + key;
+    if (const auto known = remembered_.find(full); known != remembered_.end()) {
+      Unpack get{known->second};
+      each(get, *s);
+      const bool good = get.all();
+      remembered_.erase(known);
+      if (good) { out = p->lastForm = s.get(); p->last = key; return ""; }
+      *s = {};
+    }
     shadersMade++;
     s->name = p->name;
     if (std::string e = vertex ? translateVertexShader(p->code.data(), size, *vertex, *s) : translatePixelShader(p->code.data(), size, *pixel, *s); !e.empty()) { s.reset(); return p->errors[key] = e + ". It is the " + kind + " shader " + p->name; }
+    Pack put;
+    put(full);
+    each(put, *s);
+    notes_.add(std::move(put.out));
   }
   out = p->lastForm = s.get();
   p->last = key;
@@ -781,6 +805,7 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
   fresh_ = nullptr;
   const uint32_t clip = regs_[PA_CL_CLIP_CNTL], mode = regs_[PA_SU_SC_MODE_CNTL], z = regs_[DB_DEPTH_CONTROL], control = regs_[CB_COLOR_CONTROL], mask = regs_[CB_TARGET_MASK];
   // Say no to everything that would change the picture and that we do not do yet.
+  if (regs_[DB_ALPHA_TO_MASK] & 1 && !rougher("transparency made of small dots (alpha to mask) is drawn without the dots")) return notYet("alpha to mask");
   if (control & 2) return notYet("one color for several pictures");
   if ((control >> 16 & 0xFF) != 0xCC) return notYet("logic operation " + hex(control >> 16 & 0xFF));
   if (mode >> 3 & 3) return notYet("polygons drawn as lines or points");

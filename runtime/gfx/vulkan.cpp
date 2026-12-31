@@ -12,6 +12,7 @@
 #include <map>
 #include <unordered_map>
 #include <mutex>
+#include <set>
 #include <thread>
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
@@ -141,9 +142,15 @@ class Vulkan final : public VulkanRenderer {
   std::string picture(const Target& t, Image*& out);
   void drawnNow(Image& i) { if (const uint32_t now = swaps_ + 2; i.drawnAt != now) i.drawnBefore = i.drawnAt, i.drawnAt = now; }
   std::string upload(const void* data, size_t size, VkBuffer& buffer, VkDeviceSize& offset);
-  struct Way { VkPipeline pipeline = VK_NULL_HANDLE; VkPipelineLayout layout = VK_NULL_HANDLE; VkDescriptorSetLayout sets[2]{}; std::string error; std::atomic<bool> ready{false}; };
-  struct Order { Way* way; Draw d; Shader vertex, pixel; };  // d: only what belongs to the way of drawing. It has its own shaders
+  struct Way { VkPipeline pipeline = VK_NULL_HANDLE; VkPipelineLayout layout = VK_NULL_HANDLE; VkDescriptorSetLayout sets[2]{}; std::string error; std::atomic<bool> ready{false}; bool remembered = false; };
+  struct Order { Way* way; Draw d; Shader vertex, pixel; Order(Way* w, const Draw& from, const Shader& v, const Shader& p); };  // d: only what belongs to the way of drawing. It has its own shaders
   std::string pipeline(const Draw& d, Way*& out);
+  std::string layout(const Draw& d, Way& p);
+  std::string keyOf(const Draw& d);
+  uint64_t shaderPrint(const Shader& s) { uint64_t& p = prints_[&s]; if (!p) p = contentOf(s); return p; }
+  static uint64_t contentOf(const Shader& s) { Pack put; each(put, s); return fingerprint(put.out.data(), put.out.size()); }
+  void note(const Draw& d);
+  void remember();
   std::string prepare(const Draw& d, Way& p);
   void prepareNow(const Draw& d, Way& p);
   void prepareLater();
@@ -187,6 +194,11 @@ class Vulkan final : public VulkanRenderer {
   Target renderingDepth_;
   std::map<uint32_t, Image> pictures_;              // by address in the program's memory
   std::unordered_map<std::string, Way> pipelines_;  // they stay where they are until the end
+  std::unordered_map<const Shader*, uint64_t> prints_;  // fingerprints of what is in them
+  Notes notes_;
+  std::mutex noting_;                               // for noted_
+  std::set<uint64_t> noted_;                        // shaders that are in the notes
+  std::atomic<uint32_t> untried_{0};                // remembered ways that are not ready yet
   bool later_ = false, stop_ = false;
   uint32_t slowly_ = 0;
   std::mutex ordering_;                             // for orders_, stop_, and for waiting until a way is ready
@@ -353,6 +365,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
   keep_ = options.keep;
   openKept();
   later_ = options.later; slowly_ = options.slowly;
+  if (later_ && !keep_.empty()) remember();
   if (later_) for (int k = 0; k < 2; k++) helpers_.emplace_back([this] { prepareLater(); });
   return "";
 }
@@ -373,6 +386,7 @@ void Vulkan::openKept() {
   if (vk.CreatePipelineCache(device_, &c, nullptr, &kept_) != VK_SUCCESS) kept_ = VK_NULL_HANDLE;  // then without it. A driver ignores data of another driver by itself
 }
 void Vulkan::save(bool end) {
+  notes_.write();
   const uint32_t now = newWays_;
   quiet_ = now == seenWays_ ? quiet_ + 1 : 0;
   seenWays_ = now;
@@ -395,6 +409,8 @@ Vulkan::~Vulkan() {
   { std::lock_guard hold(ordering_); stop_ = true; }
   ordered_.notify_all();
   for (std::thread& t : helpers_) t.join();
+  notes_.trust();  // the rest was not tried, but nothing went wrong
+  notes_.write();
   if (device_ && vk.DeviceWaitIdle) {
     vk.DeviceWaitIdle(device_);
     destroySwapchain();
@@ -875,19 +891,86 @@ VkFormat vertexFormat(const Attribute& a) {
   return ALL[a.bits / 16][a.parts / 2][a.kind];
 }
 
-std::string Vulkan::pipeline(const Draw& d, Way*& out) {
+// What belongs to a way of drawing, and nothing else.
+template <class Do, class D> void eachPart(Do& with, D& d) {
+  with(d.primitive); with(d.attributes); with(d.stride); with(d.instanceStride); with(d.depth.pixels);
+  with(d.depthTest); with(d.depthWrite); with(d.depthCompare); with(d.stencil); with(d.offset); with(d.anyDepth); with(d.cullFront); with(d.cullBack); with(d.clockwise);
+  for (auto* s : {&d.front, &d.back}) { with(s->compare); with(s->fail); with(s->depthFail); with(s->pass); }
+}
+Vulkan::Order::Order(Way* w, const Draw& from, const Shader& v, const Shader& p) : way(w), d{}, vertex(v), pixel(p) {
+  Pack put; eachPart(put, from);
+  Unpack get{put.out}; eachPart(get, d);
+  d.colors = from.colors;
+}
+// The notes have two kinds of pieces: 's', the fingerprint of a shader and the shader, and 'w', the fingerprints of two shaders and the rest.
+void Vulkan::note(const Draw& d) {
+  if (keep_.empty() || !later_) return;
+  Pack way;
+  way('w');
+  {
+    std::lock_guard hold(noting_);
+    for (const Shader* s : {d.vertexShader, d.pixelShader}) {
+      const uint64_t print = contentOf(*s);
+      way(print);
+      if (!noted_.insert(print).second) continue;
+      Pack put;
+      put('s'); put(print); each(put, *s);
+      notes_.add(std::move(put.out));
+    }
+  }
+  eachPart(way, d);
+  way(uint32_t(d.colors.size()));
+  for (const Canvas& c : d.colors) { way(c.target.address != 0); way(c.target.pixels); way(c.channels); way(c.blend); way(c.blendControl); }
+  notes_.add(std::move(way.out));
+}
+void Vulkan::remember() {
+  std::unordered_map<uint64_t, Shader> all;
+  for (const std::string& piece : notes_.open(keep_ + ".ways")) {
+    Unpack get{piece};
+    char kind = 0;
+    get(kind);
+    if (kind == 's') {
+      uint64_t print = 0;
+      Shader s;
+      get(print); each(get, s);
+      if (get.all()) all[print] = std::move(s), noted_.insert(print);
+      continue;
+    }
+    uint64_t prints[2]{};
+    Draw d{};
+    uint32_t colors = 0;
+    get(prints[0]); get(prints[1]); eachPart(get, d); get(colors);
+    for (uint32_t n = 0; n < colors && get.good && n < 8; n++) {
+      Canvas c;
+      bool there = false;
+      get(there); get(c.target.pixels); get(c.channels); get(c.blend); get(c.blendControl);
+      c.target.address = there;  // only whether there is one matters
+      d.colors.push_back(c);
+    }
+    const auto v = all.find(prints[0]), p = all.find(prints[1]);
+    if (kind != 'w' || !get.all() || v == all.end() || p == all.end()) continue;
+    d.vertexShader = &v->second; d.pixelShader = &p->second;
+    Way& way = pipelines_[keyOf(d)];
+    if (way.layout || !layout(d, way).empty()) continue;
+    way.remembered = true;
+    orders_.emplace_back(&way, d, v->second, p->second);
+  }
+  prints_.clear();  // those shaders go away now
+  untried_ = made.remembered = uint32_t(orders_.size());
+  if (!untried_) notes_.trust();
+}
+std::string Vulkan::keyOf(const Draw& d) {
   std::string key;
   auto add = [&](const auto& v) { key.append(reinterpret_cast<const char*>(&v), sizeof v); };
-  add(d.vertexShader); add(d.pixelShader); add(d.primitive); add(d.stride); add(d.instanceStride); add(d.depth.pixels);
+  add(shaderPrint(*d.vertexShader)); add(shaderPrint(*d.pixelShader)); add(d.primitive); add(d.stride); add(d.instanceStride); add(d.depth.pixels);
   add(d.colors.size());
   for (const Canvas& c : d.colors) { add(c.target.pixels); if (c.target.address) add(c.channels), add(c.blend ? c.blendControl : ~0u); }
   if (d.stencil) for (const StencilSide* s : {&d.front, &d.back}) add(s->compare | s->fail << 3 | s->depthFail << 6 | s->pass << 9);
   add(uint32_t(d.depthTest) | uint32_t(d.depthWrite) << 1 | d.depthCompare << 2 | uint32_t(d.cullFront) << 5 | uint32_t(d.cullBack) << 6 | uint32_t(d.clockwise) << 7 | uint32_t(d.stencil) << 8 | uint32_t(d.offset) << 9 | uint32_t(d.anyDepth) << 10);
   for (const Attribute& a : d.attributes) add(a);
-  Way& p = pipelines_[key];
-  out = &p;
-  if (p.layout) return "";
-  const Doing doing(Work::Shaders);
+  return key;
+}
+std::string Vulkan::layout(const Draw& d, Way& p) {
   TRY(setLayout(0, *d.vertexShader, p.sets[0]));
   TRY(setLayout(1, *d.pixelShader, p.sets[1]));
   VkPipelineLayout& layout = layouts_[{p.sets[0], p.sets[1]}];
@@ -899,12 +982,17 @@ std::string Vulkan::pipeline(const Draw& d, Way*& out) {
     TRY(check(vk.CreatePipelineLayout(device_, &l, nullptr, &layout), "making a pipeline layout"));
   }
   p.layout = layout;
+  return "";
+}
+std::string Vulkan::pipeline(const Draw& d, Way*& out) {
+  Way& p = pipelines_[keyOf(d)];
+  out = &p;
+  if (p.layout) return "";
+  const Doing doing(Work::Shaders);
+  TRY(layout(d, p));
   if (!later_) { prepareNow(d, p); return ""; }
-  Order o{&p, {}, *d.vertexShader, *d.pixelShader};
-  o.d.colors = d.colors; o.d.depth = d.depth; o.d.primitive = d.primitive; o.d.attributes = d.attributes; o.d.stride = d.stride; o.d.instanceStride = d.instanceStride;
-  o.d.depthTest = d.depthTest; o.d.depthWrite = d.depthWrite; o.d.depthCompare = d.depthCompare; o.d.stencil = d.stencil; o.d.front = d.front; o.d.back = d.back;
-  o.d.offset = d.offset; o.d.anyDepth = d.anyDepth; o.d.cullFront = d.cullFront; o.d.cullBack = d.cullBack; o.d.clockwise = d.clockwise;
-  { std::lock_guard hold(ordering_); orders_.push_back(std::move(o)); }
+  Order o(&p, d, *d.vertexShader, *d.pixelShader);
+  { std::lock_guard hold(ordering_); orders_.push_front(std::move(o)); }  // before the remembered ones: this is needed now
   ordered_.notify_one();
   return "";
 }
@@ -913,10 +1001,12 @@ void Vulkan::prepareNow(const Draw& d, Way& p) {
   if (slowly_) std::this_thread::sleep_for(std::chrono::milliseconds(slowly_));
   std::string e = prepare(d, p);
   const uint32_t took = uint32_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count());
+  if (e.empty() && !p.remembered) note(d);
   made.ways++; made.wayTime += took;
   for (uint32_t most = made.slowestWay; took > most && !made.slowestWay.compare_exchange_weak(most, took);) {}
   { std::lock_guard hold(ordering_); p.error = std::move(e); p.ready = true; }
   readyNow_.notify_all();
+  if (p.remembered) { made.early++; if (!--untried_) notes_.trust(); }
 }
 // A thread of its own. Only prepare() and what it uses may be touched here.
 void Vulkan::prepareLater() {
