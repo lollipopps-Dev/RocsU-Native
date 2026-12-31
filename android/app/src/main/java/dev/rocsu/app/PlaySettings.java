@@ -13,6 +13,9 @@ class PlaySettings {
         FILTER("None", "Old TV", "Warm", "Dark"),
         BUTTONS("By letter", "By place"),
         HOLD("Opens this menu", "Does nothing"),
+        TOUCH("On", "Off"),
+        CAMERA_X("Normal", "Reversed"),
+        CAMERA_Y("Normal", "Reversed"),
         PAUSES("The game pauses", "The game goes on"),
         IDLE("Black", "Shows the game's name"),
         SCREENS("Game on the first", "Game on the second");
@@ -20,7 +23,8 @@ class PlaySettings {
         Choice(String... texts) { this.texts = texts; }
     }
     private final SharedPreferences notes;
-    PlaySettings(Context c) { notes = c.getSharedPreferences("play", Context.MODE_PRIVATE); }
+    final Buttons buttons;
+    PlaySettings(Context c) { notes = c.getSharedPreferences("play", Context.MODE_PRIVATE); buttons = new Buttons(notes, this); }
     int get(Choice c) { return Math.floorMod(notes.getInt(c.name(), 0), c.texts.length); }
     String text(Choice c) { return c.texts[get(c)]; }
     void next(Choice c) { notes.edit().putInt(c.name(), (get(c) + 1) % c.texts.length).apply(); }

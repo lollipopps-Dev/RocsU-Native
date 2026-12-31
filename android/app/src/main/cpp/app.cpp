@@ -222,6 +222,8 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* en
   host.leave(rocsu::command(int(command.size()), argv.data(), host));
 }
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_press(JNIEnv*, jclass, jint buttons) { pad.press(uint32_t(buttons)); }
+extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_touch(JNIEnv*, jclass, jfloat x, jfloat y, jboolean down) { pad.touch(x, y, down); }
+extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_blow(JNIEnv*, jclass, jboolean on) { pad.blow(on); }
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_move(JNIEnv*, jclass, jfloat x, jfloat y, jfloat rightX, jfloat rightY) { pad.move({x, y}, {rightX, rightY}); }
 // The user leaves: the last chance to say how far the program came.
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_report(JNIEnv*, jobject) {

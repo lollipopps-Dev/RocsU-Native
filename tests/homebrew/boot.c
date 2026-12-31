@@ -76,7 +76,7 @@ static void controllers(void) {
   CHECK(got == 1 && pad[0] == 0 && pad[1] == 0 && pad[3] == 0 && pad[0xAC / 4] == 0x12345678);
   CHECK(((u16*)pad)[0x56 / 2] == 0 && ((u16*)pad)[0x58 / 2] == 3 && ((u8*)pad)[0xA1] == 0xC0);
   CHECK(VPADRead(1, pad, 1, &error) == 0 && error == -2);
-  VPADGetTPCalibratedPoint(0, point, raw); CHECK(point[0] == 1 && point[3] == 4);
+  VPADGetTPCalibratedPoint(0, point, raw); CHECK(point[0] == 0 && point[1] == 719 && point[3] == 4);
   CHECK(VPADControlMotor(0, buffer, 8) == 0); VPADStopMotor(0); CHECK(VPADBASEGetHeadphoneStatus(0) == 0);
   CHECK(KPADReadEx(0, pad, 1, &error) == 0 && error == -5);
   CHECK(KPADGetMplsWorkSize() == 0x5FE0); KPADSetMplsWorkarea(buffer); KPADInitEx(0, 0); KPADEnableDPD(0); KPADDisableDPD(0); WPADEnableURCC(1);
