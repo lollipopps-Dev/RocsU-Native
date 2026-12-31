@@ -2,7 +2,8 @@
 typedef unsigned int u32; typedef int s32; typedef float f32;
 extern void OSReport(const char*, ...), exit(int), OSSleepTicks(long long); extern long long OSGetTime(void); extern int VPADRead(int, void*, u32, s32*); extern void VPADGetTPCalibratedPoint(int, void*, const void*);
 extern int MICInit(u32, u32, void*, s32*), MICOpen(int), MICClose(int), MICUninit(int), MICGetState(int, u32, u32*), MICGetStatus(int, void*), MICSetDataConsumed(int, int);
-typedef unsigned short u16;
+typedef unsigned short u16; extern int VPADControlMotor(int, const void*, int); extern void VPADStopMotor(int);
+static int round100(float v) { return (int)(v * 100 + (v < 0 ? -0.5f : 0.5f)); }
 volatile u32 filled = 1;
 #define ROOM 0x10000  /* two seconds: this computer may be busy with something else */
 static short heard[ROOM] __attribute__((aligned(64)));
@@ -53,5 +54,31 @@ void start(void) {
   int least = (int)(asked - since) / 1943 - 2, most = (int)(answered - early) / 1942 + 2;  /* 32000 in a second */
   OSReport("blown once, samples %s, ", all >= least && all <= most ? "right" : "wrong");
   OSReport("%d %d %d\n", MICSetDataConsumed(0, ROOM - 1), MICClose(0), MICUninit(0));
+  /* motion: every new state, once it stays */
+  float seen[24], told[24]; int same = 0, poses = 0; const float* f = (const float*)pad;
+  for (int k = 0; k < 24; k++) seen[k] = told[k] = 0;
+  while (poses < 7) {
+    if (VPADRead(0, pad, 1, &error) != 1) { OSSleepTicks(62156); continue; }
+    int changed = 0, news = 0;
+    for (int k = 0; k < 18; k++) {  /* force, its size; turning; axes */
+      float v = f[(k < 3 ? 0x1C / 4 + k : k < 6 ? 0x38 / 4 + k - 3 : k < 15 ? 0x6C / 4 + k - 6 : k == 15 ? 0x28 / 4 : 0x30 / 4 + k - 16)];
+      if (v != seen[k]) changed = 1; if (v != told[k]) news = 1;
+      seen[k] = v;
+    }
+    same = changed ? 0 : same + 1;
+    if (!news || same < 10) continue;
+    for (int k = 0; k < 18; k++) { told[k] = seen[k]; OSReport("%d%s", round100(seen[k]), k == 17 ? "\n" : k % 3 == 2 ? ", " : " "); }
+    poses++;
+  }
+  VPADRead(0, pad, 1, &error);
+  /* vibration: half a second, and weaker for another half; then one that is stopped; and too much */
+  static const unsigned char on[15] = {255, 255, 255, 255, 255, 255, 255, 15, 0, 0x55, 0x55, 0x55, 0x55, 0x55, 0x15};
+  static const unsigned char full[15] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
+  int e = VPADControlMotor(0, on, 120);
+  OSSleepTicks(62156 * 1300ll);
+  e |= VPADControlMotor(0, full, 120); OSSleepTicks(62156 * 300); VPADStopMotor(0); OSSleepTicks(62156 * 300);
+  for (int k = 0; k < 12; k++) if (VPADControlMotor(0, full, 120)) { e |= k << 8; break; }
+  OSSleepTicks(62156 * 100); e |= VPADControlMotor(0, 0, 0); OSSleepTicks(62156 * 200);
+  OSReport("vibration %s\n", e == 5 << 8 || e == 6 << 8 ? "right" : "wrong");
   exit(0);
 }

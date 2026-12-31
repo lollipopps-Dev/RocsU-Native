@@ -223,6 +223,10 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* en
 }
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_press(JNIEnv*, jclass, jint buttons) { pad.press(uint32_t(buttons)); }
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_touch(JNIEnv*, jclass, jfloat x, jfloat y, jboolean down) { pad.touch(x, y, down); }
+extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_feel(JNIEnv*, jclass, jint sense, jfloat x, jfloat y, jfloat z, jfloat w, jint turned, jlong time) { const float v[] = {x, y, z, w}; pad.feel(rocsu::Pad::Sense(sense), v, turned, uint64_t(time)); }
+extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_still(JNIEnv*, jclass, jboolean flat) { pad.still(); if (flat) pad.flat(); }
+extern "C" JNIEXPORT jint JNICALL Java_dev_rocsu_app_GameActivity_shake(JNIEnv*, jclass) { const auto s = pad.nextShake(); return s.milliseconds < 0 ? -1 : s.milliseconds << 8 | s.strength; }
+extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_calm(JNIEnv*, jclass) { pad.calm(); }
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_blow(JNIEnv*, jclass, jboolean on) { pad.blow(on); }
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_move(JNIEnv*, jclass, jfloat x, jfloat y, jfloat rightX, jfloat rightY) { pad.move({x, y}, {rightX, rightY}); }
 // The user leaves: the last chance to say how far the program came.

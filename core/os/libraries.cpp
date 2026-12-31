@@ -52,7 +52,7 @@ void initSaveFolder(System& o, Thread& t) {
   answer(t, uint32_t(o.files && o.files->save ? o.files->save->makeFolder(folder) : FileError::Media));
 }
 
-// --- vpad: buttons, sticks and touch are real. For everything else, the GamePad lies flat on a table ------------------------
+// --- vpad: buttons, sticks, touch, motion and vibration are real. There is no compass: north is always ahead ------------------------
 // The touch screen counts from the bottom, and its numbers reach a little over the edges of the picture.
 constexpr float LEFT = 92, WIDTH = 3883, BOTTOM = 4095 - 254, HEIGHT = 3694;
 void readPad(System& o, Thread& t) {  // which one, where to, room for how many, error
@@ -63,25 +63,38 @@ void readPad(System& o, Thread& t) {  // which one, where to, room for how many,
   if (!fresh || !o.range(to, 0xAC)) return;
   o.nextPad = o.now() + TICKS_PER_SECOND / 200;  // the console asks the GamePad about 200 times a second
   memset(o.mem + to, 0, 0xAC);
-  constexpr uint32_t ONE = 0x3F800000;
   const Pad::Now is = o.pad ? o.pad->take() : Pad::Now{};
   o.w32(to, is.buttons); o.w32(to + 4, is.buttons & ~o.lastButtons); o.w32(to + 8, o.lastButtons & ~is.buttons);
   o.lastButtons = is.buttons;
   const float sticks[] = {is.left.x, is.left.y, is.right.x, is.right.y};
   for (uint32_t k = 0; k < 4; k++) o.w32(to + 0xC + 4 * k, std::bit_cast<uint32_t>(sticks[k]));
-  o.w32(to + 0x20, ONE | 0x80000000);  // gravity
-  o.w32(to + 0x28, ONE);               // and its size
-  o.w32(to + 0x30, ONE);
+  const Pad::Motion m = o.pad ? o.pad->motion() : Pad::Motion{};
+  auto put = [&](uint32_t at, float v) { o.w32(to + at, std::bit_cast<uint32_t>(v)); };
+  const float size = std::hypot(m.force[0], m.force[1], m.force[2]);
+  put(0x28, size); put(0x2C, m.change);
+  put(0x30, size > 0 ? std::hypot(m.force[0], m.force[1]) / size : 1); put(0x34, size > 0 ? -m.force[2] / size : 0);
+  for (uint32_t k = 0; k < 3; k++) {
+    put(0x1C + 4 * k, m.force[k]); put(0x38 + 4 * k, m.turning[k]); put(0x44 + 4 * k, m.angle[k]);
+    for (uint32_t j = 0; j < 3; j++) put(0x6C + 12 * k + 4 * j, m.axes[k][j]);
+  }
   const Pad::Finger f = o.pad ? o.pad->finger() : Pad::Finger{};
   for (uint32_t k = 0; k < 3; k++) {  // as it is, and two times smoothed
     const uint32_t at = to + 0x52 + 8 * k;
     wr16(o.mem, at, uint16_t(f.x * WIDTH + LEFT)); wr16(o.mem, at + 2, uint16_t(BOTTOM - f.y * HEIGHT));  // the last place stays
     wr16(o.mem, at + 4, f.down); wr16(o.mem, at + 6, f.down ? 0 : 3);
-    o.w32(to + 0x6C + 16 * k, ONE);  // not turned
   }
   wr8(o.mem, to + 0xA0, 0xFF); wr8(o.mem, to + 0xA3, 0xFF);  // volume
   wr8(o.mem, to + 0xA1, 0xC0);                               // battery full
 }
+
+void motor(System& o, Thread& t) {  // which one, bits, how many
+  const uint32_t count = std::min(arg(t, 2) & 0xFF, 120u);
+  if (arg(t, 0) || !o.pad) return answer(t, 0);
+  if (!count) return o.pad->calm(), answer(t, 0);
+  if (!o.range(arg(t, 1), (count + 7) / 8)) return;
+  answer(t, o.pad->shake(o.mem + arg(t, 1), count) ? 0 : uint32_t(-1));
+}
+void motorStop(System& o, Thread& t) { if (!arg(t, 0) && o.pad) o.pad->calm(); }
 
 void touchedPoint(System& o, Thread& t) {  // which one, where to, from. A point of a picture of 1280 x 720
   const uint32_t to = arg(t, 1), from = arg(t, 2);
@@ -197,7 +210,7 @@ const System::Function NN_SAVE[] = {
 const System::Function VPAD[] = {
   {"VPADRead", readPad, true},
   {"VPADGetTPCalibratedPoint", touchedPoint},
-  {"VPADControlMotor", zero, true}, {"VPADStopMotor", nothing},
+  {"VPADControlMotor", motor}, {"VPADStopMotor", motorStop},
   {nullptr, nullptr}};
 const System::Function VPADBASE[] = {{"VPADBASEGetHeadphoneStatus", zero}, {nullptr, nullptr}};
 
