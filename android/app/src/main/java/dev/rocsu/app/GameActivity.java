@@ -111,6 +111,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
     private final long[] now = new long[4];
     private long lastPictures, lastTime, lastDraws, lastLeft;
     private double speed = -1, skipped = -1;
+    private boolean driverWorks;  // it has shown pictures
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -418,6 +419,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
                 long all = now[2] - lastDraws + now[3] - lastLeft;
                 skipped = all == 0 ? 0 : 100.0 * (now[3] - lastLeft) / all;
             }
+            if (now[1] > 30 && !driverWorks) { driverWorks = true; Drivers.trying(getFilesDir()).delete(); }
             lastTime = resting ? 0 : time; lastPictures = now[1]; lastDraws = now[2]; lastLeft = now[3];
             if (now[0] - counted > 30_000) writePlayed();
         }

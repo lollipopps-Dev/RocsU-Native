@@ -15,6 +15,8 @@
 //                      skip (what we cannot draw yet is left out and listed, instead of ending the run. For games)
 //                      graphics=vulkan | checked (Vulkan's own checker looks at every call; any complaint is an error) | record:<file> (only write down what is drawn)
 //                      late=<milliseconds> (for tests: the graphics need this much longer for every list of commands)
+//                      at-once (the three cores run at the same time, not in turns. Not with shuffle=)
+//                      driver=<file> (only in the app: a graphics driver of the user's)
 //                      first (with shaders=: prepares what the last runs needed before the program starts, not beside it)
 //                      shaders=<file> (keeps the graphics driver's work for the next run)
 //                      sound=<file> (for tests: save what the speaker would get; not for games)
@@ -186,11 +188,11 @@ int command(int argc, char** argv, const Host& host) {
   Program program;
   const bool fast = what == "play";
   std::string game, saves, until;
-  bool messages = false, list = false, skip = false, background = false, first = false;
+  bool messages = false, list = false, skip = false, background = false, first = false, atOnce = false;
   uint32_t slowly = 0;
   uint32_t limit = 60;
   uint32_t shuffle = 0, disturb = 0, late = 0, compareAt = 0, pictureAt = 0;
-  std::string shaders, graphics, compareWith, pictureTo, hands, soundTo;
+  std::string shaders, graphics, compareWith, pictureTo, hands, soundTo, driver;
   auto numbered = [](const std::string& a, uint32_t& n, std::string& path) { char* end; n = uint32_t(strtoul(a.c_str(), &end, 10)); if (!n || *end != ':') return false; path = end + 1; return true; };
   for (int k = fast ? 4 : 3; k < argc; k++) {
     const std::string a = argv[k];
@@ -205,6 +207,8 @@ int command(int argc, char** argv, const Host& host) {
     else if (a == "list") list = true;
     else if (a == "skip") skip = true;
     else if (a == "first") first = true;
+    else if (a == "at-once") atOnce = true;
+    else if (a.rfind("driver=", 0) == 0 && host.openDriver) driver = a.substr(7);
     else if (a == "background") background = true;
     else if (a.rfind("slowly=", 0) == 0) slowly = uint32_t(strtoul(a.c_str() + 7, nullptr, 10));
     else if (a.rfind("until=", 0) == 0) until = a.substr(6);
@@ -215,7 +219,7 @@ int command(int argc, char** argv, const Host& host) {
     else if (a.rfind("picture=", 0) == 0 && numbered(a.substr(8), pictureAt, pictureTo)) continue;
     else return fail("unknown option");
   }
-  uint64_t missed = 0;
+  std::atomic<uint64_t> missed{0};
   static std::atomic<uint64_t> slow; slow = 0;  // instructions that the interpreter did for translated code. Also read for the log
   if (fast) {
     std::vector<uint8_t> saved;
@@ -244,9 +248,20 @@ int command(int argc, char** argv, const Host& host) {
     o.keep = shaders.empty() && host.windowExtension && fast ? std::string(argv[3]) + ".gpu" : shaders;  // next to the build
     if (o.later && !o.keep.empty()) notes = o.keep + ".shaders";
     std::string e;
+    if (!driver.empty() && !(o.library = host.openDriver(driver, e))) fprintf(stderr, "NOTE: your graphics driver cannot be used, so this is the device's own: %s\n", e.c_str());
     auto v = gfx::makeVulkan(o, e);
+    if (!v && o.library) {
+      fprintf(stderr, "NOTE: your graphics driver does not work here, so this is the device's own: %s\n", e.c_str());
+      o.library = nullptr;
+      v = gfx::makeVulkan(o, e);
+    }
     if (!v) return fail(e);
     printf("graphics: %s\n", v->about().c_str());
+    if (o.library) {  // Android goes back to the device's own driver without a word
+      bool there = false;
+      if (std::unique_ptr<FILE, int (*)(FILE*)> f(fopen("/proc/self/maps", "r"), fclose); f) for (char line[1024]; fgets(line, sizeof line, f.get());) there |= strstr(line, driver.c_str() + driver.rfind('/') + 1) != nullptr;
+      if (there) printf("this is the graphics driver that you chose\n"); else fprintf(stderr, "NOTE: Android could not load your graphics driver, so this is the device's own\n");
+    }
     fflush(stdout);
     v->afterSwap = [&](gfx::VulkanRenderer& r, uint32_t number) -> std::string {
       if (number != compareAt && number != pictureAt) return "";
@@ -334,6 +349,7 @@ int command(int argc, char** argv, const Host& host) {
   console.files = &files;
   console.renderer = renderer.get();
   console.shuffle(shuffle);
+  console.atOnce = atOnce;
   console.showMessages(messages);
   if (!until.empty()) console.until(until, limit);
   console.skipDraws = skip;
@@ -370,7 +386,7 @@ int command(int argc, char** argv, const Host& host) {
         each[lane] += b;
       }
       const uint64_t looked = g->gpu.looked, again = g->gpu.meshesUsedAgain, drawn = g->gpu.draws, every = g->gpu.everything;
-      say(text, "  since then, one picture took %.1f ms. The game: %s. At the same time, reading its drawings: %s. At the same time, telling the graphics chip: %s. Memory looked at: %.1f MB. Meshes used again: %.0f of %.0f, all memory new %.1f times. The picture for the TV is %s, the TV gets %s colors\n", sum[0], each[0].c_str(), each[1].c_str(), each[2].c_str(), double(looked - lookedBefore) / n / 1e6, double(again - againBefore) / n, double(drawn - drawnBefore) / n, double(every - everyBefore) / n, gfx::name(gfx::Pixels(g->gpu.shown.load())), g->gpu.tvSrgb ? "sRGB" : "plain");
+      say(text, "  since then, one picture took %.1f ms. The game%s: %s. At the same time, reading its drawings: %s. At the same time, telling the graphics chip: %s. Memory looked at: %.1f MB. Meshes used again: %.0f of %.0f, all memory new %.1f times. The picture for the TV is %s, the TV gets %s colors\n", sum[0], console.atOnce ? " on core 1" : "", (each[0] + (console.atOnce ? ". On core 0: " + each[3] + ". On core 2: " + each[4] : "")).c_str(), each[1].c_str(), each[2].c_str(), double(looked - lookedBefore) / n / 1e6, double(again - againBefore) / n, double(drawn - drawnBefore) / n, double(every - everyBefore) / n, gfx::name(gfx::Pixels(g->gpu.shown.load())), g->gpu.tvSrgb ? "sRGB" : "plain");
       took = sum[0]; counted = n;
       { char b[200]; snprintf(b, sizeof b, ": %.0f pictures a second, %.1f ms each; %.0f draws, %u late pictures so far, new lists %.1f, passes %.1f", 1000 / std::max(sum[0], 0.001), sum[0], double(drawn - drawnBefore) / n, console.gx2 ? console.gx2->lateFlips : 0, double(vulkan->made.sets - setsBefore) / n, double(vulkan->made.passes - passesBefore) / n); line = b; }
       say(text, "  for one picture: %.1f lists of what shaders read made new, %.1f times other pictures to draw on. Pictures so far that came too late and were shown at once: %u. The interpreter helped with %.0f instructions\n", double(vulkan->made.sets - setsBefore) / n, double(vulkan->made.passes - passesBefore) / n, console.gx2 ? console.gx2->lateFlips : 0, double(slow - slowBefore) / n);
@@ -389,7 +405,7 @@ int command(int argc, char** argv, const Host& host) {
       say(text, "  the game's threads, ms for one picture: %s. Calls for one picture, a waiting one counts again and again: %s\n", threads.c_str(), console.mostCalled(n).c_str());
       std::string cores;
       for (int k = 0; k < 16; k++) if (std::unique_ptr<FILE, int (*)(FILE*)> f(fopen(("/sys/devices/system/cpu/cpu" + std::to_string(k) + "/cpufreq/scaling_cur_freq").c_str(), "r"), fclose); f) if (unsigned kHz; fscanf(f.get(), "%u", &kHz) == 1) cores += " " + std::to_string(kHz / 1000);
-      say(text, "  this device: the game is on core %d, reading its drawings on %d, telling the chip on %d. Speed of the cores in MHz:%s\n", Timing::core[0].load(), Timing::core[1].load(), Timing::core[2].load(), cores.empty() ? " unknown" : cores.c_str());
+      say(text, "  this device: the game is on core %d%s, reading its drawings on %d, telling the chip on %d. Speed of the cores in MHz:%s\n", Timing::core[0].load(), console.atOnce ? (", " + std::to_string(Timing::core[3]) + " and " + std::to_string(Timing::core[4])).c_str() : "", Timing::core[1].load(), Timing::core[2].load(), cores.empty() ? " unknown" : cores.c_str());
       lookedBefore = looked; againBefore = again; drawnBefore = drawn; everyBefore = every; picturesBefore = pictures;
     }
     if (vulkan) {
@@ -502,10 +518,10 @@ int command(int argc, char** argv, const Host& host) {
   if (!error.empty()) { fail(error); fprintf(stderr, "%s\n", console.trail().c_str()); host.leave(1); }
   if (console.reached()) {
     fprintf(stderr, "REACHED %s after %.2f seconds and %llu calls to the system; rare cases sent to the interpreter: %llu; instructions outside the build: %llu\n", until.c_str(), console.seconds(),
-            (unsigned long long)console.calls(), (unsigned long long)slow, (unsigned long long)missed);
+            (unsigned long long)console.calls(), (unsigned long long)slow, (unsigned long long)missed.load());
     host.leave(0);
   }
-  fprintf(stderr, "finished with %d; rare cases sent to the interpreter: %llu; instructions outside the build: %llu\n", console.exitCode(), (unsigned long long)slow, (unsigned long long)missed);
+  fprintf(stderr, "finished with %d; rare cases sent to the interpreter: %llu; instructions outside the build: %llu\n", console.exitCode(), (unsigned long long)slow, (unsigned long long)missed.load());
   host.leave(missed ? 3 : 0);  // at once: the watching thread still looks at our variables
   return 1;
 }

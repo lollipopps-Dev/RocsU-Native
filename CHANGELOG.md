@@ -5,6 +5,22 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.14-f (build 35)
+
+**All three Wii U cores at the same time, and your own graphics driver.** Two big changes, each with its own switch in the settings, so you can compare.
+
+**You do not need to build your game again** if you built it with 0.0.14-e. If you come from an older version, build it once. Your saves stay.
+
+- **Processor cores (settings, on from the start):** a Wii U has three processor cores. Until now RocsU let them take turns on one core of your device. Now each gets a core of its own, as in Cemu. A game only gets faster by this if it really shares its work between the cores
+- If a game stops, stands still or behaves strangely, set "Processor cores" to "One at a time". That is the old, slower and well tested way
+- **Graphics driver (settings):** the driver is the part of the system that talks to the graphics chip. You can now add another one, like Turnip, as a .zip file. Only for Adreno chips (Snapdragon). RocsU brings none and downloads none: use only a file from someone you trust. It can be faster or slower, or not work at all
+- If a driver does not show pictures, RocsU goes back to the device's own by itself, and tells you
+- The log says which driver was used, and what each of the three cores did
+- The code that opens a driver is libadrenotools by Billy Laws. Thank you!
+
+**Tested:** on Linux, also with an emulated ARM64 processor: a new test program lets three cores fight over the same numbers, locks, messages and timers, and nothing gets lost. Three times the work takes the same time as before (with turns: three times as long). Our own programs also run in this way. In an Android emulator: adding, refusing and leaving a driver, and the graphics test with all cores at once.
+**Not tested:** a real device and a real game. No real driver was ever loaded: that needs a Snapdragon chip. We do not know yet how much faster a game gets.
+
 ## 0.0.14-e (build 34)
 
 **The game's own code runs with much less work.** This is the first big speed step for games that are too slow.

@@ -8,7 +8,7 @@ def keyFile = System.getenv('ROCSU_KEYSTORE_FILE')
 // Inside the app: the licenses, and what the device tests need (made by scripts/build_app.sh).
 def extras = tasks.register('extras', Sync) {
     from('../../build/device-tests') { into 'tests' }
-    from('../..') { into 'licenses'; include 'LICENSE', 'THIRD_PARTY.md', 'third_party/MPL-2.0.txt', 'third_party/puff/puff.h', 'third_party/xbyak_aarch64/LICENSE' }
+    from('../..') { into 'licenses'; include 'LICENSE', 'THIRD_PARTY.md', 'third_party/MPL-2.0.txt', 'third_party/puff/puff.h', 'third_party/xbyak_aarch64/LICENSE', 'third_party/libadrenotools/LICENSE', 'third_party/libadrenotools/lib/linkernsbypass/LICENSE' }
     into layout.buildDirectory.dir('extras')
 }
 

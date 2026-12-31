@@ -120,14 +120,14 @@ static void nothingToDo(System&, Thread&) {}
 static void written(System& o, Thread& t) { o.touched(arg(t, 0), arg(t, 1)); }  // but it tells us what the program has changed
 
 const System::Function MEMORY_FUNCTIONS[] = {
-  {"memcpy", copy}, {"memmove", copy}, {"memset", fill}, {"OSBlockMove", [](System& o, Thread& t) { copy(o, t); if (arg(t, 3)) o.touched(arg(t, 0), arg(t, 2)); }}, {"OSBlockSet", fill},
+  {"memcpy", copy, false, true}, {"memmove", copy, false, true}, {"memset", fill, false, true}, {"OSBlockMove", [](System& o, Thread& t) { copy(o, t); if (arg(t, 3)) o.touched(arg(t, 0), arg(t, 2)); }}, {"OSBlockSet", fill, false, true},
   {"DCZeroRange", [](System& o, Thread& t) {  // whole cache lines
     const uint32_t from = arg(t, 0) & ~31u;
     const uint64_t end = (uint64_t(arg(t, 0)) + arg(t, 1) + 31) & ~31ull;
     if (arg(t, 1) && o.range(from, end - from)) memset(o.mem + from, 0, size_t(end - from));
-  }},
+  }, false, true},
   {"DCFlushRange", written}, {"DCFlushRangeNoSync", written}, {"DCInvalidateRange", written}, {"DCStoreRange", written},
-  {"OSMemoryBarrier", nothingToDo}, {"OSCoherencyBarrier", nothingToDo},
+  {"OSMemoryBarrier", nothingToDo, false, true}, {"OSCoherencyBarrier", nothingToDo, false, true},
   {"OSIsAddressRangeDCValid", [](System&, Thread& t) { answer(t, 1); }},
 
   {"MEMGetBaseHeapHandle", [](System& o, Thread& t) { const int n = heapNumber(arg(t, 0)); answer(t, n < 0 ? 0 : o.baseHeap[n]); }},
