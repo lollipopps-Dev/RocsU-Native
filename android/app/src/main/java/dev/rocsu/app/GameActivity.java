@@ -10,13 +10,22 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.hardware.display.DisplayManager;
 import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
+import android.os.VibrationAttributes;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.InputDevice;
@@ -66,11 +75,18 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
     private native boolean numbers(long[] to);  // milliseconds played, pictures, draws, draws left out
     private static native void press(int buttons);  // all that are down, in the Wii U's numbers
     private static native void move(float x, float y, float rightX, float rightY);
+    private static native void touch(float x, float y, boolean down);  // a finger on the GamePad's screen, 0 to 1 from the left and the top
+    private static native void feel(int sense, float x, float y, float z, float w, int turned, long time);  // 0: force, 1: turning, 2: place
+    private static native void still(boolean flat);  // no sensors any more; flat: as if it lay on a table
+    private static native int shake();   // waits until the game wants a vibration: milliseconds << 8 | strength. No milliseconds: stop
+    private static native void calm();   // stop shaking
+    private static native void blow(boolean on);  // into the microphone
     private native void report();  // writes down how far the program came
 
     private static final int PLUS_AND_MINUS = 0xC;
     private boolean started, game;  // game: it has a menu, and B belongs to it
-    private int keys, arrows, triggers;  // buttons that are down: as keys, and the ones that some gamepads send as an axis
+    private final java.util.Set<Integer> keys = new java.util.HashSet<>(), axes = new java.util.HashSet<>();  // what is down: keys, and the ones that some gamepads send as an axis
+    private int finger = -1;             // the one that touches the game's picture
     private int stickX, stickY;          // where the stick points in the menu
     private final Handler clock = new Handler(Looper.getMainLooper());
     private final Runnable held = () -> { if (!game) leave(); else if (this.settings.get(PlaySettings.Choice.HOLD) == 0) openMenu(); };
@@ -109,6 +125,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
         stage.setBackgroundColor(Color.BLACK);
         view = new SurfaceView(this);
         view.getHolder().addCallback(this);
+        if (game) view.setOnTouchListener((v, e) -> touched(e));
         stage.addView(view);
         stage.addView(filter = new Filter(this));
         overlay = Look.text(this, "", 14, 700, Look.QUARTZ);
@@ -126,6 +143,8 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
             bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
         }
         if (!game) return;
+        sounds = new Sounds(this);
+        new Thread(this::shaking, "vibration").start();
         remember();
         Toast.makeText(this, "The Back button opens the menu", Toast.LENGTH_LONG).show();
         changed();
@@ -148,7 +167,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
     /** The window must not be used after this returns. */
     @Override public void surfaceDestroyed(SurfaceHolder holder) { hasWindow = false; rest(); loseWindow(); }
-    private void rest() { pause(paused || !hasWindow || !visible); lastTime = 0; }
+    private void rest() { boolean rests = paused || !hasWindow || !visible; pause(rests); if (game) { sense(!rests); if (rests) calm(); } lastTime = 0; }
 
     @Override protected void onStart() {
         super.onStart();
@@ -164,8 +183,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
             visible = false;
             clock.removeCallbacks(second);
             getSystemService(DisplayManager.class).unregisterDisplayListener(screens);
-            keys = arrows = triggers = 0;
-            send();
+            letGo();
             rest();
             writePlayed();
             arrangeScreens();
@@ -261,9 +279,9 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
     private void openMenu() {
         if (menuOpen || isFinishing()) return;
         menuOpen = true;
-        keys = arrows = triggers = stickX = stickY = 0;
-        press(0);
-        move(0, 0, 0, 0);
+        sounds.play(Sounds.Sound.SETTINGS);
+        stickX = stickY = 0;
+        letGo();
         takePicture();
         paused = settings.get(PlaySettings.Choice.PAUSES) == 0;
         rest();
@@ -271,6 +289,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
         menu.opened();
     }
     @Override public void back() {
+        sounds.play(Sounds.Sound.BACK);
         menuOpen = paused = false;
         arrangeScreens();
         rest();
@@ -429,9 +448,13 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
         filter.invalidate();
         int corner = settings.get(PlaySettings.Choice.CORNER);
         overlay.setLayoutParams(new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, (corner < 2 ? Gravity.TOP : Gravity.BOTTOM) | (corner % 2 == 0 ? Gravity.LEFT : Gravity.RIGHT)));
+        if (visible) sense(!paused && hasWindow);
         if (visible) { long t = lastTime; everySecond(); if (t == 0) lastTime = 0; }
     }
     /** A thin layer over the picture. Android lays it on top; the game does not know. */
+    @Override public Sounds sounds() { return sounds; }
+    private Sounds sounds;  // for the menu of a game
+
     private static final class Filter extends View {
         int kind;
         private final Paint paint = new Paint();
@@ -452,31 +475,43 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
         int code = e.getKeyCode();
         if (code == KeyEvent.KEYCODE_BACK || (!game && code == KeyEvent.KEYCODE_BUTTON_B)) {
-            if (!down && !e.isCanceled()) { if (!game) leave(); else if (menuOpen) back(); else openMenu(); }
+            if (!down && !e.isCanceled()) { if (!game) leave(); else if (menuOpen && menu != null && menu.waitsForKey()) menu.key(0); else if (menuOpen) back(); else openMenu(); }
             return true;
         }
         if (menuOpen && menu != null) {
             boolean ours = true;
-            if (code == KeyEvent.KEYCODE_BUTTON_A || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_DPAD_CENTER) { if (down && e.getRepeatCount() == 0) menu.press(); }
+            if (menu.waitsForKey() && isButton(code)) { if (down && e.getRepeatCount() == 0) menu.key(code); }
+            else if (code == KeyEvent.KEYCODE_BUTTON_A || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_DPAD_CENTER) { if (down && e.getRepeatCount() == 0) menu.press(); }
             else if (code == KeyEvent.KEYCODE_BUTTON_B) { if (down && e.getRepeatCount() == 0) back(); }
             else if (code == KeyEvent.KEYCODE_BUTTON_L1 || code == KeyEvent.KEYCODE_BUTTON_R1) { if (down && e.getRepeatCount() == 0) menu.turn(code == KeyEvent.KEYCODE_BUTTON_L1 ? -1 : 1); }
             else if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) { if (down) menu.move(0, code == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1); }
             else if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) { if (down) menu.move(code == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1, 0); }
-            else ours = button(code) != 0;
+            else ours = isButton(code);
             return ours || super.dispatchKeyEvent(e);
         }
-        int button = button(code);
-        if (button == 0) return super.dispatchKeyEvent(e);
+        if (!isButton(code)) return super.dispatchKeyEvent(e);
         if (down && e.getRepeatCount() > 0) return true;  // held since before the menu closed
-        if (game && settings.get(PlaySettings.Choice.BUTTONS) == 1) button = button == 0x8000 ? 0x4000 : button == 0x4000 ? 0x8000 : button == 0x2000 ? 0x1000 : button == 0x1000 ? 0x2000 : button;
-        keys = down ? keys | button : keys & ~button;
+        if (down) keys.add(code); else keys.remove(code);
+        lastPad = e.getDeviceId();
         send();
         return true;
     }
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
         if (!e.isFromSource(InputDevice.SOURCE_JOYSTICK) || e.getAction() != MotionEvent.ACTION_MOVE) return super.dispatchGenericMotionEvent(e);
         float x = e.getAxisValue(MotionEvent.AXIS_HAT_X), y = e.getAxisValue(MotionEvent.AXIS_HAT_Y);
+        java.util.Set<Integer> before = new java.util.HashSet<>(axes);
+        axes.clear();
+        if (x < -0.5f) axes.add(KeyEvent.KEYCODE_DPAD_LEFT);
+        if (x > 0.5f) axes.add(KeyEvent.KEYCODE_DPAD_RIGHT);
+        if (y < -0.5f) axes.add(KeyEvent.KEYCODE_DPAD_UP);
+        if (y > 0.5f) axes.add(KeyEvent.KEYCODE_DPAD_DOWN);
+        if (Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE)) > 0.4f) axes.add(KeyEvent.KEYCODE_BUTTON_L2);
+        if (Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS)) > 0.4f) axes.add(KeyEvent.KEYCODE_BUTTON_R2);
         if (menuOpen && menu != null) {
+            if (menu.waitsForKey()) {
+                for (int key : axes) if (!before.contains(key)) { menu.key(key); stickX = Math.round(x); stickY = Math.round(y); break; }
+                return true;
+            }
             x += e.getAxisValue(MotionEvent.AXIS_X);
             y += e.getAxisValue(MotionEvent.AXIS_Y);
             int nx = Math.abs(x) > 0.6f && Math.abs(x) >= Math.abs(y) ? (x > 0 ? 1 : -1) : 0, ny = Math.abs(y) > 0.6f && Math.abs(y) > Math.abs(x) ? (y > 0 ? 1 : -1) : 0;
@@ -484,43 +519,114 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
             stickX = nx; stickY = ny;
             return true;
         }
-        arrows = (x < -0.5f ? 0x800 : 0) | (x > 0.5f ? 0x400 : 0) | (y < -0.5f ? 0x200 : 0) | (y > 0.5f ? 0x100 : 0);
-        triggers = (Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE)) > 0.4f ? 0x80 : 0) | (Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS)) > 0.4f ? 0x40 : 0);
-        move(e.getAxisValue(MotionEvent.AXIS_X), -e.getAxisValue(MotionEvent.AXIS_Y), e.getAxisValue(MotionEvent.AXIS_Z), -e.getAxisValue(MotionEvent.AXIS_RZ));  // Android counts down as positive
+        float turn = settings.get(PlaySettings.Choice.CAMERA_X) == 1 ? -1 : 1, tilt = settings.get(PlaySettings.Choice.CAMERA_Y) == 1 ? -1 : 1;
+        move(e.getAxisValue(MotionEvent.AXIS_X), -e.getAxisValue(MotionEvent.AXIS_Y), turn * e.getAxisValue(MotionEvent.AXIS_Z), -tilt * e.getAxisValue(MotionEvent.AXIS_RZ));  // Android counts down as positive
         send();
         return true;
     }
     /** Nothing stays pressed when we cannot see the user's hands any more. */
     @Override public void onWindowFocusChanged(boolean has) {
         super.onWindowFocusChanged(has);
-        if (!has) { keys = arrows = triggers = 0; move(0, 0, 0, 0); send(); }
+        if (!has) letGo();
+    }
+    private void letGo() {
+        keys.clear();
+        axes.clear();
+        move(0, 0, 0, 0);
+        if (finger >= 0) { finger = -1; touch(lastX, lastY, false); }
+        send();
     }
     private void send() {
-        int all = keys | arrows | triggers;
+        int all = 0;
+        boolean blows = false;
+        for (java.util.Set<Integer> some : java.util.List.of(keys, axes)) for (int key : some) {
+            Buttons.Wii w = settings.buttons.of(key);
+            if (w == null) continue;
+            all |= w.bit;
+            blows |= w == Buttons.Wii.BLOW;
+        }
         press(all);
+        blow(blows);
         if ((all & PLUS_AND_MINUS) != PLUS_AND_MINUS) clock.removeCallbacks(held);
         else if (!clock.hasCallbacks(held)) clock.postDelayed(held, 1000);
     }
-    private static int button(int key) {
-        switch (key) {
-            case KeyEvent.KEYCODE_BUTTON_A: return 0x8000;
-            case KeyEvent.KEYCODE_BUTTON_B: return 0x4000;
-            case KeyEvent.KEYCODE_BUTTON_X: return 0x2000;
-            case KeyEvent.KEYCODE_BUTTON_Y: return 0x1000;
-            case KeyEvent.KEYCODE_DPAD_LEFT: return 0x800;
-            case KeyEvent.KEYCODE_DPAD_RIGHT: return 0x400;
-            case KeyEvent.KEYCODE_DPAD_UP: return 0x200;
-            case KeyEvent.KEYCODE_DPAD_DOWN: return 0x100;
-            case KeyEvent.KEYCODE_BUTTON_L2: return 0x80;
-            case KeyEvent.KEYCODE_BUTTON_R2: return 0x40;
-            case KeyEvent.KEYCODE_BUTTON_L1: return 0x20;
-            case KeyEvent.KEYCODE_BUTTON_R1: return 0x10;
-            case KeyEvent.KEYCODE_BUTTON_START: return 8;
-            case KeyEvent.KEYCODE_BUTTON_SELECT: return 4;
-            case KeyEvent.KEYCODE_BUTTON_THUMBR: return 0x20000;
-            case KeyEvent.KEYCODE_BUTTON_THUMBL: return 0x40000;
-            default: return 0;
+    private static boolean isButton(int key) { return KeyEvent.isGamepadButton(key) || key >= KeyEvent.KEYCODE_DPAD_UP && key <= KeyEvent.KEYCODE_DPAD_RIGHT; }
+
+    // --- how the device moves, and vibration ----------------------------------------------------------
+
+    private SensorManager sensors;
+    private HandlerThread sensing;
+    private int turned;
+    private boolean senses;
+    private static final int[] SENSES = {Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_GYROSCOPE, Sensor.TYPE_GAME_ROTATION_VECTOR};
+    private final SensorEventListener felt = new SensorEventListener() {
+        @Override public void onSensorChanged(SensorEvent e) {
+            for (int k = 0; k < SENSES.length; k++) if (SENSES[k] == e.sensor.getType()) feel(k, e.values[0], e.values[1], e.values[2], e.values.length > 3 ? e.values[3] : 0, turned, e.timestamp);
         }
+        @Override public void onAccuracyChanged(Sensor s, int a) { }
+    };
+    @Override public boolean canFeel() { return getSystemService(SensorManager.class).getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null; }
+    /** Only while the game runs: the sensors need a little battery. */
+    private void sense(boolean on) {
+        boolean wanted = settings.get(PlaySettings.Choice.MOTION) == 0;
+        on &= wanted && canFeel();
+        Display d = getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);  // the sensors count from this screen, wherever the game is
+        if (d != null) turned = d.getRotation();
+        if (on == senses) { if (!wanted) still(true); return; }
+        senses = on;
+        if (sensors == null) { sensors = getSystemService(SensorManager.class); sensing = new HandlerThread("sensors"); sensing.start(); }
+        if (on) for (int kind : SENSES) { Sensor s = sensors.getDefaultSensor(kind); if (s != null) sensors.registerListener(felt, s, 10_000, new Handler(sensing.getLooper())); }
+        else { sensors.unregisterListener(felt); still(!wanted); }
+    }
+    /** The motor of the gamepad in use, or the device's own. */
+    private Vibrator motor() {
+        InputDevice pad = lastPad < 0 ? null : InputDevice.getDevice(lastPad);
+        if (pad != null && pad.getVibratorManager().getVibratorIds().length > 0) return pad.getVibratorManager().getDefaultVibrator();
+        return getSystemService(VibratorManager.class).getDefaultVibrator();
+    }
+    private volatile int lastPad = -1;
+    private void shaking() {
+        VibrationAttributes forGames = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_MEDIA);
+        Vibrator now = null;
+        for (int v; (v = shake()) >= 0; ) {
+            if (v >> 8 == 0) { if (now != null) now.cancel(); continue; }
+            if (settings.get(PlaySettings.Choice.VIBRATION) == 1) continue;
+            now = motor();
+            if (now.hasVibrator()) now.vibrate(VibrationEffect.createOneShot(v >> 8, now.hasAmplitudeControl() ? Math.max(1, v & 255) : VibrationEffect.DEFAULT_AMPLITUDE), forGames);
+        }
+    }
+
+    // --- touch: the game's picture is the GamePad's screen --------------------------------------------
+
+    private float lastX, lastY;
+    private boolean touched(MotionEvent e) {
+        if (menuOpen || settings.get(PlaySettings.Choice.TOUCH) == 1) return false;
+        int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            float[] at = place(e.getX(), e.getY());
+            if (at == null) return false;  // on a black bar
+            finger = e.getPointerId(0);
+            touch(lastX = at[0], lastY = at[1], true);
+            return true;
+        }
+        int n = finger < 0 ? -1 : e.findPointerIndex(finger);
+        if (n < 0) return true;
+        boolean up = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_UP && e.getActionIndex() == n;
+        float[] at = place(e.getX(n), e.getY(n));
+        if (at != null) { lastX = at[0]; lastY = at[1]; }
+        touch(lastX, lastY, !up);
+        if (up) finger = -1;
+        return true;
+    }
+    /** Where that is in the game's picture, which is 16 wide and 9 high; or null: next to it. The same as present() in vulkan.cpp. */
+    private float[] place(float x, float y) {
+        float w = view.getWidth(), h = view.getHeight(), wide = w, high = h;
+        if (w <= 0 || h <= 0) return null;
+        int shape = settings.get(PlaySettings.Choice.SHAPE);
+        boolean bars = shape == 0;  // 1: pulled to the window's shape, 2: its edges are cut off
+        if (shape != 1) if (w * 9 > h * 16 == bars) wide = h * 16 / 9; else high = w * 9 / 16;
+        float px = (x - (w - wide) / 2) / wide, py = (y - (h - high) / 2) / high;
+        return px < 0 || px > 1 || py < 0 || py > 1 ? null : new float[] {px, py};
     }
     @Override protected void onDestroy() {
         super.onDestroy();

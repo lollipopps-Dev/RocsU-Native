@@ -505,10 +505,25 @@ static int drawAll(bool strict) {
     d.put(p); d.texture(p);
     for (int turn = 0; turn < 3; turn++) {
       if (turn) write(d.stage.mem, p);
+      if (turn == 1) d.stage.gpu->touched(p.address, 4096);  // the program says so, as it must
+      if (turn == 2) { const uint32_t swap[] = {header(OUR_SWAP, 1), 0}; CHECK(d.stage.gpu->run(swap, 2).empty()); }  // it does not: the next picture must still show it
       std::vector<Drawer::In8> in; std::vector<Check> right;
       for (int k = 0; k < 256; k++) { const uint32_t level = pick(2), x = pick(64 >> level), y = pick(64 >> level); in.push_back({asWhole(x), asWhole(y), 0, asWhole(level)}); right.push_back(checkOf(pointAt(p, level, 0, x, y), 0x10D, 0)); }
       d.row("a picture that changes, " + std::to_string(turn), in, right, [&](Asm& s) { s.look(LD, 0, 0, 0, {0, 1, 2, 3}, 3, {0, 1, 2, 3}, true); s.lookClause(); return R(3, 0); });
     }
+  }
+
+  // A large picture that does not change: it is read once, and then only looked at here and there.
+  {
+    Picture p = makePicture(Shape::Flat, 512, 512, 1, 1, 0x1A, 4, 0);
+    d.put(p); d.texture(p);
+    std::vector<Drawer::In8> in; std::vector<Check> right;
+    for (int k = 0; k < 256; k++) { const uint32_t x = pick(512), y = pick(512); in.push_back({asWhole(x), asWhole(y), 0, 0}); right.push_back(checkOf(pointAt(p, 0, 0, x, y), 0x1A, 0)); }
+    auto once = [&](const char* name) { d.row(name, in, right, [&](Asm& s) { s.look(LD, 0, 0, 0, {0, 1, 2, 3}, 3, {0, 1, 2, 3}, true); s.lookClause(); return R(3, 0); }); };
+    once("a large picture");
+    const uint64_t before = d.stage.gpu->looked;
+    for (int k = 0; k < 40; k++) { if (k % 4 == 3) { const uint32_t swap[] = {header(OUR_SWAP, 1), 0}; CHECK(d.stage.gpu->run(swap, 2).empty()); } once("a large picture again"); }
+    CHECK(d.stage.gpu->looked - before < 3u << 20);  // it has 1 MB. Reading it for every drawing would be 40
   }
 
   // The program draws a picture and then reads it. Then it writes over it.
@@ -522,7 +537,7 @@ static int drawAll(bool strict) {
     std::vector<Drawer::In8> in(256, {.5f, .5f});
     d.texture(p, {.order = {3, 2, 1, 0}});
     d.row("a picture that was drawn", in, all(.8, .003), [&](Asm& s) { s.look(READ, 0, 0, 0, {0, 1, 2, 3}, 3); s.lookClause(); return R(3, 0); });
-    write(d.stage.mem, p); d.texture(p);
+    write(d.stage.mem, p); d.stage.gpu->touched(p.address, 64 * 32 * 4); d.texture(p);
     d.row("something else in its place", in, std::vector<Check>(256, checkOf(pointAt(p, 0, 0, 32, 16), 0x1A, 0)), [&](Asm& s) { s.look(READ, 0, 0, 0, {0, 1, 2, 3}, 3); s.lookClause(); return R(3, 0); });
   }
 
@@ -564,10 +579,16 @@ static int drawAll(bool strict) {
     p.address = canvas; d.texture(p);
     // On the screen
     std::vector<uint8_t> seen; uint32_t w = 0, h = 0;
-    std::string e = d.stage.chip->show({canvas, WIDTH, d.stage.height, colorPixels(format)}, false, WIDTH, d.stage.height);
-    if (e.empty()) e = d.stage.chip->read(seen, w, h);
-    CHECK(e.empty() && w == WIDTH && h == d.stage.height);
-    if (!(format & 0x400)) for (uint32_t x = 0; x < 256; x++) for (uint32_t part = 0; part < 4; part++) CHECK(std::fabs(seen[4 * x + part] / 255.0 - std::clamp(kept(is[x][part], part), 0.0, 1.0)) <= close(part) + 0.004);
+    for (const bool srgb : {false, true}) {  // what the screen's buffer holds
+      std::string e = d.stage.chip->show({canvas, WIDTH, d.stage.height, colorPixels(format)}, false, WIDTH, d.stage.height, srgb);
+      if (e.empty()) e = d.stage.chip->read(seen, w, h);
+      CHECK(e.empty() && w == WIDTH && h == d.stage.height);
+      auto packed = [&](double v, uint32_t part) { v = std::clamp(v, 0.0, 1.0); return !srgb || part == 3 ? v : v <= 0.0031308 ? v * 12.92 : 1.055 * std::pow(v, 1 / 2.4) - 0.055; };
+      for (uint32_t x = 0; x < 256; x++) for (uint32_t part = 0; part < 4; part++) {
+        const double v = kept(is[x][part], part), c = close(part) + (format & 0x400 && part < 3 ? 0.005 : 0), it = seen[4 * x + part] / 255.0;
+        CHECK(it >= packed(v - c, part) - 0.005 && it <= packed(v + c, part) + 0.005);
+      }
+    }
     for (uint32_t row = 0; row < 3; row++) for (uint32_t part = 0; part < 4; part++) {
       if (row == 1 && !mixes) continue;
       std::vector<Drawer::In8> from; std::vector<Check> right;
@@ -694,7 +715,10 @@ static int targets(bool strict) {
     CHECK(readTextureRegisters(registers(p, v).data(), info).empty());
     for (int time = 0; time < 3; time++) {
       usual();
-      if (time == 2) { write(s.mem, p); drawn.clear(); }
+      if (time == 2) {  // all of its memory, also the bytes between the points. A change that leaves the first bytes of a part as they were is not seen: we do not know there how the part is laid out
+        for (uint32_t at = p.address; at < p.smaller + p.l.smallerSize; at += 4) { const uint32_t v = uint32_t(rnd()); memcpy(s.mem + at, &v, 4); }
+        write(s.mem, p); s.gpu->touched(p.address, 32u << 20); drawn.clear();
+      }
       else for (uint32_t n = 0; n < p.s.levels; n++) for (uint32_t z = 0; z < p.layers(n); z++) if (pick(2)) {
         const float value = float(1 + pick(250)) / 255;
         drawn[{n, z}] = value;

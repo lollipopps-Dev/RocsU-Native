@@ -62,8 +62,7 @@ Development focuses on one game at a time. More games will be considered once th
 - [x] **0.0.1** Translate and run a small homebrew test program (on Linux; not yet on a handheld)
 - [x] **0.0.2** First Android app, with game picker, build screen and log export
 - [x] **0.0.3** "Check game" report for Captain Toad: Treasure Tracker
-- [ ] **Next** Boot the game and draw its first frame
-- [ ] **Next** Reach the title screen and menu
+- [x] **0.0.9** Boot the game, draw it, reach its menu (seen on a Thor Max)
 - [ ] **Next** Play the first level with sound
 - [ ] **Next** Improve speed and stability
 
@@ -107,13 +106,14 @@ RocsU Native is an independent fan project. It is not affiliated with, endorsed 
 ## Credits
 
 - **Lollipopps-Dev**: creator and lead developer
+- **The app's music and sound effects**: made for RocsU Native by our own script, `scripts/make_sounds.py`. No recordings and nobody else's music
 - **Peanuts Native**: inspiration for the project, and for the home page: large game covers, tabs, views, settings as cards, and the second screen that explains them (no code copied)
 - **Cemu** and **decaf-emu**: open-source Wii U projects used for research. Our picture layouts are compared with both
 - **XenonRecomp**: research reference for PowerPC recompilation
 - **xbyak_aarch64** by Fujitsu (Apache-2.0): writes the ARM64 code
 - **puff** by Mark Adler, from zlib (zlib license): unpacks program files
 - **ZArchive** by Exzap (MIT-0): its description of the `.wua` format
-- **Cemu** (MPL-2.0): number tables for two PowerPC instructions, in `core/ppc/estimate.cpp`, and the code that finds the points of shuffled pictures, in `runtime/gfx/tiling.cpp`, the timing of sound, in `core/os/sound.cpp`, and the list of what a graphics state holds, in `core/os/gx2_state.h`. Its source also taught us how the Wii U's system functions and its graphics chip behave
+- **Cemu** (MPL-2.0): number tables for two PowerPC instructions, in `core/ppc/estimate.cpp`, and the code that finds the points of shuffled pictures, in `runtime/gfx/tiling.cpp`, the timing and mixing of sound, in `core/os/sound.cpp`, and the list of what a graphics state holds, in `core/os/gx2_state.h`. Its source also taught us how the Wii U's system functions and its graphics chip behave
 - **wut** by devkitPro (zlib license): its headers describe the system's data structures
 
 Details and licenses: [THIRD_PARTY.md](THIRD_PARTY.md).

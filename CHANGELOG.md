@@ -5,6 +5,158 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.14-b (build 31)
+
+**Turning the device, and vibration.** These were the two things that 0.0.14 still called "Not made yet".
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **Turning the device:** the game now feels how you turn and tilt your device, as a Wii U feels its GamePad. In games that use it, this moves the camera
+- **Vibration:** when a game makes the GamePad shake, your device or your controller shakes
+- Each has its own switch on the controls page in the menu: press Back in a game, then open the page with the gamepad sign. If the camera moves when you do not want it to, switch "Turning the device" off there
+- The sensors are only used while the game runs, not while it is paused
+
+**Tested:** on Linux, against directions that were read from a real Wii U GamePad (noted by the Cemu project). In an Android emulator on a PC: faked sensors reach the game with the right directions, and Android gets every vibration with the right length and strength.
+**Not tested:** a real device, and Captain Toad. We do not know yet how strong the vibration feels, or how much battery the sensors need.
+
+## 0.0.14 (build 30)
+
+**The things that only a Wii U has: touch, and blowing into the microphone.** And you can now choose every button yourself.
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **Touch:** the game's picture is now also the touch screen of the Wii U's GamePad. Tap or drag on it with a finger, on whichever screen the game is
+- **Blowing into the microphone:** some games want that. Hold a button instead: L3, which means pressing the left stick. You can choose another one. The game gets a wind noise that RocsU makes. Your device's own microphone is never used
+- **A new page for the controls:** press Back in a game and open the page with the gamepad sign. Select a Wii U button, then press the button that you want for it. You can also reverse the camera, switch touch off, and put everything back as it was
+- **Changed:** L3 now blows, so nothing presses the Wii U's left stick any more until you choose a button for it
+
+**Not made yet:** moving the camera by turning the device, and vibration. The page says so too. The second screen does not show the GamePad's own picture yet.
+
+**Tested:** on Linux, with a test program that is touched, dragged on and blown into. In an Android emulator on a PC: real taps and swipes land in the right place, and choosing a button works.
+**Not tested:** Captain Toad. We do not know yet whether its touch levels, such as level 3, can be finished.
+
+## 0.0.13-d (build 29)
+
+**About the short pause when a level starts,** and other moments with many new things at once.
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **RocsU remembers what a game needs to draw.** The log of 0.0.13-c showed it: the slowest picture at the start of a level took 272 ms, and 220 of them were waiting for shaders (small programs that draw something). Now RocsU keeps a list of them on your device, and gets them all ready in the background when the game starts. **This helps from the second time on:** the first run with this version makes the list, and so does the first visit to every new level
+- The list is made from your own game and never leaves your device. "Delete the build" deletes it too. If something in it is damaged, or the game crashed while it was used, RocsU makes a new one
+- **New in the log:** how many shaders were remembered, and whether a game uses dots for transparency. RocsU does not draw those dots yet, and until now it did not say so
+
+**Not repaired yet:** coins that become transparent from some viewpoints in Captain Toad. We do not know the reason yet. A photo of it helps. New textures at the start of a level, and files that the game reads, can still make single pictures late.
+
+**Tested:** on Linux. A second run has everything ready before it is needed, damaged lists are not used, and the picture is the same.
+**Not tested:** Captain Toad with this version, and how much shorter the pause gets on a handheld.
+
+## 0.0.13-c (build 28)
+
+**Only about the frame drops when something happens,** such as getting the diamond or pulling a plant. It also has the sound repair of 0.0.13-b.
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **New effects no longer stop the picture:** when something appears for the first time, the graphics chip's driver has to prepare a shader for it (a small program that draws something). Until now the whole picture waited for that. Now two helpers do it on the side. A new thing can be missing for a few pictures, and then it is there. Menus and effects over the whole screen still wait, so that nothing flickers
+- **More reserve:** Android makes the processor just fast enough for the time we ask for. We asked for 14 ms for each picture, of 16.7 ms that a smooth game has. Your log shows that the game used almost exactly that, so there was no room for anything extra. Now we ask for 11 ms. **This may use more battery.** Tell us if the device gets hotter
+- **Graphics memory is used again** and not asked for anew every time, which can take several milliseconds
+- **The kept shaders are saved in a quiet moment,** and not right after something new appeared
+- **New in the log:** the five slowest pictures of every part of the run, and what each of them waited for
+
+Please play the first level, get the diamond and pull a few plants. Then press Back and choose "Share log". Please also say: does it still drop at these moments? Is anything missing or flickering for a moment?
+
+**Tested:** on Linux, with a cube that appears in the middle of a run and whose shader takes 900 ms on purpose. Before, one picture stood still for more than 900 ms. Now no picture waits for it, and the cube is drawn correctly after that.
+**Not tested:** Captain Toad with this version, and how much smoother and how much hotter a handheld gets. Heavier scenes than the first level are not tested either. If drops remain, the new lines in the log say why.
+
+## 0.0.13-b (build 27)
+
+**Only about sound.** On a Thor Max, 0.0.13 did not repair the sound: you heard something for 1 or 2 seconds, then nothing for 15 to 20 seconds, then a short blurt. So our explanation in 0.0.13 was wrong, or only a small part of it. Sorry. Your log shows that the sound now arrives on time, so the silence was made inside RocsU's own sound code.
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **Music that is loaded bit by bit:** a long piece of music does not fit into a small memory. So a game loads it in blocks: while one block plays, it says "go on with that one next". From that moment, RocsU counted wrongly and read an empty part of the memory. Empty memory is silence. This is a mistake in RocsU, and it is corrected
+- **Jumping back:** when a piece of sound was due while the game was in the middle of a change, the music jumped back a little and could miss the end of a block. That is corrected, too
+- **Too many loud sounds at once:** your log shows that all sounds together reached up to 204% of the loudest that is possible. RocsU cut off everything above 100%, which crackles. Now it turns all of it down for a moment. RocsU also ignored how loud the game sets the TV and the GamePad as a whole, and now it listens
+- **New in the log:** how long it was silent although something played, the longest silence, and how many voices were in exactly this situation. If the sound is still not right, this shows where to look
+- **Still missing:** sound that a game plays only on the GamePad, and some sound effects such as the chorus
+
+Please play the first level again, press Back and choose "Share log". Please also say: does the music go on without stopping? Do jumps, gems and plants have their sound?
+
+**Coming next, in 0.0.13-c:** the frame rate that drops when you get the diamond or pull a plant.
+
+**Tested:** on Linux, with a new test program that plays music in blocks, as games do. The old version loses about 3 of 10 parts of it. This version loses nothing, not one of 67,000 samples.
+**Not tested:** Captain Toad with this version. The mistake is real and fits what you hear, but only your ears and the log can say if it was the only one.
+
+## 0.0.13 (build 26)
+
+**The sound that went on and off, the jitter and the slow first level.** On a Thor Max, 0.0.12 could be heard for the first time. But in the first level of Captain Toad: Treasure Tracker the sound kept going on and off, and the game made only about 29 pictures in a second. It needs 60.
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **Sound that goes on and off:** a game changes its sounds many times in a second, in a part of its own. When the game was busy, that part got its turn too late, and volumes slid past their goal: too loud, then silent. Now it gets its turn first, and a volume cannot slide too far any more. This fits your log well, but only your ears can confirm it
+- **Speed:** the drawing work is now shared by **two** cores of the processor. Before, one core did all of it and needed about 27 ms for a picture. A smooth game allows 16.7 ms
+- **Speed:** RocsU asks Android for the faster cores, and tells it after every picture how long the work took. Your device may use a bit more power while a game runs
+- **New: sound effects in the app.** Up, down, left, right, select, back, settings, on, off, start building, finished, something went wrong, an update and more: 21 sounds, each different, all made of stone, gems and drops of water
+- **New: lobby music.** RocsU's own tune, played on stones and gems in a cave. It stops when a game starts, and stays silent while you listen to something else. Both can be made quieter or switched off under "More"
+- **New in the log:** which part of the game is busy, which system functions it calls most, how often sound came late, and how fast the processor's cores run
+- **Still missing:** sound that a game plays only on the GamePad, one kind of shader that Captain Toad uses, and settings for frame rate and picture quality
+
+Please play the first level again, press Back and choose "Share log". Please also say: does the sound still go on and off? Is it smoother? Do you like the music?
+
+**Tested:** on Linux, with our own test programs. A new one keeps all three cores busy: without this change, its sound thread is late 299 times out of 300. The app was also tried in an Android emulator: the settings, the music starting and stopping, and one of our programs with its menu.
+**Not tested:** Captain Toad with this version, and how fast it is on a handheld. The app's music and sounds were measured, but not heard by a person yet.
+
+## 0.0.12 (build 25)
+
+**No sound, and jitter.** On a Thor Max, 0.0.11 made about 45 pictures in a second (0.0.10 made 29) with the right colors. But Captain Toad: Treasure Tracker was completely silent, although 0.0.11 promised sound. Sorry about that.
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **Sound: a mistake of ours is corrected.** RocsU gave a wrong answer when a game asked "may I change my sounds now?". A careful game then never starts a sound. This fits what happened, but we can only be sure when you hear it
+- **Less jitter:** the graphics chip's driver needs time for every new shader (a small program that draws something). RocsU now keeps the result for the next run. **The first run still stutters.** From the second run on, the same places should be smoother
+- **Speed:** 3D shapes that stay the same are now kept in the graphics chip's memory, and not prepared again for every picture. In our test scene, this part takes about 1 ms and not 3 ms
+- **New in the log:** how many sounds the game starts, and how loud they are at each step. If it is still silent, this shows where the sound gets lost
+- **Still missing:** sound that a game plays only on the GamePad, one kind of shader that Captain Toad uses, and settings for frame rate and picture quality
+
+Please play the same place **twice** (close the game in between), press Back and choose "Share log" after the second time. Please also say: do you hear anything? Is the second time smoother?
+
+**Tested:** on Linux, with our own test programs. One of them now starts its sounds as carefully as a game may do.
+**Not tested:** Captain Toad with this version, this version on a handheld, and how much the kept shaders help (our PC's graphics driver keeps nothing there).
+
+## 0.0.11 (build 24)
+
+**Sound**, and a big step for the speed. With 0.0.10 on a Thor Max, Captain Toad: Treasure Tracker made about 29 pictures in a second (it needs 60) and was silent.
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **New: sound.** Music and effects are unpacked, mixed and played, with the game's own echo and other effects. You hear what the TV would play. It stops when the game rests, and goes on when you plug in headphones
+- **Speed:** the game and the drawing now work **at the same time**, on two cores of the processor. Before, the game stood still while RocsU drew
+- **Speed:** less work for each drawing: settings that stay the same are not sent to the graphics chip again, and shapes are read faster
+- **New in the log:** how long the game and the graphics take, side by side; how loud the sound is; and how often sound came too late
+- **New test in "Test RocsU":** what sounds sound like
+- **Still missing:** sound that a game plays only on the GamePad (the log says if there is any), one kind of shader that Captain Toad uses, and settings for frame rate and picture quality
+
+Please play for a minute, press Back and choose "Share log". Please also say: do you hear music and effects? Do they crackle? Is it faster? Do the colors look right?
+
+**Tested:** on Linux, with our own test programs. The mixed sound is compared with our own calculation, sample by sample.
+**Not tested:** sound from a real speaker, Captain Toad with this version, and this version on a handheld. We do not know yet if it reaches full speed.
+
+## 0.0.10 (build 23)
+
+Captain Toad: Treasure Tracker can be **seen and played** on a Thor Max since 0.0.9-f: Lollipopps-Dev finished the first challenge. Two things were wrong: the colors, and the speed. This version works on both.
+
+**You do not need to build your games again** if you built them with 0.0.9-d, e or f.
+
+- **Colors:** a game can ask the console to change its finished picture to the kind of colors that a TV expects (sRGB). RocsU did not do that. Such a picture looks too dark, with too much contrast. Now it is done
+- **Speed:** RocsU read the whole memory of every picture again and again, many times for each picture on the screen, only to see if it had changed. Now it listens when the game says what it changed, and otherwise looks at small parts. In our test with one large picture, this reads less than a tenth of the memory
+- **Speed:** less waiting for the graphics chip when a game sends its work in many small parts
+- **New in the log:** where the time goes, for example game code, textures or waiting. With this we can find the next slow part
+- **Still missing:** sound
+
+Please play for a minute, press Back and choose "Share log". Please also say if the colors look right now, and if it is faster.
+
+**Tested:** on Linux, with our own test programs. The colors are compared with calculated pictures.
+**Not tested:** Captain Toad with this version, and this version on a handheld. We do not know yet how much faster it is, or if it reaches full speed.
+
 ## 0.0.9-f (build 22)
 
 With 0.0.9-e on a Thor Max, 83 of every 100 drawings of Captain Toad: Treasure Tracker were made (before: 14 of 100). The rest had one cause, and this version repairs it. There is also a menu inside the game now.

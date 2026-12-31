@@ -164,6 +164,24 @@ Not tested on a handheld. Still left out: geometry shaders, stream out, polygons
 memory for several pictures, one after the other, and an old picture was in the way of the new one. In 0.0.9-f the newest picture counts. Tested on Linux: a large and a small picture take turns in the same memory.
 The user also asked for a menu in the game (Back button): it is in 0.0.9-f. Frame rate, picture quality and frame generation are for later, as the user said, and so is putting a save backup back.
 
+**0.0.9-f on the Thor Max (2026-12-30, Captain Toad):** Tested by the user: the game is on the screen, the controls work, and the first challenge was finished. Failed: the colors (too much contrast)
+and the speed (it feels like a quarter of the right speed). Both are worked on in 0.0.10: the change to sRGB for the screen, and no more reading of all picture memory after every batch.
+**0.0.10 on the Thor Max (2026-12-30):** about 29 pictures in a second; 11,973 of 559,085 drawings left out. The user says: still too slow, and no sound. Nothing was said about the colors.
+One picture took 34 ms, one step after the other: game code 8, reading shapes 5, graphics commands 6.5, drawing 4, waiting for the chip 3, idle 5.5. It must be under 16.7.
+**0.0.11:** the graphics have their own thread, so these times overlap, and there is sound. Tested on Linux only.
+**0.0.11 on the Thor Max (2026-12-30):** about 45 pictures in a second, colors right. **Failed: completely silent.** It also jitters, and heavy scenes are slow; 30,513 of 1,012,470 drawings left out.
+**0.0.12** is therefore still about sound and speed: the answer of `AXUserIsProtected`, the driver's shaders kept between runs, and unchanged vertices kept in the chip's memory. Tested on Linux only. The steps after it move by one number.
+**0.0.12 on the Thor Max (2026-12-31):** sound is heard for the first time, and the first level can be played. **Failed:** in the level the sound goes on and off, and there are only about 29 pictures in a second.
+The game's thread needs about 17 ms for a picture and the graphics thread about 27 (startup: 17 in all). Kept shaders work, but were not the main brake. 10,226 of 1,901,745 drawings left out.
+**0.0.13:** the game's sound thread gets its turn first, volumes stop at their goal, the drawing is split over two threads (`runtime/gfx/relay.cpp`), and Android is told how long pictures take. The user also asked for
+sound effects and lobby music in the app. Tested on Linux only. The steps after it move by one number.
+**0.0.13 on the Thor Max (2026-12-31):** the frame rate is steady, except when something happens (getting a gem, pulling a plant). **Failed:** sound for 1 to 2 seconds, then 15 to 20 seconds of silence. The log: 17 to 20 ms for a picture, almost no late pieces of sound, no slide too far, up to 204% loud before cutting. The user asked for two more versions of 0.0.13:
+- **0.0.13-b, only sound:** places in packed sound that lie before the start they are counted from were read from empty memory, which made streamed music silent. A change of only the end or the loop no longer moves the place that plays. Also the volume of the whole TV and GamePad, and a limiter (`core/os/limiter.h`). Test: `tests/homebrew/stream.c`, no sample missing. Tested on Linux only.
+- **0.0.13-c, only frame drops:** ways of drawing (Vulkan pipelines) are prepared by two helper threads, graphics memory is used again, Android is asked for 11 ms instead of 14, and the log names the slowest pictures and their reasons. Test: `cube-later` in `tests/run_picture.sh`. Tested on Linux only. **Result on the Thor Max (2026-12-31):** the user says that the music is great. The pictures still drop a little when a level starts and when entering the water in level 2. Coins are transparent from some viewpoints: reason not known. 5 minutes used 1% of the battery, in the silent modes for performance and fan.
+- **0.0.13-d, starting a level:** of the slowest picture (272 ms), 220 ms were waiting for shaders. Translated shaders and ways of drawing are remembered for the next run and prepared when the game starts. Test: the runs `second`, `damaged` and `crashed` in `tests/run_picture.sh`. Tested on Linux only. Next suspects in the log: new textures (up to 46 ms in one picture) and reading files.
+- **0.0.14, what only a Wii U has:** touch on the game's picture, a microphone that hears a button of the user as blowing, and a page to choose every button. Tests: `pad_interpreter` and `pad_translated`. Tested on Linux and in an Android emulator, not on a device.
+- **0.0.14-b, motion and vibration:** Android's sensors become the GamePad's force, turning and axes; the program's vibration goes to the device or the controller. Tests: the same two, with directions that a real GamePad gave (Cemu's notes in `MotionSample.h`). Not tested on a device: on a handheld with a lid, the sensors may sit in the other half than the screen. Still missing: the compass, and the GamePad's own picture on the second screen (0.0.15).
+
 **Decided by the user (2026-12-30):** 0.0.9-f is the last small version of 0.0.9. If the first frame is not there by then, all the rest goes into 0.0.10, and 0.0.10 is only
 released when the game can be seen and moves with the controls.
 
@@ -176,23 +194,23 @@ released when the game can be seen and moves with the controls.
 | Step | Build | Pass if | Fail if |
 | --- | --- | --- | --- |
 | **0.0.11** 📱 | Sound | Menu music and effects play for 5 minutes at the right speed without constant crackling | Silent, wrong speed or constant crackling |
-| **0.0.12** 📱 | First level, touch input, saving | You finish the first level from start to star; the save is still there after a restart | Level cannot be finished, or save lost |
-| **0.0.13** 📱 | GamePad view on the second screen | The right picture on both screens, touch lands in the right place, still works after sleep and wake | Wrong screen, wrong touch or a crash |
+| **0.0.14** 📱 | First level, touch input, saving | You finish the first level from start to star; the save is still there after a restart | Level cannot be finished, or save lost |
+| **0.0.15** 📱 | GamePad view on the second screen | The right picture on both screens, touch lands in the right place, still works after sleep and wake | Wrong screen, wrong touch or a crash |
 
 ## Next: Improve speed and stability
 
 | Step | Build | Pass if | Fail if |
 | --- | --- | --- | --- |
-| **0.0.14** 📱 | Measure, then fix the slowest parts | 30 minutes in the first levels: no crash, 60 fps average on a second play, power use and slow frames compared with Cemu on the same Thor and published **even if we lose** | Crash, or below 60 fps |
+| **0.0.16** 📱 | Measure, then fix the slowest parts | 30 minutes in the first levels: no crash, 60 fps average on a second play, power use and slow frames compared with Cemu on the same Thor and published **even if we lose** | Crash, or below 60 fps |
 
 ## Next: Prove the goal
 
 | Step | Build | Pass if | Fail if |
 | --- | --- | --- | --- |
-| **0.0.15** 📱 | The slow game chosen in 0.0.0, taken to the same scene | Compared with Cemu in that scene: higher average frame rate, fewer slow frames **and** less battery used, in 3 runs out of 3 | Any of the three is not better. We publish the numbers either way |
+| **0.0.17** 📱 | The slow game chosen in 0.0.0, taken to the same scene | Compared with Cemu in that scene: higher average frame rate, fewer slow frames **and** less battery used, in 3 runs out of 3 | Any of the three is not better. We publish the numbers either way |
 
-0.0.15 is really a repeat of 0.0.3 to 0.0.14 for a harder game, and gets split into steps when we reach it.
-After 0.0.14 we also decide whether a public alpha is ready.
+0.0.17 is really a repeat of 0.0.3 to 0.0.16 for a harder game, and gets split into steps when we reach it.
+After 0.0.16 we also decide whether a public alpha is ready.
 
 ## Biggest risks
 
@@ -208,4 +226,4 @@ After 0.0.14 we also decide whether a public alpha is ready.
 | 8 | **Threads and timing** | Three cores and big-endian code cause rare freezes | Strict scheduling first; repeat tests |
 | 9 | **Android limits** | Rules on running generated code, memory and heat can change | Tested early, in 0.0.2-a |
 | 10 | **Legal** | Licenses can be mixed up, and Nintendo has acted against emulator projects | License table, no game files, no keys. Not legal advice |
-| 11 | **Little speed gain** | An emulator also reuses translated code after first use. The WatermelonU release notes say a CPU translator improvement did not change Captain Toad | Promise nothing; measure in 0.0.14 |
+| 11 | **Little speed gain** | An emulator also reuses translated code after first use. The WatermelonU release notes say a CPU translator improvement did not change Captain Toad | Promise nothing; measure in 0.0.16 |

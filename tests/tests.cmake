@@ -13,13 +13,13 @@ function(rocsu_test name)
   target_link_libraries(${name} rocsu)
   target_compile_options(${name} PRIVATE -Wall)
 endfunction()
-foreach(t test_ppc test_qemu test_loader test_savefile test_wua test_shader test_texture)
+foreach(t test_ppc test_qemu test_loader test_savefile test_wua test_shader test_texture test_speaker test_relay)
   rocsu_test(${t})
 endforeach()
 
 add_custom_command(OUTPUT ${HB}/hello.rpx ${HB}/hello.readrpl ${HB}/hello.expected
   COMMAND ${ROOT}/scripts/build_homebrew.sh ${HB}
-  DEPENDS tests/homebrew/hello.c tests/homebrew/cancel.S tests/homebrew/gaps.S tests/homebrew/system.c tests/homebrew/boot.c tests/homebrew/triangle.c tests/homebrew/cube.c tests/homebrew/textured.c tests/homebrew/states.c tests/homebrew/sound.c tests/homebrew/pad.c tests/homebrew/stage.h tests/shaders/cube.inc tests/shaders/textured.inc tests/homebrew/imports.s tests/homebrew/rpx.ld scripts/build_homebrew.sh)
+  DEPENDS tests/homebrew/hello.c tests/homebrew/cancel.S tests/homebrew/gaps.S tests/homebrew/system.c tests/homebrew/boot.c tests/homebrew/triangle.c tests/homebrew/cube.c tests/homebrew/textured.c tests/homebrew/states.c tests/homebrew/sound.c tests/homebrew/late.c tests/homebrew/stream.c tests/homebrew/mix.c tests/homebrew/pad.c tests/homebrew/stage.h tests/shaders/cube.inc tests/shaders/textured.inc tests/homebrew/imports.s tests/homebrew/rpx.ld scripts/build_homebrew.sh)
 add_custom_command(OUTPUT ${HB}/ppc_runner
   COMMAND ${CMAKE_COMMAND} -E make_directory ${HB}
   COMMAND powerpc-linux-gnu-gcc -O1 -static -no-pie -mcpu=750 -mno-altivec -Wl,--no-warnings ${ROOT}/tests/ppc_runner.c -o ${HB}/ppc_runner
@@ -39,9 +39,13 @@ add_test(NAME check_game COMMAND ${ROOT}/tests/run_homebrew.sh report ${HB} ${EM
 add_test(NAME cancel COMMAND ${ROOT}/tests/run_homebrew.sh cancel ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
 add_test(NAME system_interpreter COMMAND ${ROOT}/tests/run_system.sh slow ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
 add_test(NAME sound_interpreter COMMAND ${ROOT}/tests/run_sound.sh slow ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
+set_tests_properties(sound_interpreter PROPERTIES RUN_SERIAL TRUE LABELS realtime)  # it needs real time
+add_test(NAME speaker COMMAND test_speaker)
+add_test(NAME relay COMMAND test_relay)
+add_test(NAME mix_interpreter COMMAND ${ROOT}/tests/run_mix.sh slow ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
 add_test(NAME pad_interpreter COMMAND ${ROOT}/tests/run_pad.sh slow ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
 add_test(NAME boot_interpreter COMMAND ${ROOT}/tests/run_boot.sh slow ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
-foreach(p triangle cube textured states)
+foreach(p triangle again cube textured states)
   add_test(NAME draw_commands_interpreter_${p} COMMAND ${ROOT}/tests/run_drawing.sh ${p} slow ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
 endforeach()
 add_test(NAME homebrew_interpreter COMMAND ${ROOT}/tests/run_homebrew.sh slow ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
@@ -57,9 +61,11 @@ if(ARM64)
   add_test(NAME translator_relays COMMAND test_translator relays)
   add_test(NAME system_translated COMMAND ${ROOT}/tests/run_system.sh play ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
   add_test(NAME sound_translated COMMAND ${ROOT}/tests/run_sound.sh play ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
+  set_tests_properties(sound_translated PROPERTIES RUN_SERIAL TRUE LABELS realtime)
+  add_test(NAME mix_translated COMMAND ${ROOT}/tests/run_mix.sh play ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
   add_test(NAME pad_translated COMMAND ${ROOT}/tests/run_pad.sh play ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
   add_test(NAME boot_translated COMMAND ${ROOT}/tests/run_boot.sh play ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
-  foreach(p triangle cube textured states)
+  foreach(p triangle again cube textured states)
     add_test(NAME draw_commands_translated_${p} COMMAND ${ROOT}/tests/run_drawing.sh ${p} play ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
   endforeach()
   add_test(NAME homebrew_translated COMMAND ${ROOT}/tests/run_homebrew.sh play ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)

@@ -1,7 +1,13 @@
 /* Three lit cubes that turn, and then a still picture that must look exactly like tests/make_cube.py. Its shaders are made by LLVM's compiler from
-   tests/shaders/cube.h and get their numbers in both ways a Wii U has: two cubes from uniform registers, one from uniform blocks. No Nintendo code. WRONG is a planted mistake. */
+   tests/shaders/cube.h and get their numbers in both ways a Wii U has: two cubes from uniform registers, one from uniform blocks. No Nintendo code. WRONG is a planted mistake.
+   LATER: one cube appears in the middle of the run, as when something happens in a game. */
 #include "stage.h"
 #include "../shaders/cube.inc"
+#ifdef LATER
+#define PICTURES 480  /* enough time for its shaders, even on a very busy machine */
+#else
+#define PICTURES 180
+#endif
 
 static u32 fetchShader[8], vertexShader[2][0x134 / 4], pixelShader[2][0xE8 / 4];
 static u8 fetchCode[256] __attribute__((aligned(256)));
@@ -38,6 +44,9 @@ static void draw(int picture) {
   GX2SetVertexShader(vertexShader[0]); GX2SetPixelShader(pixelShader[0]);
   GX2SetVertexUniformReg(0, 64, forVertex); GX2SetPixelUniformReg(0, 32, forPixel); GX2SetPixelUniformReg(32, 32, forPixel[8]);
   GX2SetAttribBuffer(1, 32, 16, copies); GX2DrawEx(4, 36, 0, 2);
+#ifdef LATER
+  if (picture < 60) { show(); return; }  /* the third cube comes later, and its shaders are new then */
+#endif
   /* the third with blocks */
   u32 (*b)[2][32] = blocks[picture];
   for (int k = 0; k < 64; k++) { b[0][k / 32][k % 32] = LE(((u32*)forVertex)[k]); b[1][k / 32][k % 32] = LE(((u32*)forPixel)[k]); }
@@ -64,7 +73,7 @@ int start(void) {
   }
   makeCube();
   GX2Invalidate(0x42, fetchCode, sizeof fetchCode); GX2Invalidate(0x42, code, sizeof code); GX2Invalidate(0x40, cube, sizeof cube); GX2Invalidate(0x40, copies, sizeof copies);
-  for (int n = 0; n < 180; n++) {
+  for (int n = 0; n < PICTURES; n++) {
     const f32 t = n < 120 ? n / 120.f : 0, s = wave(t), c = wave(t + .25f);
     f32 (*m)[4] = forVertex;
     m[0][0] = n < 120 ? c : 1; m[0][2] = s; m[2][0] = -s; m[2][2] = n < 120 ? c : 1;
@@ -73,5 +82,5 @@ int start(void) {
 #endif
     draw(n < 120 ? n : 120);
   }
-  finish(180);
+  finish(PICTURES);
 }

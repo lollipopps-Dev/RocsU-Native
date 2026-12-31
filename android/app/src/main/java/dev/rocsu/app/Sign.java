@@ -9,7 +9,7 @@ import android.graphics.drawable.Drawable;
 
 /** The small pictures on cards. All drawn by us, on a field of 24 x 24, with the straight lines and cut corners of the rest. */
 class Sign extends Drawable {
-    enum Kind { BUILD, CHECK, ROCK, FILES, LOG, FOLDERS, UPDATE, CLOCK, SCREENS, DEVICE, PICTURE, PROGRAMS, ABOUT, GAUGE, PAD, SLIDERS, PAUSE, STOP, PLAY, SAVE }
+    enum Kind { BUILD, CHECK, ROCK, FILES, LOG, FOLDERS, UPDATE, CLOCK, SCREENS, DEVICE, PICTURE, PROGRAMS, ABOUT, GAUGE, PAD, SLIDERS, PAUSE, STOP, PLAY, SAVE, SOUND, MUSIC }
     private static final String[] LINES = {  // lines: x y x y ...; a "z" closes a shape
         "4 9 9 4 16 4 13 7 15 9 12 12 9 9 7 11z 12 11 20 19 18 21 10 13",
         "4 6 6 8 9 4;12 6 20 6;4 13 6 15 9 11;12 13 20 13;5 19 8 19;12 19 20 19",
@@ -30,7 +30,9 @@ class Sign extends Drawable {
         "8 5 8 19;16 5 16 19",
         "7 5 19 5 19 17 17 19 5 19 5 7z",
         "8 4 19 12 8 20z",
-        "4 4 17 4 20 7 20 20 4 20z;8 4 8 9 15 9 15 4;8 20 8 14 16 14 16 20"};
+        "4 4 17 4 20 7 20 20 4 20z;8 4 8 9 15 9 15 4;8 20 8 14 16 14 16 20",
+        "3 9 7 9 12 4 12 20 7 15 3 15z;15 9 17 12 15 15;18 6 21 12 18 18",
+        "9 18 9 5 20 3 20 16;9 9 20 7;4 18 6 15 9 15 9 18 7 21 5 21z;15 16 17 13 20 13 20 16 18 19 16 19z"};
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final int size;

@@ -24,6 +24,8 @@ import java.util.function.Supplier;
 class GameMenu extends FrameLayout {
     /** What the menu shows and does. The texts are asked for again whenever something may have changed. */
     interface Host {
+        boolean canFeel();  // how the device is turned
+        Sounds sounds();
         void back(); void pause(); void arrange(); void backUp(); void share(); void stop();
         boolean paused();
         String title(); String session(); String total(); String lastTime(); String speed(); String power(); String skipped(); String saves(); String lastBackup(); String controllers(); String arrangement();
@@ -105,7 +107,7 @@ class GameMenu extends FrameLayout {
             v.setScaleType(ImageView.ScaleType.CENTER);
             v.setBackground(new Look.Tab(dp(7), dp(3)));
             v.setContentDescription(NAMES[k]);
-            v.setOnClickListener(x -> show(n));
+            v.setOnClickListener(x -> { host.sounds().play(Sounds.Sound.VIEW); show(n); });
             tabs[k] = v;
             bar.addView(v, new LinearLayout.LayoutParams(0, dp(48), 1));
         }
@@ -146,12 +148,12 @@ class GameMenu extends FrameLayout {
         TextView t = Look.text(c, name, 15, gold ? 700 : 500, gold ? Look.INK : Look.QUARTZ);
         t.setPadding(dp(9), 0, 0, 0);
         v.addView(t, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
-        v.setOnClickListener(x -> { if (what != null) { if (!name.startsWith("Stop")) calm(); what.run(); } });
+        v.setOnClickListener(x -> { host.sounds().play(Sounds.Sound.SELECT); if (what != null) { if (!name.startsWith("Stop")) calm(); what.run(); } });
         to.addView(v, below(actions.isEmpty() ? low ? 6 : 10 : low ? 4 : 6));
         actions.add(v);
         return v;
     }
-    private void calm() { sure = false; note.setVisibility(GONE); refresh(); }
+    private void calm() { asked = null; sure = false; note.setVisibility(GONE); refresh(); }
 
     /** One line of the page: a name and how it is. With `next`, pressing it takes the next choice. */
     private void row(String name, Supplier<String> now, Runnable next) {
@@ -167,17 +169,27 @@ class GameMenu extends FrameLayout {
         if (next != null) {
             v.setPadding(dp(11), dp(4), dp(11), dp(4));
             v.setBackground(new Look.Cut(dp(9), dp(3), 0x1FFFFFFF, 0x4DFFFFFF, Look.GOLD));
-            v.setOnClickListener(x -> { calm(); next.run(); host.changed(); refresh(); });
+            v.setOnClickListener(x -> { host.sounds().play(Sounds.Sound.ON); calm(); next.run(); host.changed(); refresh(); });
             rows.add(v);
         }
         live.add(() -> s.setText(now.get()));
         page.addView(v, below(next == null ? 0 : 6));
     }
     private void choice(String name, PlaySettings.Choice of) { row(name, () -> host.settings().text(of), () -> host.settings().next(of)); }
+    private Buttons.Wii asked;  // the next button of the gamepad is for this one
+    private void button(Buttons.Wii w) { row(w.text, () -> asked == w ? "Press a button..." : host.settings().buttons.text(w), () -> { asked = w; say("Press the button that you want for this. Back: change nothing."); }); }
+    boolean waitsForKey() { return asked != null; }
+    /** 0: nothing changes. */
+    void key(int code) {
+        if (code != 0) host.settings().buttons.set(asked, code);
+        host.sounds().play(code != 0 ? Sounds.Sound.ON : Sounds.Sound.BACK);
+        calm();
+    }
     private void part(String name) { page.addView(Look.text(getContext(), name, 15, 700, Look.QUARTZ), below(page.getChildCount() == 0 ? 6 : 14)); }
     private void words(String s) { page.addView(Look.text(getContext(), s, 13, 400, Look.HAZE), below(8)); }
 
     void show(int n) {
+        asked = null;
         open = n;
         boolean onRow = rows.contains(chosen);
         page.removeAllViews();
@@ -223,10 +235,21 @@ class GameMenu extends FrameLayout {
         } else if (n == 3) {
             part("Connected");
             row("Controllers", host::controllers, null);
+            part("Only on a Wii U");
+            choice("Touch the game's picture", PlaySettings.Choice.TOUCH);
+            button(Buttons.Wii.BLOW);
+            if (host.canFeel()) choice("Turning the device", PlaySettings.Choice.MOTION); else row("Turning the device", () -> "No sensor", null);
+            choice("Vibration", PlaySettings.Choice.VIBRATION);
+            words("The game's picture is also the GamePad's touch screen: tap or drag on it with a finger. Some games want you to blow into the microphone. Hold that button instead.");
+            part("Camera (right stick)");
+            choice("Left and right", PlaySettings.Choice.CAMERA_X);
+            choice("Up and down", PlaySettings.Choice.CAMERA_Y);
             part("Buttons");
-            choice("A, B, X and Y", PlaySettings.Choice.BUTTONS);
+            row("A, B, X and Y", () -> host.settings().text(PlaySettings.Choice.BUTTONS), () -> { host.settings().next(PlaySettings.Choice.BUTTONS); host.settings().buttons.reset(); });
+            for (Buttons.Wii w : Buttons.Wii.values()) if (w != Buttons.Wii.BLOW) button(w);
+            row("All buttons as at the beginning", () -> "Reset", () -> host.settings().buttons.reset());
             choice("Holding + and \u2212", PlaySettings.Choice.HOLD);
-            words("If A and B feel the wrong way round, change the first one.");
+            words("Left: the button on a Wii U. Right: yours. Select one, and then press the button that you want for it. If another one had it, the two change places.");
         } else {
             choice("When it opens", PlaySettings.Choice.PAUSES);
             choice("Lower screen in a game", PlaySettings.Choice.IDLE);
@@ -252,7 +275,7 @@ class GameMenu extends FrameLayout {
     // --- the gamepad --------------------------------------------------------------------------------
 
     void press() { if (chosen != null) chosen.performClick(); }
-    void turn(int by) { calm(); choose(tabs[(open + by + tabs.length) % tabs.length]); show((open + by + tabs.length) % tabs.length); }
+    void turn(int by) { calm(); host.sounds().play(by < 0 ? Sounds.Sound.PREVIOUS : Sounds.Sound.NEXT); choose(tabs[(open + by + tabs.length) % tabs.length]); show((open + by + tabs.length) % tabs.length); }
     private void choose(View v) {
         if (chosen != null) chosen.setActivated(false);
         chosen = v;
@@ -278,7 +301,7 @@ class GameMenu extends FrameLayout {
             long cost = Math.max(0, ahead) + 2 * side;
             if (cost < least) { least = cost; best = v; }
         }
-        if (best != null) choose(best);
+        if (best != null) { host.sounds().play(x > 0 ? Sounds.Sound.RIGHT : x < 0 ? Sounds.Sound.LEFT : y > 0 ? Sounds.Sound.DOWN : Sounds.Sound.UP); choose(best); }
         else if (y != 0) scroll.smoothScrollBy(0, y * dp(90));  // a page with nothing to select can still be read
     }
     private Rect place(View v) {

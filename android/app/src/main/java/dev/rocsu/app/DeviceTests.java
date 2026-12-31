@@ -64,6 +64,13 @@ class DeviceTests {
             for (int n = 0; n < 10; n++) same(start("rocsu-cli", "play", sound, build.getPath(), "messages", "shuffle=" + n), "sound.expected");
             return "10 runs, all the same";
         });
+        test("What sounds sound like, 3 runs", () -> {
+            String mix = new File(files, "mix.rpx").getPath();
+            File build = new File(work, "mix.rocsu");
+            start("rocsu-cli", "build", mix, build.getPath());
+            for (int n = 0; n < 3; n++) same(start("rocsu-cli", "play", mix, build.getPath(), "messages", "shuffle=" + n), "mix.expected");
+            return "3 runs, all the same";
+        });
         test("Start like a game, 10 times", () -> {
             String boot = new File(files, "boot.rpx").getPath();
             File build = new File(work, "boot.rocsu"), game = new File(work, "boot");

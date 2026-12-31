@@ -37,6 +37,8 @@ struct Thread {
   const char* waitsFor = "";
   uint64_t wakeAt = 0;          // or after this time. 0: never
   uint64_t order = 0;           // who became ready first
+  uint64_t urgent = 0;          // it belongs to the sound: until this time, it goes on before the others get a turn
+  size_t number = 0;            // of its place in System::busy
   bool ready() const { return !waiting && !done && suspended == 0; }
 };
 
@@ -59,11 +61,25 @@ class System {
   gfx::Renderer* renderer = nullptr;  // makes the pictures. Without one, a program that draws stops at GX2Init
   Pad* pad = nullptr;           // the user's hands. Without them, nobody touches the GamePad
   bool skipDraws = false;       // leave out what we cannot draw yet, and write it down, instead of stopping
+  bool doubts = false;          // for tests: the graphics check what they have kept
   std::function<void(const std::string&)> firstSkip;
   std::function<void(Graphics&)> graphicsStarted;
   // The program rests, and its clock stands still, until pause(false). Any thread may call this.
   void pause(bool on) { { std::lock_guard hold(restLock_); pause_ = on; } rest_.notify_all(); }
   bool paused() const { return pause_; }
+  std::function<void(const int16_t*, uint32_t)> speaker;  // gets the finished sound for the TV: left and right, 48000 times in a second
+  // For the log: how far the sound comes, since somebody set these to 0. Voices that started, the most at a time that play or wait for the end of a change,
+  // how often the program was told that something is being changed, and the loudest sample in the sound data, after the voices' volume, and all together.
+  struct SoundCounts { std::atomic<uint32_t> started, playing, waiting, busy, data, voices, mixed;
+    // For every playing voice and piece of sound: all of them, those that repeat, with nothing but zeros in their data, with volume 0, and those whose place is before
+    // the start that the program counts from. Then pieces in which something played but nothing could be heard, and the most of them in a row.
+    std::atomic<uint32_t> voicePieces, repeating, zeros, noVolume, below, silent, silentInARow, limited; } soundCounts{};
+  uint32_t silentNow = 0;                                 // so many silent pieces until now
+  // For the log as well: slides of the volume that went too far, pieces of sound that began more than 3 ms late, and pieces left out.
+  std::atomic<uint32_t> slidTooFar{0}, latePieces{0}, lostPieces{0};
+  struct Busy { std::atomic<uint32_t> thread, core; std::atomic<int32_t> priority; std::atomic<uint64_t> ticks; } busy[32]{};  // the time of each thread, in Timing::ticks
+  std::string mostCalled(double pictures);                // since the last time: the functions that the program calls most
+  std::atomic<uint32_t> loudest[2] = {};                  // of the TV and the GamePad since somebody set this to 0. The most is 32768
   std::function<std::string()> whileResting;  // called by the program's thread, several times a second, while the program rests
   void tellThreads() { tell_ = true; }  // writes down soon what every thread waits for. Any thread may call this
   std::string play();           // runs the program to its end. Returns an error text, or ""
@@ -80,6 +96,7 @@ class System {
   int exitCode() const { return exitCode_; }
   unsigned messageCount() const { return messageCount_; }
   const std::vector<std::string>& stubs() const { return stubs_; }
+  std::function<void(const char*)> firstStub;                 // hears about each of them when it is used for the first time
 
   // --- for the system functions -----------------------------------------------------------------
   uint8_t* const mem;
@@ -88,6 +105,8 @@ class System {
   void fail(const std::string& why) { if (error_.empty()) error_ = why; }
   void exit(int code) { exited_ = true; exitCode_ = code; }
   bool range(uint32_t a, uint64_t size) { if (a + size <= 1ull << 32) return true; fail("a memory function got a size that is too large"); return false; }
+  void graphicsNews(bool all);                     // an error of the thread for graphics is our error. all: when it has done everything so far
+  void touched(uint32_t address, uint64_t bytes);  // this memory has changed, and the graphics chip should see it
   void message(const std::string& s);
   std::string text(uint32_t a, size_t most = 4096) const;
 
@@ -138,6 +157,7 @@ class System {
   uint32_t savePath = 0;
   uint64_t nextPad = 0;
   uint32_t lastButtons = 0;     // what the program saw at its last look
+  struct Mic { bool ready = false, open = false; uint32_t samples = 0, size = 0, read = 0, write = 0, state[9] = {}, random = 1; float low = 0; uint64_t since = 0; } mic;
   std::shared_ptr<Graphics> gx2;                         // after GX2Init
   std::shared_ptr<Sound> sound;                          // after AXInit
   bool homeSign = false;        // the "no HOME menu" sign is on
@@ -176,6 +196,9 @@ class System {
   static constexpr size_t TRAIL = 48;
   struct Step { std::atomic<uint32_t> function{0}, from{0}, thread{0}, times{0}; };  // also read by the thread that watches for a freeze
   Step trail_[TRAIL];
+  static constexpr size_t COUNTED = 4096;
+  std::atomic<uint32_t> recent_[COUNTED] = {}; // calls since the last mostCalled()
+  Thread* running_ = nullptr;
   std::vector<uint64_t> count_;                // calls of each function
   std::string until_;
   uint32_t mostSeconds_ = 0;

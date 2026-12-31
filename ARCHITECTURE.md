@@ -104,7 +104,11 @@ How it works now: one host thread plays all three cores. The cores take turns. A
 - `core/os/gx2.cpp`: GX2 functions write the same kind of command packets as the console into a list. `runtime/gfx/gpu.cpp` reads that
   list, keeps the chip's registers and describes each draw; `runtime/gfx/vulkan.cpp` draws it. So display lists work by themselves, and a
   second "renderer" that only writes down the draws lets ARM64 and PC be compared without a graphics chip.
-- Everything runs on one thread for now, and every step waits for the one before it. A separate thread and finer waiting are for speed, later.
+- The program and the graphics run at the same time. The program's thread only writes commands and hands them over as numbered lists (`Graphics::submit`); the graphics thread carries them out in order.
+  A finished picture counts as shown only when its list is done, and `GX2DrawDone` waits for its list, so a program never sees memory change too early. News about changed memory (`System::touched`) waits in the same lists.
+  A program can be at most two pictures ahead.
+- A third thread talks to Vulkan (`runtime/gfx/relay.cpp`). `gpu.cpp` puts finished jobs in a row, and everything a job needs is in it: this thread never looks at the program's memory. It may be one picture behind.
+  An error therefore comes later than the drawing that caused it; what may be left out is left out there. `settle()` waits until everything is done.
 - Anything the renderer does not know stops the program with its name. It never draws something else instead.
 - Vulkan 1.3 is needed. A program that draws runs on its own screen (`GameActivity`), in its own Android process, so a crash cannot close the app.
 - **Shaders** are the small programs that run on the graphics chip. `runtime/gfx/shader.cpp` translates the console's (Latte, a relative of AMD's R700)
@@ -118,14 +122,24 @@ How it works now: one host thread plays all three cores. The cores take turns. A
   first use (saving them for the next start comes later). Expect stutter on a first play.
 - **Texture layout ("tiling"):** Wii U textures are shuffled in memory. `runtime/gfx/tiling.cpp` (adapted from Cemu, MPL-2.0) knows where every point is;
   `scripts/compare_tiling.sh` compares it with Cemu and decaf-emu. `texture.cpp` turns the chip's registers and the shuffled memory into plain pictures for Vulkan.
-- **When a texture changes:** after each batch of commands, a quick fingerprint of its memory says whether it must be read again. This is simple and safe, and
-  not fast yet: speed comes after correct pictures.
+- **When memory changes:** a program must tell the console when it has written something for the graphics chip (`DCFlushRange`, `GX2Invalidate`). We listen to that and read
+  the memory again then. In between, 64 small places of each picture are looked at once per picture on the screen, and all of it about once a second, in case we missed something.
+- **Colors for the screen:** the program says if the TV gets sRGB. If the finished picture is not sRGB itself, its numbers are changed on the way, as the console does.
 - **Parts of pictures:** a game can paint on one size or one layer of a picture. Each of them is a picture of its own for us, named by its address (`partOf`). When a shader reads the whole
   picture, the drawn parts are copied into it first, but only those that changed.
-- **Controls:** Android's buttons and sticks go into `core/os/pad.h` from the screen's thread. The game reads them there as the Wii U's GamePad. A press that is shorter than the game's checks still counts once.
+- **Controls:** Android's buttons and sticks go into `core/os/pad.h` from the screen's thread. The game reads them there as the Wii U's GamePad. A press that is shorter than the game's checks still counts once. A finger on the picture becomes a place on the GamePad's touch screen; the last place stays, as on the console. The microphone hears silence, or a noise made by us while the user holds the button for blowing. Android's motion sensors are turned into the GamePad's axes in `Pad::feel` (its y axis points down), and vibration comes back as a line of bits, 120 for a second, that the app's own thread hands to the motor.
 - **Graphics states:** a game keeps several sets of settings in its memory. While one is in use, `gpu.cpp` writes every changed register into it, as the console's chip does.
 - **What we cannot draw yet** ends the run with its name. For real games, the option `skip` leaves it out instead, counts it, and lists it at the end: nothing is hidden.
-- **Sound:** `core/os/sound.cpp` has its own thread of the console, which makes a piece of sound every 3 ms, moves voices on and calls the program. It does not mix or play yet.
+- **Kept shapes:** `Gpu::mesh` gives vertices and indices that stay the same a number, and the renderer keeps them in the chip's memory. They are made again when the program says that it changed that memory; a few times in a second we also look ourselves.
+  With `graphics=checked`, every kept shape is made again and compared.
+- **Kept shaders:** the driver's finished shaders are saved next to the build (`<build>.gpu`), with a fingerprint against damage. They stay on the device.
+- **The sound thread goes first:** a thread that is woken by the sound (and one woken by that thread) gets turns until it waits again, for at most 2 ms. Pieces of sound are at least 1.7 ms apart, as in Cemu, so that the program can answer in between.
+- **The app's own sounds** come from `scripts/make_sounds.py`: sine waves and noise, no recordings. `Sounds.java` plays them.
+- **Sound:** `core/os/sound.cpp` has its own thread of the console, which makes a piece of sound every 3 ms, moves voices on and calls the program. It unpacks, resamples, filters and mixes them (32,000 samples in a second), runs the program's effects one piece later as on the console, and makes 48,000 samples in a second.
+  A program may count the places of a voice from any block of its sound, also from one that comes later. Places are therefore turned into places from the start of memory before they are used (`fromBelow`).
+  `core/os/speaker.h` keeps 50 ms of finished sound waiting for the device's speaker, and plays it up to half a percent faster or slower to keep that amount. The app plays it with Android's AAudio. Only the TV's sound is played.
+- **New ways of drawing** (Vulkan pipelines) are prepared by two helper threads, because a driver can need many milliseconds for one. Until one is ready, a drawing with a depth test, on a picture that the program also drew on in the last picture, is left out. Everything else waits (`comesAgain` in `vulkan.cpp`). Tests that compare pictures wait always.
+- **Notes for the next run** (`notes.h`): translated shaders in `<build>.gpu.shaders`, and all ways of drawing in `<build>.gpu.ways`. The next run prepares them all in the background, after whatever is needed at once. The files are only right for the same source files (CMake makes a fingerprint), every piece has a check number, and a run that dies while it tries the ways out loses them, so a crash cannot come again and again. They are made from the game and stay on the device.
 - **Reading what was drawn:** a drawing stays in the graphics chip's memory. If a program reads that place as a texture, it gets the drawing, as long as the
   console's memory there has not changed. Reading it in another size or format is refused by name for now.
 

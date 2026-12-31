@@ -3,15 +3,63 @@
 #include "gx2.h"
 #include "gx2_state.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
+#include "../timing.h"
 #include "../../runtime/gfx/registers.h"
 #include "../../runtime/gfx/tiling.h"
 #include "system.h"
 
 namespace rocsu {
 using namespace gfx;
+
+// --- the thread for graphics -----------------------------------------------------------------------
+
+void Graphics::work() {
+  Timing::lane = 1;
+  if (Timing::begins) Timing::begins();
+  Timing::change(Work::Idle);
+  std::unique_lock hold(lock_);
+  for (;;) {
+    more_.wait(hold, [this] { return stop_ || !lists_.empty(); });
+    if (lists_.empty()) return;
+    const std::vector<uint32_t> list = std::move(lists_.front());
+    lists_.pop_front();
+    hold.unlock();
+    Timing::here();
+    if (late) std::this_thread::sleep_for(std::chrono::milliseconds(late));
+    std::string e;
+    if (!failed_) e = gpu.run(list.data(), list.size());  // after an error the run is over, and nothing is drawn any more
+    hold.lock();
+    if (!e.empty()) error_ = e, failed_ = true;
+    done_.fetch_add(1, std::memory_order_release);
+    less_.notify_all();
+  }
+}
+uint64_t Graphics::submit(std::vector<uint32_t>&& commands) {
+  {
+    std::lock_guard hold(lock_);
+    lists_.push_back(std::move(commands));
+    submitted_++;
+  }
+  more_.notify_one();
+  return submitted_;
+}
+void Graphics::waitForAll() {
+  const Doing doing(Work::Chip);
+  std::unique_lock hold(lock_);
+  less_.wait(hold, [this] { return done_ >= submitted_; });
+}
+std::string Graphics::error() { std::lock_guard hold(lock_); return error_; }
+std::string Graphics::stop() {
+  { std::lock_guard hold(lock_); stop_ = true; }
+  more_.notify_one();
+  if (worker_.joinable()) worker_.join();
+  return error();
+}
+
 namespace {
 
 // --- arguments and commands ------------------------------------------------------------------------
@@ -26,8 +74,10 @@ void flush(System& o) {
   if (!o.gx2 || o.gx2->list.empty()) return;
   std::vector<uint32_t> list;
   list.swap(o.gx2->list);
-  if (std::string e = o.gx2->gpu.run(list.data(), list.size()); !e.empty()) o.fail(e);
+  o.gx2->submit(std::move(list));
 }
+void finishAll(System& o) { flush(o); if (o.gx2) o.gx2->waitForAll(); }  // for things that the program can see at once
+constexpr uint64_t SOON = TICKS_PER_SECOND / 10000;                      // how long to sleep before asking again if a list is done
 void put(System& o, Thread& t, const uint32_t* words, size_t n) {
   if (!o.gx2) return o.fail("the program draws before GX2Init");
   Graphics::DisplayList& d = o.gx2->display[t.core];
@@ -66,6 +116,7 @@ void init(System& o, Thread&) {
   if (!o.renderer) return o.fail("this program draws, and this run has no graphics");
   o.gx2 = std::make_shared<Graphics>(o.mem, *o.renderer);
   o.gx2->gpu.skips = o.skipDraws;
+  o.gx2->gpu.doubts = o.doubts;
   o.gx2->gpu.firstSkip = o.firstSkip;
   if (o.graphicsStarted) o.graphicsStarted(*o.gx2);
 }
@@ -73,24 +124,33 @@ bool ready(System& o) { if (!o.gx2) o.fail("the program uses graphics before GX2
 
 void countFlips(System& o) {
   Graphics& g = *o.gx2;
-  while (!g.pending.empty() && g.pending.front() <= o.now()) { g.lastFlip = g.pending.front(); g.pending.pop_front(); g.flips++; }
+  while (!g.pending.empty() && g.pending.front().at <= o.now() && g.done(g.pending.front().list)) {
+    g.lastFlip = std::max(g.pending.front().at, g.lastFlip); g.pending.pop_front(); g.flips++;
+  }
 }
 void swap(System& o, Thread& t) {
   if (!ready(o)) return;
   Graphics& g = *o.gx2;
   countFlips(o);
-  if (g.pending.size() >= 2) return o.wait(t, 0, "a finished picture to be shown", true, g.pending.front());  // not further ahead than the console can be
+  if (g.pending.size() >= 2) return o.wait(t, 0, "a finished picture to be shown", true, std::max(g.pending.front().at, o.now() + SOON));  // not further ahead than the console can be
   put(o, t, {header(OUR_SWAP, 1), 0});
   if (!g.display[t.core].at) flush(o);
   g.swaps++;
-  if (!g.swapInterval) { g.flips++; g.lastFlip = o.now(); return; }
+  if (!g.swapInterval) return g.pending.push_back({o.now(), g.submitted()});
   uint64_t at = vsyncAfter(o.now());
-  const uint64_t before = g.pending.empty() ? g.lastFlip : g.pending.back();
+  const uint64_t before = g.pending.empty() ? g.lastFlip : g.pending.back().at;
   if (before) while (at < before + vsync(g.swapInterval) - 2) at = vsyncAfter(at);
-  g.pending.push_back(at);
+  g.pending.push_back({at, g.submitted()});
 }
 void waitForVsync(System& o, Thread& t) { o.wait(t, 0, "the screen", false, vsyncAfter(o.now())); }
-void waitForFlip(System& o, Thread& t) { if (!ready(o)) return; countFlips(o); if (!o.gx2->pending.empty()) o.wait(t, 0, "a finished picture to be shown", false, o.gx2->pending.front()); }
+void waitForFlip(System& o, Thread& t) {
+  if (!ready(o)) return;
+  Graphics& g = *o.gx2;
+  countFlips(o);
+  const uint32_t until = g.flipWaiting.try_emplace(t.addr, g.flips + 1).first->second;
+  if (g.pending.empty() || int32_t(g.flips - until) >= 0) { g.flipWaiting.erase(t.addr); return; }
+  o.wait(t, 0, "a finished picture to be shown", true, std::max(g.pending.front().at, o.now() + SOON));
+}
 void swapStatus(System& o, Thread& t) {
   if (!ready(o)) return;
   countFlips(o);
@@ -121,10 +181,17 @@ void setTv(System& o, Thread& t) {
   if (!ready(o)) return;
   const uint32_t mode = arg(t, 2);
   if (mode > 5 || !mode) return o.fail("a TV mode that does not exist");
-  flush(o);
+  finishAll(o);
   o.gx2->gpu.tvWidth = TV[mode].width;
   o.gx2->gpu.tvHeight = TV[mode].height;
+  o.gx2->gpu.tvSrgb = arg(t, 3) & 0x400;
 }
+void setGamepad(System& o, Thread& t) {
+  if (!ready(o)) return;
+  finishAll(o);
+  o.gx2->gpu.gamepadSrgb = arg(t, 3) & 0x400;
+}
+void invalidate(System& o, Thread& t) { if (arg(t, 0) & 0x41) o.touched(arg(t, 1), arg(t, 2)); }  // the processor's cache, or vertices
 
 // --- pictures to draw on ---------------------------------------------------------------------------
 
@@ -263,7 +330,7 @@ void copySurface(System& o, Thread& t, uint32_t from, uint32_t fromLevel, uint32
   if (!ready(o)) return;
   flush(o);
   o.gx2->list.insert(o.gx2->list.end(), w.begin(), w.end());
-  flush(o);
+  finishAll(o);
 }
 void copyCall(System& o, Thread& t) { copySurface(o, t, arg(t, 0), arg(t, 1), arg(t, 2), arg(t, 3), arg(t, 4), arg(t, 5)); }
 // Smoothed edges: we draw them with one value for each point, so this is a plain copy. The chip has already said so when it was drawn.
@@ -572,8 +639,11 @@ void currentList(System& o, Thread& t) {
 void flushCall(System& o, Thread& t) { if (ready(o) && !o.gx2->display[t.core].at) flush(o); }
 void drawDone(System& o, Thread& t) {
   if (!ready(o)) return;
-  flush(o);
-  if (std::string e = o.renderer->finish(); !e.empty()) o.fail(e);
+  Graphics& g = *o.gx2;
+  auto [mine, first] = g.waiting.try_emplace(t.addr, 0);
+  if (first) { g.list.insert(g.list.end(), {header(OUR_FINISH, 1), 0}); flush(o); mine->second = g.submitted(); }
+  if (!g.done(mine->second)) return o.wait(t, 0, "the graphics chip", true, o.now() + SOON);
+  g.waiting.erase(mine);
   answer(t, 1);
 }
 
@@ -601,7 +671,7 @@ void setupState(System& o, Thread& t) {
   const uint32_t s = arg(t, 0);
   if (!ready(o) || !o.range(s, STATE_SIZE)) return;
   if (s & 255) return o.fail("a graphics state that does not start at a multiple of 256");
-  flush(o);  // commands from before could still write into it
+  finishAll(o);  // commands from before could still write into it
   memset(o.mem + s, 0, STATE_SIZE);
   o.w32(s + STATE_FLAG, arg(t, 1) & 1);
   std::vector<uint32_t> w = loadState(s);
@@ -627,12 +697,12 @@ void writeNoTime(System& o, Thread& t) { wr64(o.mem, arg(t, 0), ~0ull); }  // "n
 
 const System::Function GX2_FUNCTIONS[] = {
   {"GX2Init", init}, {"GX2Shutdown", [](System& o, Thread& t) { if (o.gx2) drawDone(o, t); }},
-  {"GX2CalcTVSize", tvSize}, {"GX2CalcDRCSize", gamepadSize}, {"GX2SetTVBuffer", setTv}, {"GX2SetDRCBuffer", nothing},
+  {"GX2CalcTVSize", tvSize}, {"GX2CalcDRCSize", gamepadSize}, {"GX2SetTVBuffer", setTv}, {"GX2SetDRCBuffer", setGamepad},
   {"GX2SetTVEnable", nothing, true}, {"GX2SetDRCEnable", nothing, true}, {"GX2SetTVScale", nothing, true}, {"GX2SetDRCScale", nothing, true},
   {"GX2GetSystemTVScanMode", always<7>}, {"GX2GetSystemTVAspectRatio", always<1>}, {"GX2GetSystemDRCMode", always<1>},
   {"GX2SetSwapInterval", [](System& o, Thread& t) { if (ready(o)) o.gx2->swapInterval = std::min(arg(t, 0), 20u); }}, {"GX2GetSwapInterval", [](System& o, Thread& t) { if (ready(o)) answer(t, o.gx2->swapInterval); }},
   {"GX2GetSwapStatus", swapStatus}, {"GX2SwapScanBuffers", swap}, {"GX2WaitForVsync", waitForVsync}, {"GX2WaitForFlip", waitForFlip},
-  {"GX2CopyColorBufferToScanBuffer", showColor}, {"GX2Flush", flushCall}, {"GX2DrawDone", drawDone}, {"GX2Invalidate", nothing},  // memory is read when a draw is carried out, so nothing old is kept
+  {"GX2CopyColorBufferToScanBuffer", showColor}, {"GX2Flush", flushCall}, {"GX2DrawDone", drawDone}, {"GX2Invalidate", invalidate},
   {"GX2CalcSurfaceSizeAndAlignment", surfaceSize}, {"GX2InitColorBufferRegs", colorRegisters}, {"GX2InitDepthBufferRegs", depthRegisters}, {"GX2SetColorBuffer", setColor}, {"GX2SetDepthBuffer", setDepth},
   {"GX2ClearColor", clearColor}, {"GX2ClearDepthStencilEx", clearDepth}, {"GX2ClearBuffersEx", clearBoth}, {"GX2SetClearDepthStencil", setClearDepthStencil},
   {"GX2SetDefaultState", defaultState}, {"GX2SetShaderModeEx", [](System& o, Thread& t) { shaderMode(o, t, arg(t, 0)); }},
@@ -667,5 +737,16 @@ const System::Function GX2_FUNCTIONS[] = {
   {"GX2SetTessellation", [](System& o, Thread& t) { set(o, t, VGT_HOS_CNTL, {arg(t, 0) & 3}); }}, {"GX2SetMaxTessellationLevel", [](System& o, Thread& t) { set(o, t, VGT_HOS_MAX_TESS_LEVEL, {bits(real(t, 0))}); }}, {"GX2SetMinTessellationLevel", [](System& o, Thread& t) { set(o, t, VGT_HOS_MIN_TESS_LEVEL, {bits(real(t, 0))}); }},
   {"GX2GetDisplayListWriteStatus", [](System& o, Thread& t) { if (ready(o)) answer(t, o.gx2->display[t.core].at ? 1 : 0); }},
   {nullptr, nullptr}};
+
+void System::touched(uint32_t address, uint64_t bytes) {  // it takes its turn between the drawings
+  if (!gx2 || !bytes) return;
+  gx2->list.insert(gx2->list.end(), {header(OUR_TOUCH, 2), address, uint32_t(std::min<uint64_t>(bytes, 0xFFFFFFFF))});
+  if (gx2->list.size() > 1 << 16) flush(*this);
+}
+void System::graphicsNews(bool all) {
+  if (!gx2) return;
+  if (all) gx2->waitForAll();
+  if (gx2->failed()) fail(gx2->error());
+}
 
 }  // namespace rocsu
