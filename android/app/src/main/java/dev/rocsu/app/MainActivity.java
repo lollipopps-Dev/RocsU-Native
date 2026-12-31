@@ -98,6 +98,7 @@ public class MainActivity extends Activity {
     private LinearLayout frame;
     private boolean onShelf;
     private Motion motion;
+    private Sounds sounds;
     private String shownPlace = "";
     private int shownDepth;
     private TextView output, progressText;
@@ -141,6 +142,8 @@ public class MainActivity extends Activity {
         frame = new LinearLayout(this);
         stone = new StoneView(this);
         motion = new Motion(backdrop, stone);
+        sounds = new Sounds(this);
+        if (state == null) sounds.first(Sounds.Sound.HELLO);
         frame.setClipChildren(false);
         frame.addView(stone);
         spacer = new View(this);
@@ -229,7 +232,7 @@ public class MainActivity extends Activity {
                 motion.wake();
             }
             @Override public void addGames() { pickFolder(); }
-            @Override public void more() { show(Page.MORE); }
+            @Override public void more() { settings(); }
             @Override public String version() { return "Version " + MainActivity.this.version(); }
             @Override public void update() { updatePageOrAsk(); }
         });
@@ -574,11 +577,11 @@ public class MainActivity extends Activity {
         title("Add your Wii U games");
         line(notice.isEmpty() ? "Choose a game you dumped yourself: a .wua file, or a decrypted folder with code, content and meta inside. All games next to it are added too." : notice, noticeIsBad ? Look.GARNET : Look.HAZE);
         gold("Add games", this::pickFolder);
-        row("Get our test programs", (Runnable) this::copySamples, "More", (Runnable) () -> show(Page.MORE));
+        row("Get our test programs", (Runnable) this::copySamples, "More", (Runnable) this::settings);
         early();
     }
     private void early() {
-        TextView early = line("Early test version: no game can be played properly yet. The gold button shows how far this one gets.", Look.HAZE);
+        TextView early = line("Early test version: games have mistakes and slow places. The gold button starts one.", Look.HAZE);
         early.setTextSize(14);
         ((LinearLayout.LayoutParams) early.getLayoutParams()).topMargin = dp(16);
     }
@@ -716,7 +719,7 @@ public class MainActivity extends Activity {
         cards.add(new Card(this, Sign.Kind.FILES, "Files", archive, "Where the game and its build are, and how to delete the build. Your game file is never changed.", () -> show(Page.FILES), "Game", entry.source.getName(), "Kind", archive));
         cards.add(new Card(this, Sign.Kind.LOG, "Log", "Save or share it", "Everything RocsU did since you opened it. If something goes wrong, share this. It holds no game data.", () -> show(Page.LOG)));
         cardPage(picture, height, game.title, new String[] {built ? "Built" : "Not built", built && entry.gem != null ? entry.gem.title : null},
-                !notice.isEmpty() ? notice : ready && !built ? "You only need to build it once." : ready ? drawsAsGame() ? "Ready for a first try. Expect a black screen or wrong pictures, and no sound." : "Ready to run." : "It cannot be played yet: " + entry.gaps() + ".",
+                !notice.isEmpty() ? notice : ready && !built ? "You only need to build it once." : ready ? drawsAsGame() ? "Ready to try. Expect mistakes and slow places." : "Ready to run." : "It cannot be played yet: " + entry.gaps() + ".",
                 noticeIsBad ? Look.GARNET : built && ready ? Look.TURQUOISE : Look.HAZE, entry.action(), this::next, cards);
     }
 
@@ -819,6 +822,7 @@ public class MainActivity extends Activity {
         row("Save the log", (Runnable) this::saveLog, "Share", (Runnable) this::shareLog, "Back", (Runnable) this::back);
     }
 
+    private void settings() { sounds.play(Sounds.Sound.SETTINGS); show(Page.MORE); }
     private void more() {
         SharedPreferences notes = getPreferences(MODE_PRIVATE);
         int folders = folders().size();
@@ -828,13 +832,17 @@ public class MainActivity extends Activity {
                 "Asks GitHub for a newer version, and updates from inside the app. It sends nothing about you, your device or your games.", this::updatePageOrAsk, "You have", version()));
         cards.add(new Card(this, Sign.Kind.CLOCK, "Automatic checks", looksForUpdates() ? "On" : "Off", "Looks for an update when you open the app, and shows it to you.", () -> {
             notes.edit().putBoolean("updates", !looksForUpdates()).apply();
+            sounds.play(looksForUpdates() ? Sounds.Sound.ON : Sounds.Sound.OFF);
             show(Page.MORE);
         }));
         if (otherScreen() != null) cards.add(new Card(this, Sign.Kind.SCREENS, "Second screen", wantsLower() ? "On" : "Off", "Shows the chosen game and explains settings on the lower screen.", () -> {
             notes.edit().putBoolean("lower", !wantsLower()).apply();
+            sounds.play(wantsLower() ? Sounds.Sound.ON : Sounds.Sound.OFF);
             lowerScreen();
             show(Page.MORE);
         }));
+        cards.add(new Card(this, Sign.Kind.SOUND, "Sound effects", sounds.effects(), "A stone, gem or drop of water for everything you do in the app. Games are not changed.", () -> { sounds.nextEffects(); show(Page.MORE); }));
+        cards.add(new Card(this, Sign.Kind.MUSIC, "Lobby music", sounds.music(), "RocsU's own music, played on stones and gems. It stops when a game starts, and stays silent while you listen to something else.", () -> { sounds.nextMusic(); show(Page.MORE); }));
         cards.add(new Card(this, Sign.Kind.DEVICE, "Test this device", notes.getString("deviceTest", "Not done yet"), "Runs all of RocsU's own tests here. It takes a few minutes.", this::testDevice, "Last result", notes.getString("deviceTest", "Not done yet")));
         cards.add(new Card(this, Sign.Kind.PICTURE, "Test the graphics", notes.getString("graphicsTest", "Not done yet"), "Draws three turning cubes, then compares a still picture point by point with the right one.", this::testGraphics, "Last result", notes.getString("graphicsTest", "Not done yet")));
         cards.add(new Card(this, Sign.Kind.PROGRAMS, "Test programs", "Copy them to Documents", "Three small programs of our own, to try building and running without a game.", this::copySamples));
@@ -858,7 +866,7 @@ public class MainActivity extends Activity {
 
     private boolean byButtons;  // the last input: a button, or a finger
     private String title = "";  // of a game that could not be opened
-    private void say(String s, boolean bad) { notice = s; noticeIsBad = bad; }
+    private void say(String s, boolean bad) { notice = s; noticeIsBad = bad; if (bad && !s.isEmpty()) sounds.play(Sounds.Sound.WRONG); }
 
     // --- log and work ----------------------------------------------------------------------------------
 
@@ -923,15 +931,20 @@ public class MainActivity extends Activity {
         boolean arrow = k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_RIGHT || k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN;
         if (e.getAction() == KeyEvent.ACTION_DOWN && (arrow || (e.getFlags() & KeyEvent.FLAG_FALLBACK) == 0)) {
             motion.press(k == KeyEvent.KEYCODE_BUTTON_A ? KeyEvent.KEYCODE_DPAD_CENTER : k == KeyEvent.KEYCODE_BUTTON_B ? KeyEvent.KEYCODE_BACK : k, e.getRepeatCount() > 0);
+            sound(k, e.getRepeatCount() > 0);
+        }
+        if (e.getAction() == KeyEvent.ACTION_UP && !e.isCanceled() && (e.getFlags() & KeyEvent.FLAG_FALLBACK) == 0) {  // these two act when they are let go
+            if (k == KeyEvent.KEYCODE_BUTTON_A || k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) sounds.end(Sounds.Sound.SELECT, e.getDownTime());
+            if (k == KeyEvent.KEYCODE_BUTTON_B || k == KeyEvent.KEYCODE_BACK) sounds.end(Sounds.Sound.BACK, e.getDownTime());
         }
         int key = e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_A ? KeyEvent.KEYCODE_DPAD_CENTER : e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_B ? KeyEvent.KEYCODE_BACK : 0;
         if (popup != null && SystemClock.uptimeMillis() - popupAt < 700 && key == KeyEvent.KEYCODE_DPAD_CENTER) return true;  // it came up just now: that press was meant for something else
         if (page == Page.HOME && onShelf && !busy && popup == null && e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0)
             switch (e.getKeyCode()) {
-                case KeyEvent.KEYCODE_BUTTON_X: show(Page.MORE); break;
-                case KeyEvent.KEYCODE_BUTTON_Y: home.page(); break;
+                case KeyEvent.KEYCODE_BUTTON_X: settings(); break;
+                case KeyEvent.KEYCODE_BUTTON_Y: sounds.play(Sounds.Sound.VIEW); home.page(); break;
                 case KeyEvent.KEYCODE_BUTTON_START: if (newer != null) show(Page.UPDATE); break;
-                case KeyEvent.KEYCODE_BUTTON_SELECT: home.toggle(); break;
+                case KeyEvent.KEYCODE_BUTTON_SELECT: sounds.play(Sounds.Sound.VIEW); home.toggle(); break;
                 case KeyEvent.KEYCODE_BUTTON_L1: home.step(-1); break;
                 case KeyEvent.KEYCODE_BUTTON_R1: home.step(1); break;
             }
@@ -945,18 +958,35 @@ public class MainActivity extends Activity {
             byButtons = false;
             float x = e.getX() - stone.getX() - stone.getWidth() / 2f, y = e.getY() - stone.getY() - stone.getHeight() / 2f, far = Math.max(1, (float) Math.hypot(x, y));
             motion.push(x / far, y / far, 0.4f, 0, 1);
+            sounds.play(Sounds.Sound.TOUCH);
         }
         return super.dispatchTouchEvent(e);
     }
+    private void sound(int key, boolean held) {
+        Sounds.Sound s;
+        switch (key) {
+            case KeyEvent.KEYCODE_DPAD_UP: s = Sounds.Sound.UP; break;
+            case KeyEvent.KEYCODE_DPAD_DOWN: s = Sounds.Sound.DOWN; break;
+            case KeyEvent.KEYCODE_DPAD_LEFT: s = Sounds.Sound.LEFT; break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: s = Sounds.Sound.RIGHT; break;
+            case KeyEvent.KEYCODE_BUTTON_L1: case KeyEvent.KEYCODE_BUTTON_L2: s = Sounds.Sound.PREVIOUS; break;
+            case KeyEvent.KEYCODE_BUTTON_R1: case KeyEvent.KEYCODE_BUTTON_R2: s = Sounds.Sound.NEXT; break;
+            default:
+                if (held || !KeyEvent.isGamepadButton(key) || key == KeyEvent.KEYCODE_BUTTON_A || key == KeyEvent.KEYCODE_BUTTON_B) return;  // the volume buttons are not ours
+                s = Sounds.Sound.OTHER;
+        }
+        sounds.play(s, held ? 0.4f : 1);
+    }
     @Override public void onBackPressed() {
+        sounds.play(Sounds.Sound.BACK);
         if (busy) cancel();
         else if (popup != null) closePopup();
         else if (page == Page.BROWSE && browsing != null) up();
         else if (page != Page.HOME) back();
         else super.onBackPressed();
     }
-    private void back() { say("", false); show((page == Page.OUTPUT || page == Page.LOG || page == Page.CHECK || page == Page.FILES) && game != null ? Page.GAME : page == Page.FOLDERS || page == Page.ABOUT || page == Page.LOG || page == Page.OUTPUT ? Page.MORE : Page.HOME); }
-    @Override protected void onDestroy() { cancel(); unregisterReceiver(installing); super.onDestroy(); }
+    private void back() { sounds.play(Sounds.Sound.BACK); say("", false); show((page == Page.OUTPUT || page == Page.LOG || page == Page.CHECK || page == Page.FILES) && game != null ? Page.GAME : page == Page.FOLDERS || page == Page.ABOUT || page == Page.LOG || page == Page.OUTPUT ? Page.MORE : Page.HOME); }
+    @Override protected void onDestroy() { cancel(); unregisterReceiver(installing); sounds.close(); super.onDestroy(); }
 
     // --- updates of this app -----------------------------------------------------------------------
 
@@ -1000,6 +1030,7 @@ public class MainActivity extends Activity {
     private void offer() {
         if (offered || newer == null || busy || popup != null || page != Page.HOME || isDestroyed()) return;
         offered = true;
+        sounds.play(Sounds.Sound.NEWS);
         popupAt = SystemClock.uptimeMillis();
         say("", false);
         showPopup(true);
@@ -1190,13 +1221,14 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         motion.start();
+        sounds.start();
         if (popup != null && !busy) show(Page.UPDATE);
         if (page == Page.ALLOW && Environment.isExternalStorageManager()) { if (folders().isEmpty()) pickFolder(); else { rescan(() -> show(Page.HOME)); return; } }
         if (!busy) rescan(null);
         if (looksForUpdates() && (asked == 0 || SystemClock.elapsedRealtime() - asked > 3_600_000)) lookForUpdate(false);
     }
 
-    @Override protected void onPause() { motion.stop(); super.onPause(); }
+    @Override protected void onPause() { motion.stop(); sounds.stop(); super.onPause(); }
 
     private void browsePage() {
         title(browsing == null ? "Where is your game?" : isStorage(browsing) ? storageName(browsing) : browsing.getName());
@@ -1249,6 +1281,7 @@ public class MainActivity extends Activity {
 
     private void build() {
         begin("Building " + game.title);
+        sounds.play(Sounds.Sound.START);
         built = entry.built = false;
         building = true;
         entry.gem = library.gem(entry.hash);  // the cut parts already show it
@@ -1266,7 +1299,8 @@ public class MainActivity extends Activity {
             else if (!noticeIsBad) { say(ended("Build", code[0]), code[0] != Tool.CANCELLED); note(notice); }
             if (built || code[0] == Tool.CANCELLED) show(Page.GAME);
             else { outputTitle = notice; show(Page.OUTPUT); }
-            if (built) motion.celebrate();
+            if (built) { motion.celebrate(); sounds.play(Sounds.Sound.DONE); }
+            else if (code[0] != Tool.CANCELLED) sounds.play(Sounds.Sound.WRONG);
         });
     }
 
@@ -1291,6 +1325,7 @@ public class MainActivity extends Activity {
     }
 
     private void play() {
+        sounds.play(Sounds.Sound.PLAY);
         if (entry.report.contains("It draws")) {  // it draws
             File saves = new File(getFilesDir(), "saves/" + game.id(entry.hash));
             saves.mkdirs();
@@ -1371,7 +1406,7 @@ public class MainActivity extends Activity {
             Files.write(f.toPath(), content.getBytes("UTF-8"));
             name[0] = f.getName();
         }, () -> {
-            if (!noticeIsBad) say("Saved: Documents/RocsU Logs/" + name[0], false);
+            if (!noticeIsBad) { say("Saved: Documents/RocsU Logs/" + name[0], false); sounds.play(Sounds.Sound.SAVED); }
             show(Page.LOG);
             say("", false);
         });
@@ -1435,7 +1470,7 @@ public class MainActivity extends Activity {
             work.mkdirs();
             for (String name : getAssets().list("tests")) unpack(name, files);
             ok[0] = new DeviceTests(new File(getApplicationInfo().nativeLibraryDir), files, work, line -> addLater(line + "\n")).runAll();
-        }, () -> { outputTitle = ok[0] ? "This device passed all tests" : "Some tests failed"; remember("deviceTest", ok[0]); say("", false); show(Page.OUTPUT); });
+        }, () -> { outputTitle = ok[0] ? "This device passed all tests" : "Some tests failed"; sounds.play(ok[0] ? Sounds.Sound.DONE : Sounds.Sound.WRONG); remember("deviceTest", ok[0]); say("", false); show(Page.OUTPUT); });
     }
 
     private void unpack(String name, File to) throws IOException {

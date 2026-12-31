@@ -5,6 +5,25 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.13 (build 26)
+
+**The sound that went on and off, the jitter and the slow first level.** On a Thor Max, 0.0.12 could be heard for the first time. But in the first level of Captain Toad: Treasure Tracker the sound kept going on and off, and the game made only about 29 pictures in a second. It needs 60.
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **Sound that goes on and off:** a game changes its sounds many times in a second, in a part of its own. When the game was busy, that part got its turn too late, and volumes slid past their goal: too loud, then silent. Now it gets its turn first, and a volume cannot slide too far any more. This fits your log well, but only your ears can confirm it
+- **Speed:** the drawing work is now shared by **two** cores of the processor. Before, one core did all of it and needed about 27 ms for a picture. A smooth game allows 16.7 ms
+- **Speed:** RocsU asks Android for the faster cores, and tells it after every picture how long the work took. Your device may use a bit more power while a game runs
+- **New: sound effects in the app.** Up, down, left, right, select, back, settings, on, off, start building, finished, something went wrong, an update and more: 21 sounds, each different, all made of stone, gems and drops of water
+- **New: lobby music.** RocsU's own tune, played on stones and gems in a cave. It stops when a game starts, and stays silent while you listen to something else. Both can be made quieter or switched off under "More"
+- **New in the log:** which part of the game is busy, which system functions it calls most, how often sound came late, and how fast the processor's cores run
+- **Still missing:** sound that a game plays only on the GamePad, one kind of shader that Captain Toad uses, and settings for frame rate and picture quality
+
+Please play the first level again, press Back and choose "Share log". Please also say: does the sound still go on and off? Is it smoother? Do you like the music?
+
+**Tested:** on Linux, with our own test programs. A new one keeps all three cores busy: without this change, its sound thread is late 299 times out of 300. The app was also tried in an Android emulator: the settings, the music starting and stopping, and one of our programs with its menu.
+**Not tested:** Captain Toad with this version, and how fast it is on a handheld. The app's music and sounds were measured, but not heard by a person yet.
+
 ## 0.0.12 (build 25)
 
 **No sound, and jitter.** On a Thor Max, 0.0.11 made about 45 pictures in a second (0.0.10 made 29) with the right colors. But Captain Toad: Treasure Tracker was completely silent, although 0.0.11 promised sound. Sorry about that.

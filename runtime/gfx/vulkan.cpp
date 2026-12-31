@@ -95,12 +95,11 @@ class Vulkan final : public VulkanRenderer {
   std::string start(const VulkanOptions& options);
   std::string clear(const Target& color, const float* rgba, const Target& depth, const float* depthValue, const uint32_t* stencilValue) override;
   std::string copy(const Target& from, const Target& to) override;
-  std::string draw(const Draw& d) override;
+  std::string draw(Draw& d) override;
   std::string show(const Target& color, bool gamepad, uint32_t width, uint32_t height, bool srgb) override;
   std::string swap() override;
   void forget(uint64_t texture) override;
   bool keepsMeshes() const override { return true; }
-  bool hasMesh(uint64_t id) const override { return meshes_.count(id); }
   void forgetMesh(uint64_t id) override;
   void save() override;
   std::string finish() override;
@@ -175,7 +174,7 @@ class Vulkan final : public VulkanRenderer {
   std::vector<Target> renderingColors_;
   Target renderingDepth_;
   std::map<uint32_t, Image> pictures_;              // by address in the program's memory
-  std::map<std::string, Way> pipelines_;
+  std::unordered_map<std::string, Way> pipelines_;
   std::string keep_;                                // see VulkanOptions
   VkPipelineCache kept_ = VK_NULL_HANDLE;
   std::atomic<uint32_t> newWays_{0};                // made since the start
@@ -183,10 +182,9 @@ class Vulkan final : public VulkanRenderer {
   // Vertices and indices that stay the same. Many of them share one piece of memory, which goes away together with the last of them.
   struct Store { Buffer buffer; uint32_t meshes = 0; };
   struct KeptMesh { uint32_t store; VkDeviceSize vertices, indices; bool indexed; };
-  static constexpr VkDeviceSize STORE = 8 << 20, MOST_KEPT = 256 << 20;
+  static constexpr VkDeviceSize STORE = 8 << 20;
   std::map<uint32_t, Store> stores_;
   uint32_t lastStore_ = 0;
-  VkDeviceSize keptBytes_ = 0;
   std::unordered_map<uint64_t, KeptMesh> meshes_;
   std::string keepMesh(const Draw& d);
   void dropStore(std::map<uint32_t, Store>::iterator s);
@@ -947,11 +945,9 @@ std::string Vulkan::keepMesh(const Draw& d) {
   auto s = stores_.find(lastStore_);
   if (s == stores_.end() || s->second.buffer.used + size > s->second.buffer.size) {
     const VkDeviceSize room = std::max(STORE, size);
-    if (keptBytes_ + room > MOST_KEPT) return "";  // no room: it is not kept
     if (s != stores_.end() && !s->second.meshes) dropStore(s);
     Store fresh;
     TRY(makeBuffer(room, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, fresh.buffer));
-    keptBytes_ += room;
     s = stores_.emplace(++lastStore_, fresh).first;
   }
   Buffer& b = s->second.buffer;
@@ -964,7 +960,6 @@ std::string Vulkan::keepMesh(const Draw& d) {
   return "";
 }
 void Vulkan::dropStore(std::map<uint32_t, Store>::iterator s) {
-  keptBytes_ -= s->second.buffer.size;
   frames_[frame_].oldMeshes.push_back(s->second.buffer);  // the chip may still be reading it
   stores_.erase(s);
 }
@@ -976,19 +971,19 @@ void Vulkan::forgetMesh(uint64_t id) {
   if (!--s->second.meshes && s->first != lastStore_ && begin().empty()) dropStore(s);
 }
 
-std::string Vulkan::draw(const Draw& d) {
+std::string Vulkan::draw(Draw& d) {
+  TRY(begin());
+  if (d.mesh && !d.meshKept) TRY(keepMesh(d));  // before anything can go wrong: the next draw counts on it
   for (size_t n = 0; n < d.colors.size(); n++) {
     const uint32_t a = d.colors[n].target.address;
     if (a && a == d.depth.address) return "this program cannot draw yet: color and depth in the same place";
     for (size_t k = 0; a && k < n; k++) if (d.colors[k].target.address == a) return "this program cannot draw yet: two colors in the same place";
   }
-  TRY(begin());
   Way way;
   TRY(pipeline(d, way));
   VkBuffer vertexBuffer = VK_NULL_HANDLE, instanceBuffer = VK_NULL_HANDLE, indexBuffer = VK_NULL_HANDLE;
   VkDeviceSize vertexAt = 0, instanceAt = 0, indexAt = 0;
   bool indexed = !d.indices.empty();
-  if (d.mesh && !d.meshKept) TRY(keepMesh(d));
   const auto kept = d.mesh ? meshes_.find(d.mesh) : meshes_.end();
   if (d.meshKept && kept == meshes_.end()) return "graphics: a mesh that is not kept";
   if (kept != meshes_.end()) {

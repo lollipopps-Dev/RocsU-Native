@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds tests/homebrew into <out>: hello.rpx, hello.expected (the same program's output on QEMU), cancel.rpx, cancel-large.rpx, gaps.rpx, system.rpx, sound.rpx, mix.rpx, triangle.rpx, cube.rpx, textured.rpx, states.rpx, pad.rpx, boot.rpx.
+# Builds tests/homebrew into <out>: hello.rpx, hello.expected (the same program's output on QEMU), cancel.rpx, cancel-large.rpx, gaps.rpx, system.rpx, sound.rpx, late.rpx, mix.rpx, triangle.rpx, cube.rpx, textured.rpx, states.rpx, pad.rpx, boot.rpx.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd); out=$1; hb=$root/tests/homebrew
 mkdir -p "$out"; cd "$out"
@@ -46,7 +46,7 @@ program triangle.c triangle; program triangle.c triangle-wrong -DWRONG; program 
 program cube.c cube; program cube.c cube-wrong -DWRONG
 program textured.c textured; program textured.c textured-wrong -DWRONG; program textured.c heavy -DHEAVY
 program states.c states; program states.c states-wrong -DWRONG; program states.c states-leaveout -DLEAVEOUT
-program sound.c sound; program mix.c mix; program pad.c pad
+program sound.c sound; program late.c late; program mix.c mix; program pad.c pad
 program boot.c boot; program boot.c boot-stuck -DSTUCK; program boot.c boot-early -DEARLY; program boot.c boot-busy -DBUSY
 "$root/build/wut-tools/readrpl" -a hello.rpx > hello.readrpl
 powerpc-linux-gnu-gcc $flags -DON_QEMU -static -no-pie "$hb/hello.c" -o hello.linux

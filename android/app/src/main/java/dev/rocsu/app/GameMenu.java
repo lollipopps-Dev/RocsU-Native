@@ -24,6 +24,7 @@ import java.util.function.Supplier;
 class GameMenu extends FrameLayout {
     /** What the menu shows and does. The texts are asked for again whenever something may have changed. */
     interface Host {
+        Sounds sounds();
         void back(); void pause(); void arrange(); void backUp(); void share(); void stop();
         boolean paused();
         String title(); String session(); String total(); String lastTime(); String speed(); String power(); String skipped(); String saves(); String lastBackup(); String controllers(); String arrangement();
@@ -105,7 +106,7 @@ class GameMenu extends FrameLayout {
             v.setScaleType(ImageView.ScaleType.CENTER);
             v.setBackground(new Look.Tab(dp(7), dp(3)));
             v.setContentDescription(NAMES[k]);
-            v.setOnClickListener(x -> show(n));
+            v.setOnClickListener(x -> { host.sounds().play(Sounds.Sound.VIEW); show(n); });
             tabs[k] = v;
             bar.addView(v, new LinearLayout.LayoutParams(0, dp(48), 1));
         }
@@ -146,7 +147,7 @@ class GameMenu extends FrameLayout {
         TextView t = Look.text(c, name, 15, gold ? 700 : 500, gold ? Look.INK : Look.QUARTZ);
         t.setPadding(dp(9), 0, 0, 0);
         v.addView(t, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
-        v.setOnClickListener(x -> { if (what != null) { if (!name.startsWith("Stop")) calm(); what.run(); } });
+        v.setOnClickListener(x -> { host.sounds().play(Sounds.Sound.SELECT); if (what != null) { if (!name.startsWith("Stop")) calm(); what.run(); } });
         to.addView(v, below(actions.isEmpty() ? low ? 6 : 10 : low ? 4 : 6));
         actions.add(v);
         return v;
@@ -167,7 +168,7 @@ class GameMenu extends FrameLayout {
         if (next != null) {
             v.setPadding(dp(11), dp(4), dp(11), dp(4));
             v.setBackground(new Look.Cut(dp(9), dp(3), 0x1FFFFFFF, 0x4DFFFFFF, Look.GOLD));
-            v.setOnClickListener(x -> { calm(); next.run(); host.changed(); refresh(); });
+            v.setOnClickListener(x -> { host.sounds().play(Sounds.Sound.ON); calm(); next.run(); host.changed(); refresh(); });
             rows.add(v);
         }
         live.add(() -> s.setText(now.get()));
@@ -252,7 +253,7 @@ class GameMenu extends FrameLayout {
     // --- the gamepad --------------------------------------------------------------------------------
 
     void press() { if (chosen != null) chosen.performClick(); }
-    void turn(int by) { calm(); choose(tabs[(open + by + tabs.length) % tabs.length]); show((open + by + tabs.length) % tabs.length); }
+    void turn(int by) { calm(); host.sounds().play(by < 0 ? Sounds.Sound.PREVIOUS : Sounds.Sound.NEXT); choose(tabs[(open + by + tabs.length) % tabs.length]); show((open + by + tabs.length) % tabs.length); }
     private void choose(View v) {
         if (chosen != null) chosen.setActivated(false);
         chosen = v;
@@ -278,7 +279,7 @@ class GameMenu extends FrameLayout {
             long cost = Math.max(0, ahead) + 2 * side;
             if (cost < least) { least = cost; best = v; }
         }
-        if (best != null) choose(best);
+        if (best != null) { host.sounds().play(x > 0 ? Sounds.Sound.RIGHT : x < 0 ? Sounds.Sound.LEFT : y > 0 ? Sounds.Sound.DOWN : Sounds.Sound.UP); choose(best); }
         else if (y != 0) scroll.smoothScrollBy(0, y * dp(90));  // a page with nothing to select can still be read
     }
     private Rect place(View v) {

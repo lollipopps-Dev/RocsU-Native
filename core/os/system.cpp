@@ -1,4 +1,5 @@
 #include "system.h"
+#include "sound.h"
 #include <algorithm>
 #include <cstring>
 #include <ctime>
@@ -128,6 +129,7 @@ Thread& System::create(uint32_t addr, uint32_t entry, uint32_t a, uint32_t b, ui
   t->cores = attributes & 7 ? attributes & 7 : 7;
   t->detached = attributes & 8;
   t->order = ++order_;
+  for (size_t k = 0; k < threads_.size(); k++) if (threads_[k].get() == t) t->number = k;
   memset(mem + addr, 0, 0x6A0);
   w32(addr, 0x4F53436F); w32(addr + 4, 0x6E747874);  // "OSContxt"
   w32(addr + 0x320, 0x74487244);                     // "tHrD"
@@ -159,6 +161,7 @@ void System::wait(Thread& t, uint32_t on, const char* what, bool again, uint64_t
   t.waitsFor = what;
   t.wakeAt = until;
   t.order = ++order_;
+  t.urgent = 0;
   if (!again) t.s.pc = t.s.lr;
   show(t);
 }
@@ -170,6 +173,8 @@ Thread* System::wakeOne(uint32_t on, const std::function<bool(const Thread&)>& o
     if (t->waiting && t->waitsOn == on && (!only || only(*t)) && (!best || t->priority < best->priority || (t->priority == best->priority && t->order < best->order))) best = t.get();
   if (!best) return nullptr;
   wake(*best, ++order_);
+  // On a console the sound has a core that is free in time. Here the cores take turns, so what the sound wakes up must not wait for the rest of the game.
+  if (sound && running_ && (running_->addr == sound->thread || running_->urgent)) best->urgent = now() + TICKS_PER_SECOND / 500;
   show(*best);
   turnOver_ = true;
   return best;
@@ -235,6 +240,12 @@ Thread* System::pick(int core) {
 
 std::string System::turn(Thread& t) {
   turnOver_ = false;
+  running_ = &t;
+  struct Clock {
+    Busy& b; const uint64_t from = Timing::ticks();
+    ~Clock() { b.ticks.fetch_add(Timing::ticks() - from, std::memory_order_relaxed); }
+  } clock{busy[t.number % std::size(busy)]};
+  clock.b.thread.store(t.addr, std::memory_order_relaxed); clock.b.core.store(uint32_t(t.core), std::memory_order_relaxed); clock.b.priority.store(t.priority, std::memory_order_relaxed);
   const int most = shuffle_ ? 1 + int(chance(8)) : 64;
   t.s.reserveValid = 0;  // others ran in between
   for (int calls = 0; calls < most && !turnOver_ && t.ready() && error_.empty() && !exited_; calls++) {
@@ -265,6 +276,7 @@ std::string System::turn(Thread& t) {
     calls_.fetch_add(1);
     if (count_.size() <= n) count_.resize(imports_.size());
     count_[n]++;
+    if (n < COUNTED) recent_[n].fetch_add(1, std::memory_order_relaxed);
     if (!until_.empty() && until_ == imports_[n].module + "." + imports_[n].name) { reached_ = exited_ = true; return ""; }
     const Function* f = functions_[n];
     if (!f) return "this game cannot run yet: the system function " + imports_[n].module + "." + imports_[n].name + " is missing";
@@ -289,6 +301,14 @@ std::string System::trail() const {
     s += "\n  " + imports_[x.function].name + b;
     if (x.times > 1) s += ", " + std::to_string(x.times) + " times";
   }
+  return s;
+}
+std::string System::mostCalled(double pictures) {
+  std::vector<std::pair<uint32_t, size_t>> all;
+  for (size_t n = 0; n < std::min(COUNTED, imports_.size()); n++) if (const uint32_t c = recent_[n].exchange(0)) all.push_back({c, n});
+  std::sort(all.rbegin(), all.rend());
+  std::string s;
+  for (size_t k = 0; k < std::min<size_t>(8, all.size()); k++) s += (k ? ", " : "") + imports_[all[k].second].name + " " + std::to_string(uint32_t(all[k].first / pictures + 0.5));
   return s;
 }
 std::string System::used() const {
@@ -352,6 +372,7 @@ std::string System::play() {
   Thread& m = create(reserve(0x6A0), program_.entry, 1, arguments, stack + size, size, 16, 2);  // programs start on core 1
   Thread& c = create(reserve(0x6A0), 0, 0, 0, small + 0x10000, 0x10000, -1, 7);
   callbacks_ = &c;
+  if (Timing::begins) Timing::begins();
   c.waiting = true;
   c.waitsFor = "timers";
   // A program may have a function that runs before everything else, to change the heaps.
@@ -366,6 +387,7 @@ std::string System::play() {
   while (error_.empty() && !exited_) {
     if (pause_) { rest(); continue; }
     timers();
+    Timing::here();
     if (tell_.exchange(false)) fprintf(stderr, "The threads:%s\n%s\n", threadList().c_str(), trail().c_str());
     if (!until_.empty() && seconds() > mostSeconds_) return until_ + " was not reached in " + std::to_string(mostSeconds_) + " seconds. The threads:" + threadList();
     bool any = false;
@@ -377,6 +399,8 @@ std::string System::play() {
       if (!t) continue;
       any = true;
       if (std::string e = turn(*t); !e.empty()) return e;
+      if (sound && !shuffle_) while (!exited_ && error_.empty() && t->ready() && current_[core] == t && (t->addr == sound->thread ? t->urgent = now() + TICKS_PER_SECOND / 500 : t->urgent) && now() < t->urgent && pick(core) == t)
+        if (std::string e = turn(*t); !e.empty()) return e;
       if (t->core >= 0 && current_[core] != t) t->core = -1;  // it gave up its place
     }
     if (any || exited_) continue;

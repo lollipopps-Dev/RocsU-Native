@@ -18,6 +18,7 @@ namespace {
 constexpr uint32_t VOICE_SIZE = 0x58, STATE = 4, VOLUME = 8, MIXER = 0xC, PRIORITY = 0x1C, CALLBACK = 0x20, VALUE = 0x24, DEPOP = 0x2C, ITD = 0x30, PLACE = 0x34, CALLBACK_EX = 0x48, REASON = 0x4C;
 constexpr uint32_t ADPCM = 0, PCM16 = 0xA, PCM8 = 0x19, SAMPLES = 96;  // for one channel of one piece: 32000 in a second
 constexpr uint64_t PIECE = TICKS_PER_SECOND * 3 / 1000;
+constexpr uint64_t APART = TICKS_PER_SECOND * 17 / 10000;  // 1.7 ms, as in Cemu. After a delay, pieces must not follow each other at once: the program changes its voices in between
 
 void nothing(System&, Thread&) {}
 template <uint32_t V> void always(System&, Thread& t) { answer(t, V); }
@@ -87,11 +88,14 @@ int16_t next(const uint8_t* mem, Sound::Play& p, Sound::Tone& t, bool& on) {
   return int16_t(v);
 }
 void most(std::atomic<uint32_t>& all, uint32_t n) { if (n > all) all = n; }
-void louder(Sound::Level& l, float* x, const float* from, bool add) {
+void louder(Sound::Level& l, float* x, const float* from, bool add, std::atomic<uint32_t>* tooFar) {
   float v = float(l.now) / 32768;
   const float step = float(l.step) / 32768;
-  for (uint32_t k = 0; k < SAMPLES; k++) { v += step; if (add) x[k] += from[k] * v; else x[k] = from[k] * v; }
-  l.now = uint16_t(int32_t(l.now) + l.step * int32_t(SAMPLES));
+  for (uint32_t k = 0; k < SAMPLES; k++) { v = std::clamp(v + step, 0.0f, 2.0f); if (add) x[k] += from[k] * v; else x[k] = from[k] * v; }
+  // A program slides the volume for one piece and then sets it. If it is late, the slide must not go around from silent to loudest.
+  const int32_t end = int32_t(l.now) + l.step * int32_t(SAMPLES);
+  l.now = uint16_t(std::clamp(end, 0, 0xFFFF));
+  if (end != l.now) { l.step = 0; if (tooFar) (*tooFar)++; }
 }
 void mix(System& o, const Sound::Play& from, Sound::Tone& t) {
   Sound& s = *o.sound;
@@ -105,7 +109,7 @@ void mix(System& o, const Sound::Play& from, Sound::Tone& t) {
   }
   float data = 0, loud = 0;
   for (float v : x) data = std::max(data, std::abs(v));
-  louder(t.volume, x, x, false);
+  louder(t.volume, x, x, false, &o.slidTooFar);
   for (float v : x) loud = std::max(loud, std::abs(v));
   most(o.soundCounts.data, uint32_t(data / 256)); most(o.soundCounts.voices, uint32_t(std::min(loud / 256, 1e9f)));
   if (t.filter.on) for (float& v : x) {
@@ -116,8 +120,8 @@ void mix(System& o, const Sound::Play& from, Sound::Tone& t) {
   }
   if (t.low.on) for (float& v : x) v = t.low.before = t.low.a * v + t.low.b * t.low.before;
   for (uint32_t c = 0; c < 6; c++) for (uint32_t b = 0; b < 4; b++) {
-    if (Sound::Level& l = t.tv[c][b]; l.now || l.step) louder(l, s.main[0][b][c], x, true);
-    if (c < 4) if (Sound::Level& l = t.pad[c][b]; l.now || l.step) louder(l, s.main[1][b][c], x, true);
+    if (Sound::Level& l = t.tv[c][b]; l.now || l.step) louder(l, s.main[0][b][c], x, true, &o.slidTooFar);
+    if (c < 4) if (Sound::Level& l = t.pad[c][b]; l.now || l.step) louder(l, s.main[1][b][c], x, true, &o.slidTooFar);
   }
 }
 void takeOver(Sound::Voice& v) {  // what the program has changed since the last piece
@@ -222,13 +226,16 @@ void nextPiece(System& o, Thread& t) {
   if (!s.on) { s.calls.clear(); s.working = false; return o.wait(t, s.at, "sound", true); }
   if (!s.working) {
     const uint64_t now = o.now();
-    if (now < s.next) return o.wait(t, s.at, "the next piece of sound", true, s.next);
-    s.next = s.next + 10 * PIECE < now ? now + PIECE : s.next + PIECE;  // too late for many of them: leave some out
+    if (const uint64_t at = std::max(s.next, s.began + APART); now < at) return o.wait(t, s.at, "the next piece of sound", true, at);
+    s.began = now;
+    if (s.next + PIECE < now) o.latePieces++;
+    if (s.next + 10 * PIECE < now) o.lostPieces += uint32_t((now - s.next) / PIECE), s.next = now + PIECE;  // too late for many of them: leave some out
+    else s.next += PIECE;
     s.working = true;
     startPiece(o);
   }
   while (!s.calls.empty() && !s.calls.front().function) { if (s.calls.front().a == MERGE) merge(o); else finish(o); s.calls.pop_front(); }
-  if (s.calls.empty()) { s.working = false; return o.wait(t, s.at, "the next piece of sound", true, s.next); }
+  if (s.calls.empty()) { s.working = false; return o.wait(t, s.at, "the next piece of sound", true, std::max(s.next, s.began + APART)); }
   const Sound::Call c = s.calls.front();
   s.calls.pop_front();
   if (c.data) {  // a function before may have changed them

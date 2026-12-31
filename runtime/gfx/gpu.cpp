@@ -162,9 +162,10 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
       case DRAW_INDEX_AUTO: e = draw(a[0], false, 0); leaveOut(e); break;
       case INDIRECT_BUFFER: {
         if (a[2] > 1 << 22 || a[0] + uint64_t(a[2]) * 4 > 1ull << 32) return "a display list is too large";
-        std::vector<uint32_t> list(a[2]);
+        std::vector<uint32_t>& list = lists_[depth + 1];  // its room stays
+        list.resize(a[2]);
         for (uint32_t k = 0; k < a[2]; k++) list[k] = rd32(mem_, a[0] + 4 * k);
-        e = run(list.data(), list.size(), depth + 1);
+        e = run(list.data(), a[2], depth + 1);
         break;
       }
       case OUR_SWAP:
@@ -172,7 +173,7 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
         swaps_++;
         samples_++;
         if (swaps_ % 64 == 0) for (auto* all : {&looks_, &rareLooks_}) std::erase_if(*all, [&](const auto& l) { return l.second.usedAt + 600 < swaps_; });
-        if (swaps_ % 64 == 32) std::erase_if(meshes_, [&](const auto& m) { const bool old = m.second.usedAt + 300 < swaps_; if (old && m.second.id) renderer_.forgetMesh(m.second.id); return old; });
+        if (swaps_ % 64 == 32) std::erase_if(meshes_, [&](auto& m) { const bool old = m.second.usedAt + 300 < swaps_; if (old) drop(m.second); return old; });
         std::erase_if(textures_, [&](const auto& t) { const bool old = t.second.usedAt + 120 < swaps_; if (old && t.second.texture) renderer_.forget(t.second.texture->id); return old; });  // not used for two seconds
         break;
       case OUR_SHOW: {
@@ -346,6 +347,7 @@ std::string Gpu::shader(uint32_t start, const char* kind, VertexState* vertex, P
   }
   std::string key(vertex ? "v" : "p");
   if (vertex) key.append(reinterpret_cast<const char*>(vertex), sizeof *vertex); else key.append(reinterpret_cast<const char*>(pixel), sizeof *pixel);
+  if (p->lastForm && p->last == key) { out = p->lastForm; return ""; }
   std::unique_ptr<Shader>& s = p->forms[key];
   if (const auto known = p->errors.empty() ? p->errors.end() : p->errors.find(key); known != p->errors.end()) return known->second;
   if (!s) {
@@ -354,7 +356,8 @@ std::string Gpu::shader(uint32_t start, const char* kind, VertexState* vertex, P
     s->name = p->name;
     if (std::string e = vertex ? translateVertexShader(p->code.data(), size, *vertex, *s) : translatePixelShader(p->code.data(), size, *pixel, *s); !e.empty()) { s.reset(); return p->errors[key] = e + ". It is the " + kind + " shader " + p->name; }
   }
-  out = s.get();
+  out = p->lastForm = s.get();
+  p->last = key;
   return "";
 }
 
@@ -378,10 +381,9 @@ void Gpu::touched(uint32_t address, uint64_t bytes) {
   for (uint64_t k = address >> 12, end = std::min<uint64_t>((address + bytes - 1) >> 12, (1 << 20) - 1); k <= end; k++) touches_[k] = rough_[k >> 8] = touch_;
 }
 // `rarely`: the program always says when it changes such memory, so look for changes that it did not tell us only a few times in a second.
-uint64_t Gpu::memoryVersion(uint32_t address, uint32_t bytes, bool rarely) {
+uint64_t Gpu::memoryVersion(Look& l, uint32_t address, uint32_t bytes, bool rarely) {
   constexpr uint32_t SMALL = 4096, PLACES = 64;
   if (!bytes) return 0;
-  Look& l = (rarely ? rareLooks_ : looks_)[{address, bytes}];
   l.usedAt = swaps_;
   bool all = !l.version;
   if (rarely && l.everything != everything && l.sampledAt != swaps_ + 1) all = true;  // it tells us nothing more exact: then all of it, but once for a picture
@@ -417,8 +419,10 @@ void Gpu::drawnOn(const Target& t) {
       if (apart >= 16 && uint64_t(it->first) + bytesOf(it->second.target) > t.address) it = drawn_.erase(it); else ++it;
     }
   }
-  Drawn& d = drawn_[t.address];
+  Drawn& d = at != drawn_.end() && at->second.target == t ? at->second : drawn_[t.address];
   d.version = ++versions_;
+  if (d.target == t && d.touch == touch_ && d.sample == samples_) return;  // nothing has happened to the memory since the last drawing
+  d.touch = touch_; d.sample = samples_;
   d.target = t; d.memory = memoryVersion(t.address, bytesOf(t));
 }
 // What the program drew in this part of the memory, and what is still valid.
@@ -494,18 +498,18 @@ std::string Gpu::texture(uint32_t stage, const Sampling& s, const Draw& d, Textu
   if (k.notDrawn != drawnPlaces_) {
     if (std::string e = drawnParts(info, d, use, k); !e.empty() || use.drawn.address) return e;
   }
-  if (k.texture && k.touch == touch_ && k.sample == samples_) { use.texture = k.texture.get(); return ""; }  // nothing has happened since
+  if (k.texture && k.touch == touch_ && k.sample == samples_) { use.texture = k.texture; return ""; }  // nothing has happened since
   k.touch = touch_; k.sample = samples_;
   const uint64_t memory = memoryVersion(info.address, info.bytes), smaller = memoryVersion(info.smaller, info.smallerBytes);
   if (!k.texture || memory != k.memory || smaller != k.smallerMemory) {
     const Doing doing(Work::Textures);
     if (k.texture) renderer_.forget(k.texture->id);
-    k.texture = std::make_unique<Texture>();
+    k.texture = std::make_shared<Texture>();
     k.texture->id = nextTexture_++;
     k.memory = memory; k.smallerMemory = smaller;
     if (std::string e = loadTexture(mem_, info, s.compares, *k.texture); !e.empty()) { k.texture.reset(); return e; }
   }
-  use.texture = k.texture.get();
+  use.texture = k.texture;
   return "";
 }
 
@@ -699,7 +703,7 @@ std::string Gpu::mesh(Draw& d, const std::vector<Input>& inputs, uint32_t count,
   uint64_t print = key.size();
   for (uint32_t w : key) print = (print ^ w) * 0x9E3779B97F4A7C15ull, print ^= print >> 29;
   Mesh& m = meshes_[print];
-  if (m.key != key) { if (m.id) renderer_.forgetMesh(m.id); m = {}; m.key = key; }
+  if (m.key != key) { drop(m); m = {}; m.key = key; }
   const bool today = m.usedAt == swaps_;
   m.usedAt = swaps_;
   if (m.strange || swaps_ < m.restUntil) return gather(d, inputs, count, indexed, indices, number);
@@ -709,10 +713,10 @@ std::string Gpu::mesh(Draw& d, const std::vector<Input>& inputs, uint32_t count,
     for (uint32_t w : x.indices) h = (h ^ w) * 0x100000001B3ull;
     return h;
   };
-  if (m.id && !renderer_.hasMesh(m.id)) m.id = 0, m.restUntil = swaps_ + 8;  // it was never drawn, or there was no room for it
+  if (m.id && !m.given) drop(m), m.restUntil = swaps_ + 8;  // it was never drawn
   if (m.id) {
     bool same = true;
-    for (const Range& r : m.ranges) if (memoryVersion(r.address, r.bytes, true) != r.version) { same = false; break; }
+    for (Range& r : m.ranges) if (versionOf(r) != r.version) { same = false; break; }
     if (same) {
       if (doubts) {
         Draw again{};
@@ -726,8 +730,7 @@ std::string Gpu::mesh(Draw& d, const std::vector<Input>& inputs, uint32_t count,
       meshesUsedAgain++;
       return "";
     }
-    renderer_.forgetMesh(m.id);
-    m.id = 0;
+    drop(m);
     if (++m.changes >= 3) m.changes = 0, m.restUntil = swaps_ + 60 + print % 64;  // it moves: looking for changes would only take time
   } else if (!today && m.count == 0) {  // the first time: perhaps it is never used again
     m.count = 1;
@@ -739,7 +742,8 @@ std::string Gpu::mesh(Draw& d, const std::vector<Input>& inputs, uint32_t count,
   if (indexed) {
     const uint32_t bytes = count * (indexType_ == 9 ? 4 : 2);
     if (uint64_t(indices) + bytes > 1ull << 32) return gather(d, inputs, count, indexed, indices, number);
-    m.ranges.push_back({indices, bytes, memoryVersion(indices, bytes, true)});
+    m.ranges.push_back({indices, bytes, 0});
+    m.ranges[0].version = versionOf(m.ranges[0]);
   }
   const uint32_t was = d.primitive;
   if (std::string e = gather(d, inputs, count, indexed, indices, number); !e.empty() || !d.count) return e;
@@ -755,13 +759,17 @@ std::string Gpu::mesh(Draw& d, const std::vector<Input>& inputs, uint32_t count,
     }
     if (!joined) m.ranges.push_back({uint32_t(from), uint32_t(to - from), 0});
   }
-  for (size_t k = ofIndices; k < m.ranges.size(); k++) m.ranges[k].version = memoryVersion(m.ranges[k].address, m.ranges[k].bytes, true);
+  for (size_t k = ofIndices; k < m.ranges.size(); k++) m.ranges[k].version = versionOf(m.ranges[k]);
   d.primitive = was;
   d.vertices.clear(); d.perInstance.clear(); d.indices.clear(); d.attributes.clear(); d.stride = d.instanceStride = 0;
   if (std::string e = gather(d, inputs, count, indexed, indices, number); !e.empty() || !d.count) return e;
   m.count = d.count; m.primitive = d.primitive; m.first = d.firstVertex;
   if (doubts) m.print = contents(d);
+  m.bytes = d.vertices.size() + 4 * d.indices.size();
+  if (keptBytes_ + m.bytes > MOST_KEPT) return "";  // no room: it is drawn, but not kept
+  keptBytes_ += m.bytes;
   m.id = d.mesh = nextMesh_++;
+  fresh_ = &m;
   return "";
 }
 
@@ -769,6 +777,7 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
   if (!count || !instances_) return "";
   if (count > 1 << 24) return "a draw with too many vertices";
   Draw d{};
+  fresh_ = nullptr;
   const uint32_t clip = regs_[PA_CL_CLIP_CNTL], mode = regs_[PA_SU_SC_MODE_CNTL], z = regs_[DB_DEPTH_CONTROL], control = regs_[CB_COLOR_CONTROL], mask = regs_[CB_TARGET_MASK];
   // Say no to everything that would change the picture and that we do not do yet.
   if (control & 2) return notYet("one color for several pictures");
@@ -844,10 +853,14 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
     if (u.drawn.address == d.depth.address) return notYet("reading the depth that it is drawing on");
     for (const Canvas& c : d.colors) if (u.drawn.address == c.target.address) return notYet("reading the picture that it is drawing on");
   }
-  { const Doing doing(Work::Drawing); if (std::string e = renderer_.draw(d); !e.empty()) return e; }
+  Target on[9];  // the renderer may take the draw apart
+  size_t targets = 0;
+  for (const Canvas& c : d.colors) if (c.target.address) on[targets++] = c.target;
+  if (d.depth.address && (d.depthWrite || d.stencil)) on[targets++] = d.depth;
   draws++;
-  for (const Canvas& c : d.colors) if (c.target.address) drawnOn(c.target);
-  if (d.depth.address && (d.depthWrite || d.stencil)) drawnOn(d.depth);
+  { const Doing doing(Work::Drawing); if (std::string e = renderer_.draw(d); !e.empty()) { draws--; return e; } }
+  if (fresh_) fresh_->given = true;
+  for (size_t k = 0; k < targets; k++) drawnOn(on[k]);
   return "";
 }
 
@@ -864,7 +877,7 @@ class Recorder : public Renderer {
     line_(s);
     return "";
   }
-  std::string draw(const Draw& d) override {
+  std::string draw(Draw& d) override {
     std::string s = std::string("draw ") + d.vertexShader->name + " " + d.pixelShader->name + " primitive " + std::to_string(d.primitive) + " count " + std::to_string(d.count) + " x" + std::to_string(d.instances) + " on" + (d.colors.empty() ? " nothing" : "");
     for (size_t n = 0; n < d.colors.size(); n++) if (d.colors[n].target.address) s += (n ? " and " + std::to_string(n) + ": " : " ") + text(d.colors[n].target);
     if (d.depth.address) s += " with " + text(d.depth);
