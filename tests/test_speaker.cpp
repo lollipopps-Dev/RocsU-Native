@@ -1,6 +1,7 @@
 // The place where sound waits for the speaker: no clicks and no holes, although pieces come at uneven times and the clocks differ a little.
 #include <cstdio>
 #include <cstdlib>
+#include "../core/os/limiter.h"
 #include "../core/os/speaker.h"
 using rocsu::Speaker;
 #define CHECK(x) do { if (!(x)) { printf("FAILED line %d: %s\n", __LINE__, #x); return 1; } } while (0)
@@ -48,6 +49,20 @@ int main() {
     int left = 0;
     while (s.gaps == 1) s.take(out, 144), left++;
     CHECK(left * 144 < 2 * int(Speaker::WAITING));
+  }
+  {  // the limiter: nothing changes until it is too loud. Then the shape stays, and it comes back later
+    rocsu::Limiter l;
+    int32_t in[144];
+    int16_t out[288];
+    double phase = 0;
+    auto piece = [&](double size) { for (int32_t& v : in) v = int32_t(size * sin(phase)), phase += 0.05; l.run(144, [&](uint32_t c, uint32_t k) { return c ? -in[k] : in[k]; }, out); };
+    for (int n = 0; n < 50; n++) { piece(32000); for (int k = 0; k < 144; k++) CHECK(out[2 * k] == in[k] && out[2 * k + 1] == -in[k]); }
+    CHECK(!l.quieter());
+    int cut = 0;
+    for (int n = 0; n < 200; n++) { piece(66000); if (n) for (int k = 0; k < 144; k++) cut += abs(out[2 * k]) >= 32767 && abs(in[k]) < 65000; }
+    CHECK(l.quieter() && cut == 0);
+    for (int n = 0; n < 200; n++) piece(20000);
+    CHECK(!l.quieter() && out[2 * 100] == in[100]);
   }
   printf("speaker: ok\n");
 }

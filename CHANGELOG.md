@@ -5,6 +5,25 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.13-b (build 27)
+
+**Only about sound.** On a Thor Max, 0.0.13 did not repair the sound: you heard something for 1 or 2 seconds, then nothing for 15 to 20 seconds, then a short blurt. So our explanation in 0.0.13 was wrong, or only a small part of it. Sorry. Your log shows that the sound now arrives on time, so the silence was made inside RocsU's own sound code.
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **Music that is loaded bit by bit:** a long piece of music does not fit into a small memory. So a game loads it in blocks: while one block plays, it says "go on with that one next". From that moment, RocsU counted wrongly and read an empty part of the memory. Empty memory is silence. This is a mistake in RocsU, and it is corrected
+- **Jumping back:** when a piece of sound was due while the game was in the middle of a change, the music jumped back a little and could miss the end of a block. That is corrected, too
+- **Too many loud sounds at once:** your log shows that all sounds together reached up to 204% of the loudest that is possible. RocsU cut off everything above 100%, which crackles. Now it turns all of it down for a moment. RocsU also ignored how loud the game sets the TV and the GamePad as a whole, and now it listens
+- **New in the log:** how long it was silent although something played, the longest silence, and how many voices were in exactly this situation. If the sound is still not right, this shows where to look
+- **Still missing:** sound that a game plays only on the GamePad, and some sound effects such as the chorus
+
+Please play the first level again, press Back and choose "Share log". Please also say: does the music go on without stopping? Do jumps, gems and plants have their sound?
+
+**Coming next, in 0.0.13-c:** the frame rate that drops when you get the diamond or pull a plant.
+
+**Tested:** on Linux, with a new test program that plays music in blocks, as games do. The old version loses about 3 of 10 parts of it. This version loses nothing, not one of 67,000 samples.
+**Not tested:** Captain Toad with this version. The mistake is real and fits what you hear, but only your ears and the log can say if it was the only one.
+
 ## 0.0.13 (build 26)
 
 **The sound that went on and off, the jitter and the slow first level.** On a Thor Max, 0.0.12 could be heard for the first time. But in the first level of Captain Toad: Treasure Tracker the sound kept going on and off, and the game made only about 29 pictures in a second. It needs 60.

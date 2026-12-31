@@ -352,6 +352,10 @@ int command(int argc, char** argv, const Host& host) {
       const auto of = [](std::atomic<uint32_t>& v) { return double(v.exchange(0)) / 327.68; };
       fprintf(stderr, ". %u sounds started, at most %u at a time, %u waited, busy %u times. Loudest: sound data %.0f%%, with volume %.0f%%, mixed %.0f%%\n",
               n.started.exchange(0), n.playing.exchange(0), n.waiting.exchange(0), n.busy.exchange(0), of(n.data), of(n.voices), of(n.mixed));
+      const uint32_t every = std::max(1u, n.voicePieces.exchange(0));
+      const auto part = [&](std::atomic<uint32_t>& v) { return 100.0 * v.exchange(0) / every; };
+      fprintf(stderr, "  silent although something played: %.2f s, the longest %.2f s. Of what the voices played, %.0f%% was in a loop or stream, %.0f%% empty data, %.0f%% without volume, %.0f%% counted from a later block. Turned down because it was too loud: %.2f s. The game's volume for the TV: %.0f%%, for the GamePad: %.0f%%\n",
+              n.silent.exchange(0) * 0.003, n.silentInARow.exchange(0) * 0.003, part(n.repeating), part(n.zeros), part(n.noVolume), part(n.below), n.limited.exchange(0) * 0.003, console.sound->deviceLevel[0] / 327.68, console.sound->deviceLevel[1] / 327.68);
     }
     if (all && g && g->gpu.leftOut) fprintf(stderr, "Not drawn, because RocsU cannot do it yet:%s\n", g->gpu.skipped().c_str());
   };

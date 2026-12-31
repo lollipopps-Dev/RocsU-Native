@@ -7,7 +7,7 @@ typedef struct { u16 now; s16 step; } Level;
 extern void AXInit(void), AXQuit(void), AXFreeVoice(Voice*), AXSetVoiceState(Voice*, u32), AXSetVoiceOffsets(Voice*, const Offsets*), AXSetVoiceSrcType(Voice*, u32), AXSetVoiceVe(Voice*, const Level*), AXSetVoiceType(Voice*, u32),
   AXSetVoiceAdpcm(Voice*, const void*), AXSetVoiceAdpcmLoop(Voice*, const void*), AXSetVoiceLpf(Voice*, const void*), AXSetVoiceBiquad(Voice*, const void*);
 extern Voice* AXAcquireVoiceEx(u32, void (*)(Voice*, u32, u32), u32); extern int AXSetVoiceSrcRatio(Voice*, f32), AXSetVoiceDeviceMix(Voice*, u32, u32, const Level*), AXUserBegin(void), AXUserEnd(void);
-extern int AXRegisterAuxCallback(u32, u32, u32, void (*)(int**, void*, u32*), void*), AXRegisterDeviceFinalMixCallback(u32, void (*)(void*)), AXSetAuxReturnVolume(u32, u32, u32, u16);
+extern int AXRegisterAuxCallback(u32, u32, u32, void (*)(int**, void*, u32*), void*), AXRegisterDeviceFinalMixCallback(u32, void (*)(void*)), AXSetAuxReturnVolume(u32, u32, u32, u16), AXSetDeviceVolume(u32, u32, u16);
 #define FAIL(...) do { OSReport("line %d: ", __LINE__); OSReport(__VA_ARGS__); exit(1); } while (0)
 #define SECOND 62156250ll
 #define PIECES 6
@@ -147,6 +147,10 @@ int start(void) {
   AXUserBegin(); v = voice(); all(0x8000, 0x8000, 0); Voice* w = voice(); AXSetVoiceDeviceMix(w, 0, 0, levels[0]); AXSetVoiceSrcType(w, 0); place(w, 0xA, 1, 0, 1023, 0, samples); AXSetVoiceState(w, 1);
   AXSetVoiceSrcType(v, 0); place(v, 0xA, 1, 0, 1023, 0, samples); listen(v); AXSetVoiceState(w, 0); AXFreeVoice(w);
   if (heard[0][300] != 60000) FAIL("two together: %d\n", heard[0][300]);
+  /* The whole TV at a quarter, the GamePad as before. */
+  if (AXSetDeviceVolume(0, 0, 0x2000) || !AXSetDeviceVolume(5, 0, 0)) FAIL("the TV's volume\n");
+  AXUserBegin(); v = voice(); all(0x8000, 0x8000, 0); AXSetVoiceSrcType(v, 0); place(v, 0xA, 1, 0, 1023, 0, samples); listen(v);
+  if (heard[0][300] != 7500) FAIL("a quarter: %d\n", heard[0][300]);
   OSReport("ALL PARTS OK\n");
   exit(0);
 }
