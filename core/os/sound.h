@@ -39,7 +39,7 @@ struct Sound {
   uint32_t at = 0;                        // the voices as the program sees them
   bool on = false, working = false;       // working: in the middle of a piece of sound
   uint32_t thread = 0, mixer = 1;
-  uint64_t next = 0;
+  uint64_t next = 0, began = 0;           // when the next piece is due, and when the last one began
   uint64_t pieces = 0;
   struct Call { uint32_t function, a, b, c, data = 0; };  // data: where its sound is, if it gets some. No function: a step of our own, a says which
   std::deque<Call> calls;                 // functions of the program that belong to this piece

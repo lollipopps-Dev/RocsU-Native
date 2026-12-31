@@ -107,6 +107,8 @@ How it works now: one host thread plays all three cores. The cores take turns. A
 - The program and the graphics run at the same time. The program's thread only writes commands and hands them over as numbered lists (`Graphics::submit`); the graphics thread carries them out in order.
   A finished picture counts as shown only when its list is done, and `GX2DrawDone` waits for its list, so a program never sees memory change too early. News about changed memory (`System::touched`) waits in the same lists.
   A program can be at most two pictures ahead.
+- A third thread talks to Vulkan (`runtime/gfx/relay.cpp`). `gpu.cpp` puts finished jobs in a row, and everything a job needs is in it: this thread never looks at the program's memory. It may be one picture behind.
+  An error therefore comes later than the drawing that caused it; what may be left out is left out there. `settle()` waits until everything is done.
 - Anything the renderer does not know stops the program with its name. It never draws something else instead.
 - Vulkan 1.3 is needed. A program that draws runs on its own screen (`GameActivity`), in its own Android process, so a crash cannot close the app.
 - **Shaders** are the small programs that run on the graphics chip. `runtime/gfx/shader.cpp` translates the console's (Latte, a relative of AMD's R700)
@@ -131,6 +133,8 @@ How it works now: one host thread plays all three cores. The cores take turns. A
 - **Kept shapes:** `Gpu::mesh` gives vertices and indices that stay the same a number, and the renderer keeps them in the chip's memory. They are made again when the program says that it changed that memory; a few times in a second we also look ourselves.
   With `graphics=checked`, every kept shape is made again and compared.
 - **Kept shaders:** the driver's finished shaders are saved next to the build (`<build>.gpu`), with a fingerprint against damage. They stay on the device.
+- **The sound thread goes first:** a thread that is woken by the sound (and one woken by that thread) gets turns until it waits again, for at most 2 ms. Pieces of sound are at least 1.7 ms apart, as in Cemu, so that the program can answer in between.
+- **The app's own sounds** come from `scripts/make_sounds.py`: sine waves and noise, no recordings. `Sounds.java` plays them.
 - **Sound:** `core/os/sound.cpp` has its own thread of the console, which makes a piece of sound every 3 ms, moves voices on and calls the program. It unpacks, resamples, filters and mixes them (32,000 samples in a second), runs the program's effects one piece later as on the console, and makes 48,000 samples in a second.
   `core/os/speaker.h` keeps 50 ms of finished sound waiting for the device's speaker, and plays it up to half a percent faster or slower to keep that amount. The app plays it with Android's AAudio. Only the TV's sound is played.
 - **Reading what was drawn:** a drawing stays in the graphics chip's memory. If a program reads that place as a texture, it gets the drawing, as long as the

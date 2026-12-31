@@ -11,3 +11,11 @@ for n in 0 1 2 3 4 5 6 7 8 9; do
   diff $root/tests/homebrew/sound.expected $t/out || { echo "run $n is wrong"; exit 1; }
 done
 echo "10 of 10 runs are right"
+# A thread that changes sounds must be done before the next piece, also while the rest of the program is busy. Up to 3 tries: this one needs real time.
+prog=($hb/late.rpx)
+if [ $what = play ]; then "$@" build $hb/late.rpx $t/l.rocsu > /dev/null; prog+=($t/l.rocsu); fi
+for n in 1 2 3; do
+  timeout 60 "$@" $what "${prog[@]}" messages > $t/out 2> $t/err || { cat $t/out $t/err; exit 1; }
+  [ "$(cat $t/out)" != "in time" ] || { echo "in time"; exit 0; }
+done
+cat $t/out; exit 1

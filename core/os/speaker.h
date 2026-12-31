@@ -40,7 +40,7 @@ class Speaker {
     }
     out_.store(out, std::memory_order_release);
   }
-  std::atomic<uint32_t> gaps{0};
+  std::atomic<uint32_t> gaps{0}, missed{0};  // missed: how often the device itself had nothing to play
 
  private:
   std::vector<int16_t> all_ = std::vector<int16_t>(2 * ROOM);

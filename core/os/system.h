@@ -37,6 +37,8 @@ struct Thread {
   const char* waitsFor = "";
   uint64_t wakeAt = 0;          // or after this time. 0: never
   uint64_t order = 0;           // who became ready first
+  uint64_t urgent = 0;          // it belongs to the sound: until this time, it goes on before the others get a turn
+  size_t number = 0;            // of its place in System::busy
   bool ready() const { return !waiting && !done && suspended == 0; }
 };
 
@@ -69,6 +71,10 @@ class System {
   // For the log: how far the sound comes, since somebody set these to 0. Voices that started, the most at a time that play or wait for the end of a change,
   // how often the program was told that something is being changed, and the loudest sample in the sound data, after the voices' volume, and all together.
   struct SoundCounts { std::atomic<uint32_t> started, playing, waiting, busy, data, voices, mixed; } soundCounts{};
+  // For the log as well: slides of the volume that went too far, pieces of sound that began more than 3 ms late, and pieces left out.
+  std::atomic<uint32_t> slidTooFar{0}, latePieces{0}, lostPieces{0};
+  struct Busy { std::atomic<uint32_t> thread, core; std::atomic<int32_t> priority; std::atomic<uint64_t> ticks; } busy[32]{};  // the time of each thread, in Timing::ticks
+  std::string mostCalled(double pictures);                // since the last time: the functions that the program calls most
   std::atomic<uint32_t> loudest[2] = {};                  // of the TV and the GamePad since somebody set this to 0. The most is 32768
   std::function<std::string()> whileResting;  // called by the program's thread, several times a second, while the program rests
   void tellThreads() { tell_ = true; }  // writes down soon what every thread waits for. Any thread may call this
@@ -185,6 +191,9 @@ class System {
   static constexpr size_t TRAIL = 48;
   struct Step { std::atomic<uint32_t> function{0}, from{0}, thread{0}, times{0}; };  // also read by the thread that watches for a freeze
   Step trail_[TRAIL];
+  static constexpr size_t COUNTED = 4096;
+  std::atomic<uint32_t> recent_[COUNTED] = {}; // calls since the last mostCalled()
+  Thread* running_ = nullptr;
   std::vector<uint64_t> count_;                // calls of each function
   std::string until_;
   uint32_t mostSeconds_ = 0;

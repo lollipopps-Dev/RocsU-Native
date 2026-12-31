@@ -1,8 +1,10 @@
-// Where the time of a run goes. Two threads count: the program's and the one for graphics. Each is always in exactly one of these; changing costs a few nanoseconds.
+// Where the time of a run goes. Three threads count: the program's, the one that reads its drawings, and the one that tells the graphics chip. Each is always in exactly one of these; changing costs a few nanoseconds.
 #pragma once
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
+#include <sched.h>
 
 namespace rocsu {
 
@@ -38,8 +40,12 @@ class Timing {
     current_ = to;
     return before;
   }
-  static inline thread_local int lane = 0;                                   // 0: the program, 1: graphics. Other threads must not count
-  static inline std::atomic<uint64_t> spent[2][int(Work::Count)]{};  // any thread may read these
+  static inline thread_local int lane = 0;                                   // 0: the program, 1: graphics, 2: the graphics chip's. Other threads must not count
+  static constexpr int LANES = 3;
+  static void here() { core[lane].store(sched_getcpu(), std::memory_order_relaxed); }  // remembers which core of this device the thread is on
+  static inline std::atomic<int> core[LANES]{};
+  static inline std::function<void()> begins;                                // each of these threads calls it first
+  static inline std::atomic<uint64_t> spent[LANES][int(Work::Count)]{};  // any thread may read these
  private:
   static inline thread_local Work current_ = Work::System;
   static inline thread_local uint64_t last_ = 0;

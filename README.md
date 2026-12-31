@@ -106,6 +106,7 @@ RocsU Native is an independent fan project. It is not affiliated with, endorsed 
 ## Credits
 
 - **Lollipopps-Dev**: creator and lead developer
+- **The app's music and sound effects**: made for RocsU Native by our own script, `scripts/make_sounds.py`. No recordings and nobody else's music
 - **Peanuts Native**: inspiration for the project, and for the home page: large game covers, tabs, views, settings as cards, and the second screen that explains them (no code copied)
 - **Cemu** and **decaf-emu**: open-source Wii U projects used for research. Our picture layouts are compared with both
 - **XenonRecomp**: research reference for PowerPC recompilation

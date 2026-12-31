@@ -36,7 +36,7 @@ struct Uniform { uint32_t stage, binding; const uint8_t* data; uint32_t size; };
 
 struct TextureUse {  // one picture that a shader reads
   uint32_t stage = 0, binding = 0;
-  const Texture* texture = nullptr;       // from the program's memory. It lives until Renderer::forget. Null: the program drew it itself, on `drawn`
+  std::shared_ptr<const Texture> texture; // from the program's memory. Null: the program drew it itself, on `drawn`
   Target drawn;
   struct Part { Target target; uint32_t level = 0, layer = 0; uint64_t version = 0; };
   std::vector<Part> parts;                // with `texture`: the program drew these parts of it. The same number: nothing was drawn on it since then
@@ -70,7 +70,7 @@ struct Draw {
   float alphaReference = 0;
   std::vector<uint32_t> indices;          // empty: the vertices one after the other
   uint64_t mesh = 0;                      // not 0: vertices and indices are the same whenever this number is. The renderer may keep them
-  bool meshKept = false;                  // the renderer has them already (Renderer::hasMesh), and they are left out here
+  bool meshKept = false;                  // the renderer got them with this number before, and they are left out here
   uint32_t count = 0, instances = 1;
   std::array<float, 6> viewport{};        // x, y, width, height (negative: up side down), nearest and farthest depth
   std::array<int32_t, 4> scissor{};       // left, top, width, height
@@ -92,21 +92,26 @@ class Renderer {  // every function returns an error text, or ""
   virtual ~Renderer() = default;
   std::function<bool(const std::string&)> rougher;  // may it do something simpler than the program asked for? It hears what
   virtual std::string clear(const Target& color, const float* rgba, const Target& depth, const float* depthValue, const uint32_t* stencilValue) = 0;
-  virtual std::string draw(const Draw& d) = 0;
+  virtual std::string draw(Draw& d) = 0;  // it may take the contents out of it
   virtual std::string show(const Target& color, bool gamepad, uint32_t width, uint32_t height, bool srgb = false) = 0;  // copies it to the TV's or the GamePad's picture. srgb: that holds sRGB
   virtual std::string copy(const Target& from, const Target& to) = 0;  // the same size and kind of points
   virtual void forget(uint64_t texture) = 0;  // it will not be used again
   virtual bool keepsMeshes() const { return false; }
-  virtual bool hasMesh(uint64_t) const { return false; }
   virtual void forgetMesh(uint64_t) {}
   virtual std::string swap() = 0;    // the copied pictures become visible
   virtual std::string finish() = 0;  // gives everything so far to the graphics chip
+  virtual std::string settle() { return ""; }  // waits until all of this has been carried out. After it, other threads may use what is behind this renderer
+  std::function<bool(std::string&, bool)> leftOut;  // for errors that come later: may this be left out? true: it was a draw
+  std::function<void()> pictureDone;  // after every swap that worked
 };
 
 class Gpu {
  public:
-  Gpu(uint8_t* mem, Renderer& r) : mem_(mem), renderer_(r), regs_(0x10000), kept_(0x10000) { renderer_.rougher = [this](const std::string& what) { return rougher(what); }; }
-  ~Gpu() { renderer_.rougher = nullptr; }
+  Gpu(uint8_t* mem, Renderer& r) : mem_(mem), renderer_(r), regs_(0x10000), kept_(0x10000) {
+    renderer_.rougher = [this](const std::string& what) { return rougher(what); };
+    renderer_.leftOut = [this](std::string& e, bool draw) { if (!leaveOut(e)) return false; if (draw) draws--; return true; };
+  }
+  ~Gpu() { renderer_.settle(); renderer_.rougher = nullptr; renderer_.leftOut = nullptr; }
   std::string run(const uint32_t* words, size_t count, int depth = 0);
   uint32_t reg(uint32_t n) const { return regs_[n & 0xFFFF]; }
   uint32_t tvWidth = 1280, tvHeight = 720;
@@ -136,19 +141,22 @@ class Gpu {
   static void describe(Draw& d, const std::vector<Input>& inputs);
   void collect(Draw& d, const std::vector<Input>& inputs, uint32_t lowest, uint32_t number);
   // Most of what a game draws is the same in every picture. Then its vertices and indices stay in the graphics chip's memory.
-  struct Range { uint32_t address, bytes; uint64_t version; };
-  struct Mesh { std::vector<uint32_t> key; uint64_t id = 0, usedAt = 0, print = 0; std::vector<Range> ranges; uint32_t count = 0, primitive = 0, first = 0, changes = 0; uint64_t restUntil = 0; bool strange = false; };
+  struct Look { uint64_t print = 0, few = 0, version = 0, sampledAt = 0, usedAt = 0, everything = 0; uint32_t seen = 0; };
+  struct Range { uint32_t address, bytes; uint64_t version; Look* look = nullptr; };
+  struct Mesh { std::vector<uint32_t> key; uint64_t id = 0, usedAt = 0, print = 0; std::vector<Range> ranges; uint32_t count = 0, primitive = 0, first = 0, changes = 0; uint64_t restUntil = 0; size_t bytes = 0; bool strange = false, given = false; };  // given: the renderer has it
   std::string mesh(Draw& d, const std::vector<Input>& inputs, uint32_t count, bool indexed, uint32_t indices);
   std::string gather(Draw& d, const std::vector<Input>& inputs, uint32_t count, bool indexed, uint32_t indices, uint32_t& number);
   std::string shaders(Draw& d, VertexState& state);
   std::string shader(uint32_t start, const char* kind, VertexState* vertex, PixelState* pixel, const Shader*& out);
   std::string texture(uint32_t stage, const Sampling& s, const Draw& d, TextureUse& out);
-  struct Drawn { Target target; uint64_t memory = 0, version = 0; };
+  struct Drawn { Target target; uint64_t memory = 0, version = 0, sample = 0; uint32_t touch = 0; };
   uint64_t printOf(uint32_t address, uint32_t bytes);
-  uint64_t memoryVersion(uint32_t address, uint32_t bytes, bool rarely = false);  // another number whenever this memory has changed
+  uint64_t memoryVersion(uint32_t address, uint32_t bytes, bool rarely = false) { return memoryVersion((rarely ? rareLooks_ : looks_)[{address, bytes}], address, bytes, rarely); }
+  uint64_t versionOf(Range& r) { if (!r.look) r.look = &rareLooks_[{r.address, r.bytes}]; return memoryVersion(*r.look, r.address, r.bytes, true); }  // a mesh is forgotten long before its look
+  uint64_t memoryVersion(Look& l, uint32_t address, uint32_t bytes, bool rarely);  // another number whenever this memory has changed
   void drawnOn(const Target& t);
   std::vector<Drawn*> drawnIn(uint32_t address, uint32_t bytes);
-  struct Kept { std::unique_ptr<Texture> texture; uint64_t memory = 0, smallerMemory = 0, usedAt = 0, sample = 0, notDrawn = 0; uint32_t touch = 0; std::map<uint32_t, std::pair<uint32_t, uint32_t>> places; };  // notDrawn: nothing was drawn in its memory, when drawnPlaces_ had this value
+  struct Kept { std::shared_ptr<Texture> texture; uint64_t memory = 0, smallerMemory = 0, usedAt = 0, sample = 0, notDrawn = 0; uint32_t touch = 0; std::map<uint32_t, std::pair<uint32_t, uint32_t>> places; };  // notDrawn: nothing was drawn in its memory, when drawnPlaces_ had this value
   // places: for every address of a part of it, which size and layer that is
   std::string drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use, Kept& kept);
   void smoothed(Target& t);
@@ -164,7 +172,7 @@ class Gpu {
   bool keeping_ = false;
   uint32_t indexType_ = 0, instances_ = 1;
   // Translated shaders. A program may put another shader in the same place, so the code itself is compared.
-  struct Program { std::vector<uint8_t> code; std::string name; uint32_t textures = 0; std::map<std::string, std::unique_ptr<Shader>> forms; std::map<std::string, std::string> errors; };
+  struct Program { std::vector<uint8_t> code; std::string name; uint32_t textures = 0; std::map<std::string, std::unique_ptr<Shader>> forms; std::map<std::string, std::string> errors; std::string last; const Shader* lastForm = nullptr; };  // last: most draws use the same form as the one before
   std::map<std::string, Program> programs_;  // by fingerprint
   std::map<uint64_t, Program*> places_;      // by address and size
   // Pictures from the program's memory, by their registers. Their memory is looked at again after every batch of commands.
@@ -174,14 +182,17 @@ class Gpu {
   std::map<uint32_t, Drawn> drawn_;
   uint64_t versions_ = 0, drawnPlaces_ = 1;  // drawnPlaces_ changes when there is a drawing in a new place
   std::vector<uint8_t> roomForVertices_, roomForInstances_;  // kept from draw to draw, because asking for memory takes time
-  std::vector<uint32_t> roomForIndices_, meshKey_;
-  struct Look { uint64_t print = 0, few = 0, version = 0, sampledAt = 0, usedAt = 0, everything = 0; uint32_t seen = 0; };
+  std::vector<uint32_t> roomForIndices_, meshKey_, lists_[10];
   std::map<std::pair<uint32_t, uint32_t>, Look> looks_, rareLooks_;  // by address and size. rareLooks_: vertices and indices
   std::vector<uint32_t> touches_;                        // for every 4 kB: when the program last said that it changed this
   std::vector<uint32_t> rough_;                          // the same for every MB, to look faster
   uint32_t touch_ = 1;
   uint64_t memoryVersions_ = 0, samples_ = 1;
   uint64_t swaps_ = 0, nextTexture_ = 1, nextMesh_ = 1;
+  static constexpr size_t MOST_KEPT = 200 << 20;         // bytes of meshes
+  size_t keptBytes_ = 0;
+  Mesh* fresh_ = nullptr;                                // the one that this draw gives to the renderer
+  void drop(Mesh& m) { if (m.id) renderer_.forgetMesh(m.id), keptBytes_ -= m.bytes; m.id = 0; m.given = false; }
   std::unordered_map<uint64_t, Mesh> meshes_;            // by a fingerprint of the key
   mutable std::mutex skippedLock_;
   std::map<std::string, uint64_t> skipped_;
@@ -195,6 +206,9 @@ struct ColorFormat { uint32_t gx2; Points points; Form form; uint32_t bytes; con
 const ColorFormat* colorFormat(Pixels p);  // or null: a depth, or nothing
 
 // Writes down every command as a line of text. Runs anywhere, so ARM64 and PC can be compared without a graphics chip.
+// Does the same as `to`, in a thread of its own.
+std::unique_ptr<Renderer> makeRelay(std::unique_ptr<Renderer> to);
+
 std::unique_ptr<Renderer> makeRecorder(std::function<void(const std::string&)> line);
 
 }  // namespace rocsu::gfx

@@ -19,6 +19,7 @@ using namespace gfx;
 
 void Graphics::work() {
   Timing::lane = 1;
+  if (Timing::begins) Timing::begins();
   Timing::change(Work::Idle);
   std::unique_lock hold(lock_);
   for (;;) {
@@ -27,6 +28,7 @@ void Graphics::work() {
     const std::vector<uint32_t> list = std::move(lists_.front());
     lists_.pop_front();
     hold.unlock();
+    Timing::here();
     if (late) std::this_thread::sleep_for(std::chrono::milliseconds(late));
     std::string e;
     if (!failed_) e = gpu.run(list.data(), list.size());  // after an error the run is over, and nothing is drawn any more

@@ -2,7 +2,10 @@
 #include <jni.h>
 #include <aaudio/AAudio.h>
 #include <android/native_window_jni.h>
+#include <android/performance_hint.h>
 #include <fcntl.h>
+#include <sched.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #define VK_USE_PLATFORM_ANDROID_KHR
 #include <vulkan/vulkan.h>
@@ -15,6 +18,7 @@
 #include "../../../../../core/os/pad.h"
 #include "../../../../../core/os/speaker.h"
 #include "../../../../../core/selftest.h"
+#include "../../../../../core/timing.h"
 #include "../../../../../runtime/commands.h"
 #include "../../../../../runtime/gfx/vulkan.h"
 
@@ -82,8 +86,9 @@ static void openSound() {  // with soundLock held
   AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
   AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
   AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_GAME);
-  AAudioStreamBuilder_setDataCallback(b, [](AAudioStream*, void*, void* to, int32_t count) -> aaudio_data_callback_result_t {
+  AAudioStreamBuilder_setDataCallback(b, [](AAudioStream* from, void*, void* to, int32_t count) -> aaudio_data_callback_result_t {
     speaker.take(static_cast<int16_t*>(to), uint32_t(count));
+    speaker.missed = uint32_t(std::max(0, AAudioStream_getXRunCount(from)));
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
   }, nullptr);
   AAudioStreamBuilder_setErrorCallback(b, [](AAudioStream* gone, void*, aaudio_result_t) {  // for example: headphones were plugged in. A new one must come from another thread
@@ -103,6 +108,54 @@ static void openSound() {  // with soundLock held
     fprintf(stderr, "sound: %d times in a second, %d at once\n", AAudioStream_getSampleRate(stream), AAudioStream_getFramesPerBurst(stream));
   } else stream = nullptr;
   if (r != AAUDIO_OK) fprintf(stderr, "NOTE: no sound: %s\n", AAudio_convertResultToText(r));
+}
+
+// A picture must be ready in 16.7 ms. Android saves battery with slow cores and low speeds, and does not know that three threads work on the same picture.
+static std::mutex busyLock;
+static std::vector<int32_t> busyThreads;
+static void busyThread() {  // called by each of them when it begins
+  const int32_t id = gettid();
+  unsigned speed[64] = {}, slowest = ~0u, fastest = 0;
+  const int cores = std::min<int>(64, int(sysconf(_SC_NPROCESSORS_CONF)));
+  for (int k = 0; k < cores; k++) if (FILE* f = fopen(("/sys/devices/system/cpu/cpu" + std::to_string(k) + "/cpufreq/cpuinfo_max_freq").c_str(), "r")) {
+    if (fscanf(f, "%u", &speed[k]) != 1) speed[k] = 0;
+    fclose(f);
+    if (speed[k]) slowest = std::min(slowest, speed[k]), fastest = std::max(fastest, speed[k]);
+  }
+  int good = 0;
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  for (int k = 0; k < cores; k++) if (speed[k] > slowest) { CPU_SET(k, &set); good++; }
+  const bool chosen = good >= 4 && !sched_setaffinity(id, sizeof set, &set);  // not on the slowest cores, if enough others are there
+  const bool first = !setpriority(PRIO_PROCESS, id_t(id), -10);
+  std::lock_guard hold(busyLock);
+  busyThreads.push_back(id);
+  if (busyThreads.size() == 1) fprintf(stderr, "cores: %d, up to %u MHz. The game uses the %d faster ones: %s. It goes before other work: %s\n", cores, fastest / 1000, good, chosen ? "yes" : "no", first ? "yes" : "no");
+}
+static void tellAndroid() {  // after every picture: how long the busiest of the three worked. Then Android chooses the speed of the cores for that
+  static APerformanceHintSession* session;
+  static size_t known;
+  static uint64_t before[rocsu::Timing::LANES];
+  static int pictures;
+  APerformanceHintManager* manager = APerformanceHint_getManager();
+  if (!manager) return;
+  std::vector<int32_t> threads;
+  { std::lock_guard hold(busyLock); threads = busyThreads; }
+  if (threads.size() != known) {
+    if (session) APerformanceHint_closeSession(session);
+    session = APerformanceHint_createSession(manager, threads.data(), threads.size(), 14'000'000);
+    known = threads.size();
+    fprintf(stderr, "Android %s\n", session ? "is told how long each picture takes" : "does not want to know how long a picture takes");
+  }
+  uint64_t most = 0;
+  for (int lane = 0; lane < rocsu::Timing::LANES; lane++) {
+    uint64_t all = 0;
+    for (int k = 0; k < int(rocsu::Work::Count); k++) if (rocsu::Work(k) != rocsu::Work::Idle && rocsu::Work(k) != rocsu::Work::Chip) all += rocsu::Timing::spent[lane][k];
+    most = std::max(most, all - before[lane]);
+    before[lane] = all;
+  }
+  const int64_t ns = int64_t(rocsu::Timing::milliseconds(most) * 1e6);
+  if (session && ++pictures > 2 && ns > 0) APerformanceHint_reportActualWorkDuration(session, ns);
 }
 
 static uint64_t surfaceFor(void* instance, void* find) {
@@ -141,6 +194,8 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* en
   { std::lock_guard hold(windowLock); if (!windowNumber++) window = ANativeWindow_fromSurface(env, surface); }
   rocsu::Host host;
   host.pad = &pad;
+  rocsu::Timing::begins = busyThread;
+  host.pictureDone = tellAndroid;
   host.speaker = &speaker;
   { std::lock_guard hold(windowLock); started = true; if (!resting) changeSound(true); }
   host.leave = [=](int code) {

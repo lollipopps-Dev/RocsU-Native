@@ -126,6 +126,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
             bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
         }
         if (!game) return;
+        sounds = new Sounds(this);
         remember();
         Toast.makeText(this, "The Back button opens the menu", Toast.LENGTH_LONG).show();
         changed();
@@ -261,6 +262,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
     private void openMenu() {
         if (menuOpen || isFinishing()) return;
         menuOpen = true;
+        sounds.play(Sounds.Sound.SETTINGS);
         keys = arrows = triggers = stickX = stickY = 0;
         press(0);
         move(0, 0, 0, 0);
@@ -271,6 +273,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
         menu.opened();
     }
     @Override public void back() {
+        sounds.play(Sounds.Sound.BACK);
         menuOpen = paused = false;
         arrangeScreens();
         rest();
@@ -432,6 +435,9 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
         if (visible) { long t = lastTime; everySecond(); if (t == 0) lastTime = 0; }
     }
     /** A thin layer over the picture. Android lays it on top; the game does not know. */
+    @Override public Sounds sounds() { return sounds; }
+    private Sounds sounds;  // for the menu of a game
+
     private static final class Filter extends View {
         int kind;
         private final Paint paint = new Paint();
