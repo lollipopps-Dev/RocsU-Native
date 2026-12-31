@@ -3,12 +3,16 @@
 #include <atomic>
 #include <dlfcn.h>
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <cstdio>
 #include <cmath>
 #include <cstring>
 #include <map>
 #include <unordered_map>
 #include <mutex>
+#include <thread>
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 
@@ -33,7 +37,7 @@ struct Functions {
   INSTANCE_FUNCTIONS(DECLARE) DEVICE_FUNCTIONS(DECLARE) WINDOW_FUNCTIONS(DECLARE) SURFACE_FUNCTIONS(DECLARE)
 };
 
-struct Memory { VkDeviceMemory memory = VK_NULL_HANDLE; void* at = nullptr; };
+struct Memory { VkDeviceMemory memory = VK_NULL_HANDLE; void* at = nullptr; uint32_t kind = 0; VkDeviceSize size = 0; };
 struct Buffer { VkBuffer buffer = VK_NULL_HANDLE; Memory memory; VkDeviceSize size = 0, used = 0; };
 struct Image {
   VkImage image = VK_NULL_HANDLE;
@@ -47,6 +51,7 @@ struct Image {
   uint32_t levels = 1, layers = 1;
   std::map<uint32_t, VkImageView> views;  // ways a shader looks at it, by the order of its parts
   std::map<uint32_t, uint64_t> parts;     // of a texture: which drawing is in this size and layer
+  uint32_t drawnAt = 0, drawnBefore = 0;  // in which picture the program drew on it, and before that
 };
 struct Frame {
   VkCommandBuffer commands = VK_NULL_HANDLE;
@@ -101,7 +106,7 @@ class Vulkan final : public VulkanRenderer {
   void forget(uint64_t texture) override;
   bool keepsMeshes() const override { return true; }
   void forgetMesh(uint64_t id) override;
-  void save() override;
+  void save(bool end) override;
   std::string finish() override;
   std::string read(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) override;
   void loseWindow() override;
@@ -115,6 +120,7 @@ class Vulkan final : public VulkanRenderer {
  private:
   static VKAPI_ATTR VkBool32 VKAPI_CALL complaint(VkDebugUtilsMessageSeverityFlagBitsEXT, VkDebugUtilsMessageTypeFlagsEXT, const VkDebugUtilsMessengerCallbackDataEXT* d, void* me) {
     std::string& all = static_cast<Vulkan*>(me)->complaints_;
+    std::lock_guard hold(static_cast<Vulkan*>(me)->complaining_);
     fprintf(stderr, "Vulkan: %s\n", d->pMessage);
     if (all.size() < 4000) all += std::string(d->pMessage) + "\n";
     return VK_FALSE;
@@ -123,8 +129,8 @@ class Vulkan final : public VulkanRenderer {
   std::string allocate(const VkMemoryRequirements& need, VkMemoryPropertyFlags kind, Memory& out);
   std::string makeBuffer(VkDeviceSize size, VkBufferUsageFlags use, Buffer& out);
   std::string makeImage(uint32_t width, uint32_t height, Pixels pixels, Image& out, VkFormat format = VK_FORMAT_UNDEFINED);
-  void destroy(Buffer& b) { vk.DestroyBuffer(device_, b.buffer, nullptr); vk.FreeMemory(device_, b.memory.memory, nullptr); b = {}; }
-  void destroy(Image& i) { for (auto& [order, v] : i.views) vk.DestroyImageView(device_, v, nullptr); vk.DestroyImageView(device_, i.view, nullptr); vk.DestroyImage(device_, i.image, nullptr); vk.FreeMemory(device_, i.memory.memory, nullptr); i = {}; }
+  void destroy(Buffer& b) { vk.DestroyBuffer(device_, b.buffer, nullptr); release(b.memory); b = {}; }
+  void destroy(Image& i) { for (auto& [order, v] : i.views) vk.DestroyImageView(device_, v, nullptr); vk.DestroyImageView(device_, i.view, nullptr); vk.DestroyImage(device_, i.image, nullptr); release(i.memory); i = {}; }
   std::string begin();                              // commands can be recorded after this
   std::string submit(VkSemaphore wait, VkSemaphore signal);
   std::string waitFor(Frame& f);
@@ -133,9 +139,15 @@ class Vulkan final : public VulkanRenderer {
   void barrier(VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to, uint32_t levels = 1, uint32_t layers = 1);
   void to(Image& i, VkImageLayout layout);
   std::string picture(const Target& t, Image*& out);
+  void drawnNow(Image& i) { if (const uint32_t now = swaps_ + 2; i.drawnAt != now) i.drawnBefore = i.drawnAt, i.drawnAt = now; }
   std::string upload(const void* data, size_t size, VkBuffer& buffer, VkDeviceSize& offset);
-  struct Way { VkPipeline pipeline = VK_NULL_HANDLE; VkPipelineLayout layout = VK_NULL_HANDLE; VkDescriptorSetLayout sets[2]{}; };
-  std::string pipeline(const Draw& d, Way& out);
+  struct Way { VkPipeline pipeline = VK_NULL_HANDLE; VkPipelineLayout layout = VK_NULL_HANDLE; VkDescriptorSetLayout sets[2]{}; std::string error; std::atomic<bool> ready{false}; };
+  struct Order { Way* way; Draw d; Shader vertex, pixel; };  // d: only what belongs to the way of drawing. It has its own shaders
+  std::string pipeline(const Draw& d, Way*& out);
+  std::string prepare(const Draw& d, Way& p);
+  void prepareNow(const Draw& d, Way& p);
+  void prepareLater();
+  bool comesAgain(const Draw& d);
   void openKept();
   std::string setLayout(uint32_t stage, const Shader& s, VkDescriptorSetLayout& out);
   std::string bindUniforms(const Draw& d, const Way& way);
@@ -174,11 +186,20 @@ class Vulkan final : public VulkanRenderer {
   std::vector<Target> renderingColors_;
   Target renderingDepth_;
   std::map<uint32_t, Image> pictures_;              // by address in the program's memory
-  std::unordered_map<std::string, Way> pipelines_;
+  std::unordered_map<std::string, Way> pipelines_;  // they stay where they are until the end
+  bool later_ = false, stop_ = false;
+  uint32_t slowly_ = 0;
+  std::mutex ordering_;                             // for orders_, stop_, and for waiting until a way is ready
+  std::condition_variable ordered_, readyNow_;
+  std::deque<Order> orders_;
+  std::vector<std::thread> helpers_;
+  std::multimap<std::pair<uint32_t, VkDeviceSize>, Memory> spare_;  // by kind and size. Asking the driver for memory can take milliseconds
+  VkDeviceSize spareSize_ = 0;
+  void release(Memory& m);
   std::string keep_;                                // see VulkanOptions
   VkPipelineCache kept_ = VK_NULL_HANDLE;
   std::atomic<uint32_t> newWays_{0};                // made since the start
-  uint32_t seenWays_ = 0, savedWays_ = 0;           // only for save()
+  uint32_t seenWays_ = 0, savedWays_ = 0, quiet_ = 0;  // only for save()
   // Vertices and indices that stay the same. Many of them share one piece of memory, which goes away together with the last of them.
   struct Store { Buffer buffer; uint32_t meshes = 0; };
   struct KeptMesh { uint32_t store; VkDeviceSize vertices, indices; bool indexed; };
@@ -193,6 +214,7 @@ class Vulkan final : public VulkanRenderer {
   std::map<VkFormat, bool> mixes_;  // can the chip mix the points of such textures?
   Image tv_, gamepad_;
   Image between_[2];  // on the way to the TV and the GamePad, for changing to sRGB or back
+  std::mutex complaining_;                          // the threads that prepare ways of drawing may complain, too
   std::string complaints_, about_;
   std::atomic<uint32_t> swaps_{0}, shown_{0};  // another thread reads them
 
@@ -208,7 +230,7 @@ class Vulkan final : public VulkanRenderer {
 };
 
 std::string Vulkan::check(VkResult r, const char* what) {
-  if (!complaints_.empty()) return "Vulkan's checker complains:\n" + complaints_;
+  if (std::lock_guard hold(complaining_); !complaints_.empty()) return "Vulkan's checker complains:\n" + complaints_;
   if (r == VK_SUCCESS) return "";
   return std::string("graphics: ") + what + " failed" + (r == VK_ERROR_DEVICE_LOST ? ": the graphics chip stopped working" : r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY ? ": out of memory" : " (error " + std::to_string(r) + ")");
 }
@@ -330,6 +352,8 @@ std::string Vulkan::start(const VulkanOptions& options) {
   }
   keep_ = options.keep;
   openKept();
+  later_ = options.later; slowly_ = options.slowly;
+  if (later_) for (int k = 0; k < 2; k++) helpers_.emplace_back([this] { prepareLater(); });
   return "";
 }
 
@@ -348,11 +372,11 @@ void Vulkan::openKept() {
   VkPipelineCacheCreateInfo c{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, nullptr, 0, all.size(), all.data()};
   if (vk.CreatePipelineCache(device_, &c, nullptr, &kept_) != VK_SUCCESS) kept_ = VK_NULL_HANDLE;  // then without it. A driver ignores data of another driver by itself
 }
-void Vulkan::save() {
+void Vulkan::save(bool end) {
   const uint32_t now = newWays_;
-  const bool quiet = now == seenWays_;
+  quiet_ = now == seenWays_ ? quiet_ + 1 : 0;
   seenWays_ = now;
-  if (keep_.empty() || !kept_ || now == savedWays_ || (!quiet && now < savedWays_ + 100)) return;
+  if (keep_.empty() || !kept_ || now == savedWays_ || (!end && quiet_ < 4 && now < savedWays_ + 200)) return;  // it is many megabytes: not after every new thing in the middle of a game
   size_t size = 0;
   if (vk.GetPipelineCacheData(device_, kept_, &size, nullptr) != VK_SUCCESS || !size) return;
   std::vector<uint8_t> all(size);
@@ -368,6 +392,9 @@ void Vulkan::save() {
 }
 
 Vulkan::~Vulkan() {
+  { std::lock_guard hold(ordering_); stop_ = true; }
+  ordered_.notify_all();
+  for (std::thread& t : helpers_) t.join();
   if (device_ && vk.DeviceWaitIdle) {
     vk.DeviceWaitIdle(device_);
     destroySwapchain();
@@ -388,6 +415,7 @@ Vulkan::~Vulkan() {
     }
     for (auto& [key, l] : layouts_) vk.DestroyPipelineLayout(device_, l, nullptr);
     for (auto& [key, l] : setLayouts_) vk.DestroyDescriptorSetLayout(device_, l, nullptr);
+    for (auto& [kind, m] : spare_) vk.FreeMemory(device_, m.memory, nullptr);
     vk.DestroyCommandPool(device_, pool_, nullptr);
     vk.DestroyDevice(device_, nullptr);
   }
@@ -402,12 +430,22 @@ Vulkan::~Vulkan() {
 std::string Vulkan::allocate(const VkMemoryRequirements& need, VkMemoryPropertyFlags kind, Memory& out) {
   for (uint32_t k = 0; k < memories_.memoryTypeCount; k++) {
     if (!(need.memoryTypeBits >> k & 1) || (memories_.memoryTypes[k].propertyFlags & kind) != kind) continue;
-    VkMemoryAllocateInfo a{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, need.size, k};
+    out.kind = k;
+    out.size = (need.size + 0xFFFF) & ~VkDeviceSize(0xFFFF);  // rounded up, so that it fits for more things later
+    if (const auto s = spare_.find({k, out.size}); s != spare_.end()) { out = s->second; spareSize_ -= out.size; spare_.erase(s); return ""; }
+    made.memory++;
+    VkMemoryAllocateInfo a{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, out.size, k};
     TRY(check(vk.AllocateMemory(device_, &a, nullptr, &out.memory), "getting graphics memory"));
     if (kind & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) TRY(check(vk.MapMemory(device_, out.memory, 0, VK_WHOLE_SIZE, 0, &out.at), "opening graphics memory"));
     return "";
   }
   return "graphics: no fitting kind of memory";
+}
+void Vulkan::release(Memory& m) {
+  if (!m.memory) return;
+  if (spareSize_ + m.size > 128u << 20) vk.FreeMemory(device_, m.memory, nullptr);
+  else spare_.emplace(std::pair(m.kind, m.size), m), spareSize_ += m.size;
+  m = {};
 }
 std::string Vulkan::makeBuffer(VkDeviceSize size, VkBufferUsageFlags use, Buffer& out) {
   VkBufferCreateInfo b{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -701,6 +739,7 @@ std::string Vulkan::makeTexture(const Texture& t, Image& out) {
   vk.CmdCopyBufferToImage(commands(), buffer, out.image, out.layout, uint32_t(parts.size()), parts.data());
   to(out, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
   t.bytes = {};
+  made.textures++;
   return "";
 }
 
@@ -836,7 +875,7 @@ VkFormat vertexFormat(const Attribute& a) {
   return ALL[a.bits / 16][a.parts / 2][a.kind];
 }
 
-std::string Vulkan::pipeline(const Draw& d, Way& out) {
+std::string Vulkan::pipeline(const Draw& d, Way*& out) {
   std::string key;
   auto add = [&](const auto& v) { key.append(reinterpret_cast<const char*>(&v), sizeof v); };
   add(d.vertexShader); add(d.pixelShader); add(d.primitive); add(d.stride); add(d.instanceStride); add(d.depth.pixels);
@@ -846,7 +885,8 @@ std::string Vulkan::pipeline(const Draw& d, Way& out) {
   add(uint32_t(d.depthTest) | uint32_t(d.depthWrite) << 1 | d.depthCompare << 2 | uint32_t(d.cullFront) << 5 | uint32_t(d.cullBack) << 6 | uint32_t(d.clockwise) << 7 | uint32_t(d.stencil) << 8 | uint32_t(d.offset) << 9 | uint32_t(d.anyDepth) << 10);
   for (const Attribute& a : d.attributes) add(a);
   Way& p = pipelines_[key];
-  if (p.pipeline) { out = p; return ""; }
+  out = &p;
+  if (p.layout) return "";
   const Doing doing(Work::Shaders);
   TRY(setLayout(0, *d.vertexShader, p.sets[0]));
   TRY(setLayout(1, *d.pixelShader, p.sets[1]));
@@ -859,7 +899,50 @@ std::string Vulkan::pipeline(const Draw& d, Way& out) {
     TRY(check(vk.CreatePipelineLayout(device_, &l, nullptr, &layout), "making a pipeline layout"));
   }
   p.layout = layout;
-
+  if (!later_) { prepareNow(d, p); return ""; }
+  Order o{&p, {}, *d.vertexShader, *d.pixelShader};
+  o.d.colors = d.colors; o.d.depth = d.depth; o.d.primitive = d.primitive; o.d.attributes = d.attributes; o.d.stride = d.stride; o.d.instanceStride = d.instanceStride;
+  o.d.depthTest = d.depthTest; o.d.depthWrite = d.depthWrite; o.d.depthCompare = d.depthCompare; o.d.stencil = d.stencil; o.d.front = d.front; o.d.back = d.back;
+  o.d.offset = d.offset; o.d.anyDepth = d.anyDepth; o.d.cullFront = d.cullFront; o.d.cullBack = d.cullBack; o.d.clockwise = d.clockwise;
+  { std::lock_guard hold(ordering_); orders_.push_back(std::move(o)); }
+  ordered_.notify_one();
+  return "";
+}
+void Vulkan::prepareNow(const Draw& d, Way& p) {
+  const auto began = std::chrono::steady_clock::now();
+  if (slowly_) std::this_thread::sleep_for(std::chrono::milliseconds(slowly_));
+  std::string e = prepare(d, p);
+  const uint32_t took = uint32_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count());
+  made.ways++; made.wayTime += took;
+  for (uint32_t most = made.slowestWay; took > most && !made.slowestWay.compare_exchange_weak(most, took);) {}
+  { std::lock_guard hold(ordering_); p.error = std::move(e); p.ready = true; }
+  readyNow_.notify_all();
+}
+// A thread of its own. Only prepare() and what it uses may be touched here.
+void Vulkan::prepareLater() {
+  for (;;) {
+    std::unique_lock hold(ordering_);
+    ordered_.wait(hold, [this] { return stop_ || !orders_.empty(); });
+    if (stop_) return;
+    Order o = std::move(orders_.front());
+    orders_.pop_front();
+    hold.unlock();
+    o.d.vertexShader = &o.vertex; o.d.pixelShader = &o.pixel;
+    prepareNow(o.d, *o.way);
+  }
+}
+// Will the program draw this in the next picture, too? Then nobody sees for long that it is missing. That is so for things in the 3D world, in a place that
+// the program drew on in the last picture as well. Everything else (menus, effects over all of the picture, a picture that is only made once) must wait.
+bool Vulkan::comesAgain(const Draw& d) {
+  if (!d.depthTest) return false;
+  uint32_t address = d.depth.address;
+  for (const Canvas& c : d.colors) if (c.target.address) { address = c.target.address; break; }
+  const auto i = pictures_.find(address);
+  if (i == pictures_.end() || !i->second.image) return false;
+  drawnNow(i->second);
+  return i->second.drawnBefore + 1 == i->second.drawnAt;
+}
+std::string Vulkan::prepare(const Draw& d, Way& p) {
   VkPipelineShaderStageCreateInfo stages[2]{};
   VkShaderModule modules[2]{};
   struct Clean { Vulkan& v; VkShaderModule* m; ~Clean() { for (int k = 0; k < 2; k++) v.vk.DestroyShaderModule(v.device_, m[k], nullptr); } } clean{*this, modules};
@@ -935,7 +1018,6 @@ std::string Vulkan::pipeline(const Draw& d, Way& out) {
   g.layout = p.layout;
   TRY(check(vk.CreateGraphicsPipelines(device_, kept_, 1, &g, nullptr, &p.pipeline), "preparing a way of drawing"));
   newWays_++;
-  out = p;
   return "";
 }
 
@@ -979,8 +1061,18 @@ std::string Vulkan::draw(Draw& d) {
     if (a && a == d.depth.address) return "this program cannot draw yet: color and depth in the same place";
     for (size_t k = 0; a && k < n; k++) if (d.colors[k].target.address == a) return "this program cannot draw yet: two colors in the same place";
   }
-  Way way;
-  TRY(pipeline(d, way));
+  Way* found;
+  TRY(pipeline(d, found));
+  if (!found->ready) {
+    if (comesAgain(d)) { made.missed++; return ""; }
+    const Doing doing(Work::Shaders);
+    std::unique_lock hold(ordering_);
+    const auto o = std::find_if(orders_.begin(), orders_.end(), [&](const Order& x) { return x.way == found; });
+    if (o == orders_.end()) readyNow_.wait(hold, [&] { return found->ready.load(); });  // somebody is at it
+    else { orders_.erase(o); hold.unlock(); prepareNow(d, *found); }
+  }
+  if (!found->error.empty()) return found->error;
+  const Way& way = *found;
   VkBuffer vertexBuffer = VK_NULL_HANDLE, instanceBuffer = VK_NULL_HANDLE, indexBuffer = VK_NULL_HANDLE;
   VkDeviceSize vertexAt = 0, instanceAt = 0, indexAt = 0;
   bool indexed = !d.indices.empty();
@@ -995,8 +1087,8 @@ std::string Vulkan::draw(Draw& d) {
   Image* depth = nullptr;
   std::vector<Image*> colors(d.colors.size());
   std::vector<Target> targets;
-  for (size_t n = 0; n < colors.size(); n++) { targets.push_back(d.colors[n].target); if (targets[n].address) TRY(picture(targets[n], colors[n])); }
-  if (d.depth.address) TRY(picture(d.depth, depth));
+  for (size_t n = 0; n < colors.size(); n++) { targets.push_back(d.colors[n].target); if (targets[n].address) { TRY(picture(targets[n], colors[n])); drawnNow(*colors[n]); } }
+  if (d.depth.address) { TRY(picture(d.depth, depth)); drawnNow(*depth); }
   looks_.resize(d.textures.size());
   for (size_t n = 0; n < d.textures.size(); n++) TRY(prepareTexture(d.textures[n], looks_[n]));  // before drawing starts, because pictures cannot be copied in the middle of it
   if (!rendering_ || renderingColors_ != targets || !(renderingDepth_ == d.depth)) {

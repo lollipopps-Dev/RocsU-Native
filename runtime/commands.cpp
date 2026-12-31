@@ -30,6 +30,7 @@
 #include <thread>
 #include "../core/loader/rpx.h"
 #include "../core/loader/report.h"
+#include "slow.h"
 #include "../core/loader/wua.h"
 #include "../core/os/gx2.h"
 #include "../core/os/sound.h"
@@ -172,7 +173,8 @@ int command(int argc, char** argv, const Host& host) {
   Program program;
   const bool fast = what == "play";
   std::string game, saves, until;
-  bool messages = false, list = false, skip = false;
+  bool messages = false, list = false, skip = false, background = false;
+  uint32_t slowly = 0;
   uint32_t limit = 60;
   uint32_t shuffle = 0, disturb = 0, late = 0, compareAt = 0, pictureAt = 0;
   std::string shaders, graphics, compareWith, pictureTo, hands, soundTo;
@@ -189,6 +191,8 @@ int command(int argc, char** argv, const Host& host) {
     else if (a == "messages") messages = true;
     else if (a == "list") list = true;
     else if (a == "skip") skip = true;
+    else if (a == "background") background = true;
+    else if (a.rfind("slowly=", 0) == 0) slowly = uint32_t(strtoul(a.c_str() + 7, nullptr, 10));
     else if (a.rfind("until=", 0) == 0) until = a.substr(6);
     else if (a.rfind("limit=", 0) == 0) limit = uint32_t(strtoul(a.c_str() + 6, nullptr, 10));
     else if (a.rfind("shuffle=", 0) == 0) shuffle = uint32_t(strtoul(a.c_str() + 8, nullptr, 10));
@@ -208,6 +212,9 @@ int command(int argc, char** argv, const Host& host) {
   Files files;
   if (!game.empty()) if (std::string e = openGameFiles(game, saves, files); !e.empty()) return fail(e);
 
+  static std::atomic<Graphics*> drawing{nullptr};  // it lives until the end of the run
+  static SlowPictures slowPictures;
+  drawing = nullptr;
   std::unique_ptr<gfx::Renderer> renderer;
   gfx::VulkanRenderer* vulkan = nullptr;
   uint32_t compared = 0;
@@ -216,6 +223,8 @@ int command(int argc, char** argv, const Host& host) {
     o.validate = graphics == "checked";
     o.windowExtension = host.windowExtension;
     o.makeWindow = host.makeWindow;
+    o.later = background || (host.windowExtension && host.started);
+    o.slowly = slowly;
     o.keep = shaders.empty() && host.windowExtension && fast ? std::string(argv[3]) + ".gpu" : shaders;  // next to the build
     std::string e;
     auto v = gfx::makeVulkan(o, e);
@@ -239,7 +248,12 @@ int command(int argc, char** argv, const Host& host) {
     };
     vulkan = v.get();
     renderer = gfx::makeRelay(std::move(v));
-    renderer->pictureDone = host.pictureDone;
+    renderer->pictureDone = [vulkan, &host] {
+      const Graphics* g = drawing;
+      const auto& m = vulkan->made;
+      slowPictures.done({g ? g->gpu.shadersMade.load() : 0, m.ways, m.textures, m.memory, m.missed});
+      if (host.pictureDone) host.pictureDone();
+    };
     if (host.started) host.started(vulkan);
   } else if (graphics.rfind("record:", 0) == 0) {
     std::shared_ptr<FILE> f(fopen(graphics.c_str() + 7, "w"), [](FILE* f) { if (f) fclose(f); });
@@ -297,10 +311,8 @@ int command(int argc, char** argv, const Host& host) {
   console.skipDraws = skip;
   console.doubts = graphics == "checked";
   console.firstSkip = [](const std::string& what) { fprintf(stderr, what.rfind(gfx::ROUGHER, 0) == 0 ? "NOTE: %s\n" : "LEFT OUT: %s\n", what.c_str()); };
-  static std::atomic<Graphics*> drawing{nullptr};  // it lives until the end of the run
   static std::mutex reporting;
   if (host.speaker) console.firstStub = [](const char* name) { fprintf(stderr, "NOTE: does less than on a console: %s\n", name); };  // in the app, nobody sees the end of the run
-  drawing = nullptr;
   console.graphicsStarted = [late](Graphics& g) { g.late = late; drawing = &g; };
   const auto report = [&console, vulkan, &host](bool all) {
     std::lock_guard hold(reporting);
@@ -341,6 +353,14 @@ int command(int argc, char** argv, const Host& host) {
       for (int k = 0; k < 16; k++) if (std::unique_ptr<FILE, int (*)(FILE*)> f(fopen(("/sys/devices/system/cpu/cpu" + std::to_string(k) + "/cpufreq/scaling_cur_freq").c_str(), "r"), fclose); f) if (unsigned kHz; fscanf(f.get(), "%u", &kHz) == 1) cores += " " + std::to_string(kHz / 1000);
       fprintf(stderr, "  this device: the game is on core %d, reading its drawings on %d, telling the chip on %d. Speed of the cores in MHz:%s\n", Timing::core[0].load(), Timing::core[1].load(), Timing::core[2].load(), cores.empty() ? " unknown" : cores.c_str());
       lookedBefore = looked; againBefore = again; drawnBefore = drawn; everyBefore = every; picturesBefore = pictures;
+    }
+    if (vulkan) {
+      auto& m = vulkan->made;
+      static uint32_t waysBefore, timeBefore;
+      const uint32_t ways = m.ways, time = m.wayTime;
+      fprintf(stderr, "  %s\n  new ways of drawing since then: %u, prepared in %.0f ms, the slowest since the start in %.0f ms. Since the start: %u drawings missing for a moment, asked for graphics memory %u times\n",
+              slowPictures.report().c_str(), ways > waysBefore ? ways - waysBefore : 0, (time > timeBefore ? time - timeBefore : 0) / 1000.0, m.slowestWay / 1000.0, m.missed.load(), m.memory.load());
+      waysBefore = ways; timeBefore = time;
     }
     if (console.sound) {
       const auto percent = [&](int device) { return double(console.loudest[device].exchange(0)) / 327.68; };
@@ -417,7 +437,7 @@ int command(int argc, char** argv, const Host& host) {
   if (vulkan) printf(host.windowExtension ? "pictures: %u, shown in the window: %u\n" : "pictures: %u\n", vulkan->swaps(), vulkan->shown());
   if (error.empty() && compareAt && !compared) error = "the program ended before picture " + std::to_string(compareAt);
   { std::lock_guard hold(windowing); closed = true; }
-  if (vulkan) vulkan->save(), vulkan->save();  // the second time, it is quiet
+  if (vulkan) vulkan->save(true);
   if (vulkan && host.started) host.started(nullptr);
   renderer.reset();
   fflush(stdout);

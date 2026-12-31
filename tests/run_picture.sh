@@ -26,6 +26,15 @@ run $name & a=$!; run $name-wrong & b=$!; run $name -window window & d=$!  # als
   [ $n != damaged ] || printf 'xxxx' | dd of=$t/kept bs=1 seek=20 conv=notrunc 2> /dev/null
   run states -kept-$n shaders=$t/kept && [ -s $t/kept ] || say "kept shaders, $n" $t/states-kept-$n.err
 done
+if [ $name = cube ]; then  # something new appears, and its shaders take 900 ms. With `background`, no picture may wait for them, and the cube is there later
+  timeout 100 $cli slow $hb/cube-later.rpx messages skip graphics=checked slowly=900 compare=$at:$t/right.ppm > $t/waits.out 2> $t/waits.err & g=$!
+  timeout 100 $cli slow $hb/cube-later.rpx messages skip graphics=checked slowly=900 background compare=$at:$t/right.ppm > $t/later.out 2> $t/later.err || say "preparing later failed" $t/later.err
+  wait $g || say "a cube that appears later failed" $t/waits.err
+  slowest() { grep -A1 "The slowest:" $1 | sed -n 's/^ *\([0-9]*\) ms: .*/\1/p' | sort -n | tail -1; }
+  for f in waits later; do grep -q "^picture $at is right" $t/$f.out || say "a cube that appears later is wrong" $t/$f.out; done
+  [ "$(slowest $t/waits.err)" -ge 900 ] || say "the slow picture is not in the log" $t/waits.err
+  s=$(slowest $t/later.err); [ "${s:-0}" -lt 450 ] && ! grep -q ": 0 drawings missing" $t/later.err || say "a picture waited for new shaders" $t/later.err
+fi
 wait $a || say "the picture test failed" $t/$name.err
 wait $d && grep -q "^picture $at is right" $t/$name-window.out && grep -q "^pictures: $all, shown in the window: $all$" $t/$name-window.out || say "the window test failed" <(cat $t/$name-window.*)
 [ $name != textured ] || { wait $e && grep -q "^picture $at is right" $t/$name-disturbed.out && grep -q "^pictures: $all" $t/$name-disturbed.out; } || say "the test with pauses and new windows failed" <(cat $t/$name-disturbed.*)

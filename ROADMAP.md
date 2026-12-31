@@ -177,7 +177,7 @@ The game's thread needs about 17 ms for a picture and the graphics thread about 
 sound effects and lobby music in the app. Tested on Linux only. The steps after it move by one number.
 **0.0.13 on the Thor Max (2026-12-31):** the frame rate is steady, except when something happens (getting a gem, pulling a plant). **Failed:** sound for 1 to 2 seconds, then 15 to 20 seconds of silence. The log: 17 to 20 ms for a picture, almost no late pieces of sound, no slide too far, up to 204% loud before cutting. The user asked for two more versions of 0.0.13:
 - **0.0.13-b, only sound:** places in packed sound that lie before the start they are counted from were read from empty memory, which made streamed music silent. A change of only the end or the loop no longer moves the place that plays. Also the volume of the whole TV and GamePad, and a limiter (`core/os/limiter.h`). Test: `tests/homebrew/stream.c`, no sample missing. Tested on Linux only.
-- **0.0.13-c, only frame drops:** find what makes a picture late when something new appears, and move that work out of the way.
+- **0.0.13-c, only frame drops:** ways of drawing (Vulkan pipelines) are prepared by two helper threads, graphics memory is used again, Android is asked for 11 ms instead of 14, and the log names the slowest pictures and their reasons. Test: `cube-later` in `tests/run_picture.sh`. Tested on Linux only.
 
 **Decided by the user (2026-12-30):** 0.0.9-f is the last small version of 0.0.9. If the first frame is not there by then, all the rest goes into 0.0.10, and 0.0.10 is only
 released when the game can be seen and moves with the controls.

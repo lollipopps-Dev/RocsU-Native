@@ -5,6 +5,23 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.13-c (build 28)
+
+**Only about the frame drops when something happens,** such as getting the diamond or pulling a plant. It also has the sound repair of 0.0.13-b.
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **New effects no longer stop the picture:** when something appears for the first time, the graphics chip's driver has to prepare a shader for it (a small program that draws something). Until now the whole picture waited for that. Now two helpers do it on the side. A new thing can be missing for a few pictures, and then it is there. Menus and effects over the whole screen still wait, so that nothing flickers
+- **More reserve:** Android makes the processor just fast enough for the time we ask for. We asked for 14 ms for each picture, of 16.7 ms that a smooth game has. Your log shows that the game used almost exactly that, so there was no room for anything extra. Now we ask for 11 ms. **This may use more battery.** Tell us if the device gets hotter
+- **Graphics memory is used again** and not asked for anew every time, which can take several milliseconds
+- **The kept shaders are saved in a quiet moment,** and not right after something new appeared
+- **New in the log:** the five slowest pictures of every part of the run, and what each of them waited for
+
+Please play the first level, get the diamond and pull a few plants. Then press Back and choose "Share log". Please also say: does it still drop at these moments? Is anything missing or flickering for a moment?
+
+**Tested:** on Linux, with a cube that appears in the middle of a run and whose shader takes 900 ms on purpose. Before, one picture stood still for more than 900 ms. Now no picture waits for it, and the cube is drawn correctly after that.
+**Not tested:** Captain Toad with this version, and how much smoother and how much hotter a handheld gets. Heavier scenes than the first level are not tested either. If drops remain, the new lines in the log say why.
+
 ## 0.0.13-b (build 27)
 
 **Only about sound.** On a Thor Max, 0.0.13 did not repair the sound: you heard something for 1 or 2 seconds, then nothing for 15 to 20 seconds, then a short blurt. So our explanation in 0.0.13 was wrong, or only a small part of it. Sorry. Your log shows that the sound now arrives on time, so the silence was made inside RocsU's own sound code.

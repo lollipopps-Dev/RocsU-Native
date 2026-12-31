@@ -143,7 +143,7 @@ static void tellAndroid() {  // after every picture: how long the busiest of the
   { std::lock_guard hold(busyLock); threads = busyThreads; }
   if (threads.size() != known) {
     if (session) APerformanceHint_closeSession(session);
-    session = APerformanceHint_createSession(manager, threads.data(), threads.size(), 14'000'000);
+    session = APerformanceHint_createSession(manager, threads.data(), threads.size(), 11'000'000);  // of 16.7. Android makes the cores just fast enough for this, and the rest is for moments when a lot happens
     known = threads.size();
     fprintf(stderr, "Android %s\n", session ? "is told how long each picture takes" : "does not want to know how long a picture takes");
   }

@@ -1,5 +1,6 @@
 /* Three lit cubes that turn, and then a still picture that must look exactly like tests/make_cube.py. Its shaders are made by LLVM's compiler from
-   tests/shaders/cube.h and get their numbers in both ways a Wii U has: two cubes from uniform registers, one from uniform blocks. No Nintendo code. WRONG is a planted mistake. */
+   tests/shaders/cube.h and get their numbers in both ways a Wii U has: two cubes from uniform registers, one from uniform blocks. No Nintendo code. WRONG is a planted mistake.
+   LATER: one cube appears in the middle of the run, as when something happens in a game. */
 #include "stage.h"
 #include "../shaders/cube.inc"
 
@@ -38,6 +39,9 @@ static void draw(int picture) {
   GX2SetVertexShader(vertexShader[0]); GX2SetPixelShader(pixelShader[0]);
   GX2SetVertexUniformReg(0, 64, forVertex); GX2SetPixelUniformReg(0, 32, forPixel); GX2SetPixelUniformReg(32, 32, forPixel[8]);
   GX2SetAttribBuffer(1, 32, 16, copies); GX2DrawEx(4, 36, 0, 2);
+#ifdef LATER
+  if (picture < 60) { show(); return; }  /* the third cube comes later, and its shaders are new then */
+#endif
   /* the third with blocks */
   u32 (*b)[2][32] = blocks[picture];
   for (int k = 0; k < 64; k++) { b[0][k / 32][k % 32] = LE(((u32*)forVertex)[k]); b[1][k / 32][k % 32] = LE(((u32*)forPixel)[k]); }

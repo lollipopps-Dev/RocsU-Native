@@ -353,6 +353,7 @@ std::string Gpu::shader(uint32_t start, const char* kind, VertexState* vertex, P
   if (!s) {
     const Doing doing(Work::Shaders);
     s = std::make_unique<Shader>();
+    shadersMade++;
     s->name = p->name;
     if (std::string e = vertex ? translateVertexShader(p->code.data(), size, *vertex, *s) : translatePixelShader(p->code.data(), size, *pixel, *s); !e.empty()) { s.reset(); return p->errors[key] = e + ". It is the " + kind + " shader " + p->name; }
   }
