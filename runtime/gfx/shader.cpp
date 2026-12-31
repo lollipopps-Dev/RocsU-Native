@@ -862,6 +862,7 @@ std::string Translator::exportStep(const Step& s) {
 }
 
 void Translator::start() {
+  w.exact = vertex_;  // things drawn twice, first only their depth, must land on the same points
   if (masks_) { active_ = w.local(w.boolean()); w.store(active_, w.make(IEqual, w.boolean(), {w.u(0), w.u(0)})); }
   if (kills_) killed_ = w.local(w.boolean());
   predicate_ = w.local(w.uint());

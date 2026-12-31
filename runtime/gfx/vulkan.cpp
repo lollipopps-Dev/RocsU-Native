@@ -1,6 +1,7 @@
 #include "../../core/timing.h"
 #include "vulkan.h"
 #include <atomic>
+#include <bit>
 #include <dlfcn.h>
 #include <algorithm>
 #include <chrono>
@@ -50,6 +51,7 @@ struct Image {
   uint32_t width = 0, height = 0;
   Pixels pixels = Pixels::None;
   uint32_t levels = 1, layers = 1;
+  uint64_t number = 0;                    // another one for every picture that a shader has read
   std::map<uint32_t, VkImageView> views;  // ways a shader looks at it, by the order of its parts
   std::map<uint32_t, uint64_t> parts;     // of a texture: which drawing is in this size and layer
   uint32_t drawnAt = 0, drawnBefore = 0;  // in which picture the program drew on it, and before that
@@ -60,7 +62,7 @@ struct Frame {
   VkSemaphore acquired = VK_NULL_HANDLE;
   bool running = false;
   std::vector<Buffer> data;     // vertices, indices and uniform numbers
-  std::vector<VkDescriptorPool> pools;  // room for descriptor sets: which numbers belong to a draw
+  std::vector<VkDescriptorPool> pools, oldPools;  // room for descriptor sets: which numbers belong to a draw. Old ones: the chip may still read them
   size_t pool = 0;
   std::vector<Image> old;       // pictures replaced while the chip may still read them
   std::vector<Buffer> oldMeshes;
@@ -142,7 +144,7 @@ class Vulkan final : public VulkanRenderer {
   std::string picture(const Target& t, Image*& out);
   void drawnNow(Image& i) { if (const uint32_t now = swaps_ + 2; i.drawnAt != now) i.drawnBefore = i.drawnAt, i.drawnAt = now; }
   std::string upload(const void* data, size_t size, VkBuffer& buffer, VkDeviceSize& offset);
-  struct Way { VkPipeline pipeline = VK_NULL_HANDLE; VkPipelineLayout layout = VK_NULL_HANDLE; VkDescriptorSetLayout sets[2]{}; std::string error; std::atomic<bool> ready{false}; bool remembered = false; };
+  struct Way { VkPipeline pipeline = VK_NULL_HANDLE; VkPipelineLayout layout = VK_NULL_HANDLE; VkDescriptorSetLayout sets[2]{}; std::string error; std::atomic<bool> ready{false}; bool remembered = false; bool moves[2]{}; };
   struct Order { Way* way; Draw d; Shader vertex, pixel; Order(Way* w, const Draw& from, const Shader& v, const Shader& p); };  // d: only what belongs to the way of drawing. It has its own shaders
   std::string pipeline(const Draw& d, Way*& out);
   std::string layout(const Draw& d, Way& p);
@@ -157,9 +159,21 @@ class Vulkan final : public VulkanRenderer {
   bool comesAgain(const Draw& d);
   void openKept();
   std::string setLayout(uint32_t stage, const Shader& s, VkDescriptorSetLayout& out);
+  // Making a descriptor set takes a driver long, and most draws need the same one in every picture: only the places of their numbers change, and those are given
+  // when it is bound ("dynamic"). A chip allows a few of these. A shader with more gets a new set for every draw.
+  bool moves(const Shader& s) const { return uint32_t(std::popcount(s.blocks)) + (s.registers ? 1 : 0) <= movingLimit_; }
+  std::string roomForSet(std::vector<VkDescriptorPool>& pools, size_t& pool, VkDescriptorSetLayout layout, VkDescriptorSet& out);
+  struct Mix { size_t operator()(const std::vector<uint64_t>& v) const { uint64_t h = v.size(); for (uint64_t x : v) h = (h ^ x) * 0x9E3779B97F4A7C15ull, h ^= h >> 29; return size_t(h); } };
+  std::unordered_map<std::vector<uint64_t>, VkDescriptorSet, Mix> sets_;  // by everything that is in them
+  std::vector<uint64_t> setKey_;
+  std::vector<VkDescriptorPool> setPools_;
+  size_t setPool_ = 0;
+  static constexpr size_t MOST_SETS = 8192;
+  uint32_t movingLimit_ = 4;
+  uint64_t imagesRead_ = 0;
   std::string bindUniforms(const Draw& d, const Way& way);
   std::string putTogether(const TextureUse& u, Image& all);
-  std::string prepareTexture(const TextureUse& u, VkDescriptorImageInfo& out);
+  std::string prepareTexture(const TextureUse& u, VkDescriptorImageInfo& out, std::array<uint64_t, 2>& number);
   std::string makeTexture(const Texture& t, Image& out);
   std::string sampler(const Sampler& s, bool whole, VkSampler& out);
   std::string makeSwapchain();
@@ -183,9 +197,11 @@ class Vulkan final : public VulkanRenderer {
   bool packed_ = false, mirrorsOnce_ = false;       // BC formats, and one way of reading outside of a texture
   bool clampsDepth_ = false, limitsOffset_ = false, largePoints_ = false, separateMixing_ = false;
   uint32_t mostColors_ = 4;
+  bool keepsEndless_ = false;                       // numbers that are endless or not a number stay so, as on the console
   std::map<uint64_t, Image> textures_;              // by Texture::id
   std::map<std::string, VkSampler> samplers_;
   std::vector<VkDescriptorImageInfo> looks_;        // of the draw that is being recorded
+  std::vector<std::array<uint64_t, 2>> lookNumbers_;  // the picture's number, and how the shader looks at it. The driver may use an address of an old view again
   static constexpr uint32_t LISTS = 6;  // a program may end several lists for one picture. With too few, we would wait for the chip
   Frame frames_[LISTS];
   int frame_ = 0;
@@ -303,6 +319,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
     VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13, {}};
     vk.GetPhysicalDeviceFeatures2(c, &f);
     uniformLimit_ = std::min(65536u, p.limits.maxUniformBufferRange);
+    movingLimit_ = p.limits.maxDescriptorSetUniformBuffersDynamic / 2;  // for both shaders together
     packed_ = f.features.textureCompressionBC; mirrorsOnce_ = f12.samplerMirrorClampToEdge;
     clampsDepth_ = f.features.depthClamp; limitsOffset_ = f.features.depthBiasClamp; separateMixing_ = f.features.independentBlend; mostColors_ = p.limits.maxColorAttachments;
     largePoints_ = f.features.largePoints;
@@ -320,7 +337,8 @@ std::string Vulkan::start(const VulkanOptions& options) {
     VkPhysicalDeviceVulkan12Properties p12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
     VkPhysicalDeviceProperties2 more{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p12, {}};
     vk.GetPhysicalDeviceProperties2(c, &more);
-    about_ = std::string(p.deviceName) + ", Vulkan " + version + ", driver " + std::to_string(p.driverVersion) + (p12.shaderSignedZeroInfNanPreserveFloat32 ? ", can keep endless numbers" : ", cannot keep endless numbers") + (packed_ ? "" : ", no packed textures (BC)");
+    about_ = std::string(p.deviceName) + ", Vulkan " + version + ", driver " + std::to_string(p.driverVersion) + (p12.shaderSignedZeroInfNanPreserveFloat32 ? ", can keep endless numbers" : ", cannot keep endless numbers") + ", " + std::to_string(2 * movingLimit_) + " moving blocks" + (packed_ ? "" : ", no packed textures (BC)");
+    keepsEndless_ = p12.shaderSignedZeroInfNanPreserveFloat32;
     break;
   }
   if (!chip_) return "graphics: " + why;
@@ -366,7 +384,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
   openKept();
   later_ = options.later; slowly_ = options.slowly;
   if (later_ && !keep_.empty()) remember();
-  if (later_) for (int k = 0; k < 2; k++) helpers_.emplace_back([this] { prepareLater(); });
+  if (later_) for (int k = 0; k < 4; k++) helpers_.emplace_back([this] { prepareLater(); });
   return "";
 }
 
@@ -425,10 +443,11 @@ Vulkan::~Vulkan() {
       for (Buffer& b : f.data) destroy(b);
       for (Buffer& b : f.oldMeshes) destroy(b);
       for (Image& i : f.old) destroy(i);
-      for (VkDescriptorPool p : f.pools) vk.DestroyDescriptorPool(device_, p, nullptr);
+      for (auto* all : {&f.pools, &f.oldPools}) for (VkDescriptorPool p : *all) vk.DestroyDescriptorPool(device_, p, nullptr);
       vk.DestroyFence(device_, f.done, nullptr);
       vk.DestroySemaphore(device_, f.acquired, nullptr);
     }
+    for (VkDescriptorPool p : setPools_) vk.DestroyDescriptorPool(device_, p, nullptr);
     for (auto& [key, l] : layouts_) vk.DestroyPipelineLayout(device_, l, nullptr);
     for (auto& [key, l] : setLayouts_) vk.DestroyDescriptorSetLayout(device_, l, nullptr);
     for (auto& [kind, m] : spare_) vk.FreeMemory(device_, m.memory, nullptr);
@@ -520,6 +539,8 @@ std::string Vulkan::waitFor(Frame& f) {
   for (Buffer& b : f.data) b.used = 0;
   for (VkDescriptorPool p : f.pools) TRY(check(vk.ResetDescriptorPool(device_, p, 0), "emptying a descriptor pool"));
   f.pool = 0;
+  for (VkDescriptorPool p : f.oldPools) vk.DestroyDescriptorPool(device_, p, nullptr);
+  f.oldPools.clear();
   for (Image& i : f.old) destroy(i);
   f.old.clear();
   for (Buffer& b : f.oldMeshes) destroy(b);
@@ -535,6 +556,10 @@ std::string Vulkan::begin() {
   TRY(check(vk.BeginCommandBuffer(f.commands, &b), "starting a command list"));
   recording_ = true;
   settled_ = last_.stencilSet = false;
+  if (sets_.size() > MOST_SETS) {  // many of them belong to pictures that are gone
+    f.oldPools.insert(f.oldPools.end(), setPools_.begin(), setPools_.end());
+    setPools_.clear(); sets_.clear(); setPool_ = 0;
+  }
   return "";
 }
 std::string Vulkan::submit(VkSemaphore wait, VkSemaphore signal) {
@@ -665,7 +690,7 @@ std::string Vulkan::setLayout(uint32_t stage, const Shader& s, VkDescriptorSetLa
   VkDescriptorSetLayout& l = setLayouts_[{stage, which, uint32_t(s.samplings.size())}];
   if (!l) {
     std::vector<VkDescriptorSetLayoutBinding> all;
-    for (uint32_t n = 0; n <= REGISTER_BINDING; n++) if (which >> n & 1) all.push_back({n, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VkShaderStageFlags(stage ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT), nullptr});
+    for (uint32_t n = 0; n <= REGISTER_BINDING; n++) if (which >> n & 1) all.push_back({n, moves(s) ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VkShaderStageFlags(stage ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT), nullptr});
     for (uint32_t n = 0; n < s.samplings.size(); n++) all.push_back({TEXTURE_BINDING + n, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VkShaderStageFlags(stage ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT), nullptr});
     VkDescriptorSetLayoutCreateInfo i{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     i.bindingCount = uint32_t(all.size()); i.pBindings = all.data();
@@ -674,42 +699,64 @@ std::string Vulkan::setLayout(uint32_t stage, const Shader& s, VkDescriptorSetLa
   out = l;
   return "";
 }
+std::string Vulkan::roomForSet(std::vector<VkDescriptorPool>& pools, size_t& pool, VkDescriptorSetLayout layout, VkDescriptorSet& out) {
+  for (int k = 0;; k++) {
+    if (pool == pools.size()) {
+      const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4096}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4096}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096}};
+      VkDescriptorPoolCreateInfo p{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+      p.maxSets = 1024; p.poolSizeCount = 3; p.pPoolSizes = sizes;
+      VkDescriptorPool fresh;
+      TRY(check(vk.CreateDescriptorPool(device_, &p, nullptr, &fresh), "making a descriptor pool"));
+      pools.push_back(fresh);
+    }
+    VkDescriptorSetAllocateInfo a{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, pools[pool], 1, &layout};
+    const VkResult r = vk.AllocateDescriptorSets(device_, &a, &out);
+    if (r == VK_SUCCESS) return "";
+    if (k || (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL)) return check(r, "making a descriptor set");
+    pool++;  // this one is full
+  }
+}
 std::string Vulkan::bindUniforms(const Draw& d, const Way& way) {
   if (d.uniforms.empty() && d.textures.empty()) return "";
   Frame& f = frames_[frame_];
   VkDescriptorSet sets[2];
-  for (int k = 0;; k++) {
-    if (f.pool == f.pools.size()) {
-      const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4096}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096}};
-      VkDescriptorPoolCreateInfo p{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-      p.maxSets = 1024; p.poolSizeCount = 2; p.pPoolSizes = sizes;
-      VkDescriptorPool fresh;
-      TRY(check(vk.CreateDescriptorPool(device_, &p, nullptr, &fresh), "making a descriptor pool"));
-      f.pools.push_back(fresh);
+  uint32_t offsets[2 * (REGISTER_BINDING + 1)], moving = 0;
+  for (uint32_t stage = 0; stage < 2; stage++) {
+    VkDescriptorBufferInfo places[REGISTER_BINDING + 1];
+    uint32_t there = 0;  // which bindings
+    for (const Uniform& u : d.uniforms) if (u.stage == stage) {
+      VkDescriptorBufferInfo& p = places[u.binding];
+      p.range = std::min(u.size, uniformLimit_);
+      TRY(upload(u.data, p.range, p.buffer, p.offset));
+      there |= 1u << u.binding;
     }
-    VkDescriptorSetAllocateInfo a{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, f.pools[f.pool], 2, way.sets};
-    const VkResult r = vk.AllocateDescriptorSets(device_, &a, sets);
-    if (r == VK_SUCCESS) break;
-    if (k || (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL)) return check(r, "making a descriptor set");
-    f.pool++;  // this one is full
-  }
-  std::vector<VkDescriptorBufferInfo> places(d.uniforms.size());
-  std::vector<VkWriteDescriptorSet> writes;
-  for (size_t n = 0; n < d.uniforms.size(); n++) {
-    const Uniform& u = d.uniforms[n];
-    places[n].range = std::min(u.size, uniformLimit_);
-    TRY(upload(u.data, places[n].range, places[n].buffer, places[n].offset));
+    setKey_.clear();
+    setKey_.push_back(uint64_t(way.sets[stage]));
+    if (way.moves[stage]) for (uint32_t n = 0; n <= REGISTER_BINDING; n++) if (there >> n & 1) {  // in the order of their numbers, as Vulkan wants the places
+      setKey_.push_back(uint64_t(places[n].buffer)); setKey_.push_back(uint64_t(places[n].range) << 8 | n);
+      offsets[moving++] = uint32_t(places[n].offset);
+      places[n].offset = 0;
+    }
+    for (size_t n = 0; n < d.textures.size(); n++) if (d.textures[n].stage == stage) {
+      setKey_.push_back(lookNumbers_[n][0]); setKey_.push_back(lookNumbers_[n][1] << 32 | d.textures[n].binding); setKey_.push_back(uint64_t(looks_[n].sampler)); setKey_.push_back(uint64_t(looks_[n].imageLayout));
+    }
+    if (way.moves[stage]) {
+      const auto [known, fresh] = sets_.try_emplace(setKey_, VK_NULL_HANDLE);
+      if (!fresh && known->second) { sets[stage] = known->second; continue; }
+      TRY(roomForSet(setPools_, setPool_, way.sets[stage], known->second));
+      sets[stage] = known->second;
+    } else TRY(roomForSet(f.pools, f.pool, way.sets[stage], sets[stage]));
+    made.sets++;
+    std::vector<VkWriteDescriptorSet> writes;
     VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    w.dstSet = sets[u.stage]; w.dstBinding = u.binding; w.descriptorCount = 1; w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w.pBufferInfo = &places[n];
-    writes.push_back(w);
+    w.dstSet = sets[stage]; w.descriptorCount = 1;
+    w.descriptorType = way.moves[stage] ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    for (uint32_t n = 0; n <= REGISTER_BINDING; n++) if (there >> n & 1) { w.dstBinding = n; w.pBufferInfo = &places[n]; writes.push_back(w); }
+    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pBufferInfo = nullptr;
+    for (size_t n = 0; n < d.textures.size(); n++) if (d.textures[n].stage == stage) { w.dstBinding = d.textures[n].binding; w.pImageInfo = &looks_[n]; writes.push_back(w); }
+    if (!writes.empty()) vk.UpdateDescriptorSets(device_, uint32_t(writes.size()), writes.data(), 0, nullptr);
   }
-  for (size_t n = 0; n < d.textures.size(); n++) {
-    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    w.dstSet = sets[d.textures[n].stage]; w.dstBinding = d.textures[n].binding; w.descriptorCount = 1; w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &looks_[n];
-    writes.push_back(w);
-  }
-  vk.UpdateDescriptorSets(device_, uint32_t(writes.size()), writes.data(), 0, nullptr);
-  vk.CmdBindDescriptorSets(commands(), VK_PIPELINE_BIND_POINT_GRAPHICS, way.layout, 0, 2, sets, 0, nullptr);
+  vk.CmdBindDescriptorSets(commands(), VK_PIPELINE_BIND_POINT_GRAPHICS, way.layout, 0, 2, sets, moving, offsets);
   return "";
 }
 
@@ -822,7 +869,7 @@ std::string Vulkan::putTogether(const TextureUse& u, Image& all) {
   return "";
 }
 
-std::string Vulkan::prepareTexture(const TextureUse& u, VkDescriptorImageInfo& out) {
+std::string Vulkan::prepareTexture(const TextureUse& u, VkDescriptorImageInfo& out, std::array<uint64_t, 2>& number) {
   Image* i;
   if (u.texture) {
     i = &textures_[u.texture->id];
@@ -837,6 +884,8 @@ std::string Vulkan::prepareTexture(const TextureUse& u, VkDescriptorImageInfo& o
   }
   // Which part of a point goes where. A drawn picture can also be seen with and without sRGB.
   const uint32_t key = u.order[0] | u.order[1] << 3 | u.order[2] << 6 | u.order[3] << 9 | uint32_t(u.srgb) << 12 | uint32_t(u.list) << 13;
+  if (!i->number) i->number = ++imagesRead_;
+  number = {i->number, key};
   VkImageView& view = i->views[key];
   if (!view) {
     static constexpr VkComponentSwizzle PARTS[] = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_A, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ONE};
@@ -874,6 +923,28 @@ void Vulkan::forget(uint64_t texture) {
   if (i == textures_.end()) return;
   if (begin().empty()) frames_[frame_].old.push_back(i->second);  // the chip may still be reading it. An error of begin() comes again with the next draw
   textures_.erase(i);
+}
+
+// Asks the chip to keep endless numbers and "not a number". Without that, it may calculate as if they never came, and a shader that counts on them goes wrong.
+std::vector<uint32_t> keepEndless(const std::vector<uint32_t>& code) {
+  std::vector<uint32_t> o(code.begin(), code.begin() + 5);
+  enum { Capability = 17, Extension = 10, EntryPoint = 15, ExecutionMode = 16, SignedZeroInfNanPreserve = 4466, MODE = 4461 };
+  uint32_t main = 0;
+  bool asked = false, told = false;
+  for (size_t at = 5; at < code.size(); at += code[at] >> 16) {
+    const uint32_t op = code[at] & 0xFFFF;
+    if (!asked && op != Capability) {
+      asked = true;
+      o.insert(o.end(), {2 << 16 | Capability, SignedZeroInfNanPreserve});
+      uint32_t name[7]{};
+      memcpy(name, "SPV_KHR_float_controls", 22);
+      o.push_back(7 << 16 | Extension); o.insert(o.end(), name, name + 6);
+    }
+    if (op == EntryPoint) main = code[at + 2];
+    else if (main && !told) { told = true; o.insert(o.end(), {4 << 16 | ExecutionMode, main, MODE, 32}); }
+    o.insert(o.end(), code.begin() + at, code.begin() + at + (code[at] >> 16));
+  }
+  return o;
 }
 
 VkFormat vertexFormat(const Attribute& a) {
@@ -982,6 +1053,7 @@ std::string Vulkan::layout(const Draw& d, Way& p) {
     TRY(check(vk.CreatePipelineLayout(device_, &l, nullptr, &layout), "making a pipeline layout"));
   }
   p.layout = layout;
+  p.moves[0] = moves(*d.vertexShader); p.moves[1] = moves(*d.pixelShader);
   return "";
 }
 std::string Vulkan::pipeline(const Draw& d, Way*& out) {
@@ -1039,8 +1111,9 @@ std::string Vulkan::prepare(const Draw& d, Way& p) {
   for (int k = 0; k < 2; k++) {
     VkShaderModuleCreateInfo m{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     const std::vector<uint32_t>& code = (k ? d.pixelShader : d.vertexShader)->code;
-    m.codeSize = 4 * code.size();
-    m.pCode = code.data();
+    const std::vector<uint32_t> strict = keepsEndless_ ? keepEndless(code) : code;
+    m.codeSize = 4 * strict.size();
+    m.pCode = strict.data();
     TRY(check(vk.CreateShaderModule(device_, &m, nullptr, &modules[k]), "loading a shader"));
     stages[k] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, k ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT, modules[k], "main", nullptr};
   }
@@ -1179,8 +1252,8 @@ std::string Vulkan::draw(Draw& d) {
   std::vector<Target> targets;
   for (size_t n = 0; n < colors.size(); n++) { targets.push_back(d.colors[n].target); if (targets[n].address) { TRY(picture(targets[n], colors[n])); drawnNow(*colors[n]); } }
   if (d.depth.address) { TRY(picture(d.depth, depth)); drawnNow(*depth); }
-  looks_.resize(d.textures.size());
-  for (size_t n = 0; n < d.textures.size(); n++) TRY(prepareTexture(d.textures[n], looks_[n]));  // before drawing starts, because pictures cannot be copied in the middle of it
+  looks_.resize(d.textures.size()); lookNumbers_.resize(d.textures.size());
+  for (size_t n = 0; n < d.textures.size(); n++) TRY(prepareTexture(d.textures[n], looks_[n], lookNumbers_[n]));  // before drawing starts, because pictures cannot be copied in the middle of it
   if (!rendering_ || renderingColors_ != targets || !(renderingDepth_ == d.depth)) {
     endRendering();
     for (Image* c : colors) if (c) to(*c, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -1202,6 +1275,7 @@ std::string Vulkan::draw(Draw& d) {
     r.colorAttachmentCount = uint32_t(all.size()); r.pColorAttachments = all.data();
     if (depth) { r.pDepthAttachment = &z; if (depth->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) r.pStencilAttachment = &z; }
     vk.CmdBeginRendering(commands(), &r);
+    made.passes++;
     rendering_ = true;
     renderingColors_ = targets; renderingDepth_ = d.depth;
   }

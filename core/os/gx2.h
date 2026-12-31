@@ -34,6 +34,8 @@ struct Graphics {
   std::map<uint32_t, uint64_t> waiting;             // threads that wait for a list (GX2DrawDone)
   std::map<uint32_t, uint32_t> flipWaiting;         // threads that wait until so many pictures were visible
   uint64_t lastFlip = 0;
+  uint64_t beat = 0;                                // when the screen began to count its pictures: it moves with a picture that comes too late
+  uint32_t lateFlips = 0;
 
  private:
   void work();

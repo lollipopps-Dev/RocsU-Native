@@ -261,6 +261,12 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_look(JNIEnv*, 
   sharp = hard;
   if (renderer) renderer->look(shape, sharp);
 }
+// How much of what the last runs drew is ready: thousandths, or -1 when there is nothing to wait for.
+extern "C" JNIEXPORT jint JNICALL Java_dev_rocsu_app_GameActivity_preparing(JNIEnv*, jobject) {
+  std::lock_guard hold(windowLock);
+  if (!renderer || renderer->started || !renderer->made.remembered) return -1;
+  return jint(uint64_t(renderer->made.early) * 1000 / renderer->made.remembered);
+}
 // Milliseconds that the program ran, pictures, draws, and draws left out; or nothing before it starts.
 extern "C" JNIEXPORT jboolean JNICALL Java_dev_rocsu_app_GameActivity_numbers(JNIEnv* env, jobject, jlongArray to) {
   std::lock_guard hold(windowLock);

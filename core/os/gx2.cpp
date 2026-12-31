@@ -109,7 +109,14 @@ void setFrom(System& o, Thread& t, uint32_t first, uint32_t at, uint32_t count) 
 // --- start, screens, time --------------------------------------------------------------------------
 
 uint64_t vsync(uint64_t n) { return n * TICKS_PER_SECOND * 1001 / 60000; }  // 59.94 pictures in a second
-uint64_t vsyncAfter(uint64_t time) { uint64_t n = time * 60000 / 1001 / TICKS_PER_SECOND; while (vsync(n) <= time) n++; return vsync(n); }
+// A console shows a picture that comes a little too late only at the next 60th of a second, so a game that needs 18 ms falls to 30 pictures. Our screen
+// shows it at once and counts on from there, as screens with a changing speed do. So 18 ms are 55 pictures. In time, everything is as on a console.
+uint64_t vsyncAfter(System& o, uint64_t time) {
+  const uint64_t beat = o.gx2 ? o.gx2->beat : 0, past = time > beat ? time - beat : 0;
+  uint64_t n = past * 60000 / 1001 / TICKS_PER_SECOND;
+  while (vsync(n) <= past) n++;
+  return beat + vsync(n);
+}
 
 void init(System& o, Thread&) {
   if (o.gx2) return;
@@ -137,12 +144,16 @@ void swap(System& o, Thread& t) {
   if (!g.display[t.core].at) flush(o);
   g.swaps++;
   if (!g.swapInterval) return g.pending.push_back({o.now(), g.submitted()});
-  uint64_t at = vsyncAfter(o.now());
-  const uint64_t before = g.pending.empty() ? g.lastFlip : g.pending.back().at;
-  if (before) while (at < before + vsync(g.swapInterval) - 2) at = vsyncAfter(at);
+  const uint64_t now = o.now(), before = g.pending.empty() ? g.lastFlip : g.pending.back().at;
+  uint64_t at;
+  if (before && now > before + vsync(g.swapInterval)) at = g.beat = now, g.lateFlips++;
+  else {
+    at = vsyncAfter(o, now);
+    if (before) while (at < before + vsync(g.swapInterval) - 2) at = vsyncAfter(o, at);
+  }
   g.pending.push_back({at, g.submitted()});
 }
-void waitForVsync(System& o, Thread& t) { o.wait(t, 0, "the screen", false, vsyncAfter(o.now())); }
+void waitForVsync(System& o, Thread& t) { o.wait(t, 0, "the screen", false, vsyncAfter(o, o.now())); }
 void waitForFlip(System& o, Thread& t) {
   if (!ready(o)) return;
   Graphics& g = *o.gx2;
@@ -157,7 +168,7 @@ void swapStatus(System& o, Thread& t) {
   if (arg(t, 0)) o.w32(arg(t, 0), o.gx2->swaps);
   if (arg(t, 1)) o.w32(arg(t, 1), o.gx2->flips);
   if (arg(t, 2)) wr64(o.mem, arg(t, 2), o.gx2->lastFlip);
-  if (arg(t, 3)) { const uint64_t next = vsyncAfter(o.now()); wr64(o.mem, arg(t, 3), next - vsync(1)); }
+  if (arg(t, 3)) { const uint64_t next = vsyncAfter(o, o.now()); wr64(o.mem, arg(t, 3), next - vsync(1)); }
 }
 
 struct Size { uint32_t width, height; };
