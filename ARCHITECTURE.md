@@ -117,6 +117,8 @@ Ordinary reads and writes get no extra waits for the other cores, as in Cemu's A
 - **Another graphics driver:** the user can add a `.zip` with one (`Drivers.java`). It is unpacked into the app's private files; only names without folders, `.so` files and `meta.json` are taken.
   `third_party/libadrenotools` then opens Android's Vulkan with it, and `VulkanOptions::library` hands that to the renderer. That library is only loaded when a driver was chosen, because it changes the
   rules of Android's program loader. If the driver cannot be opened or started, the device's own is used, with a NOTE. A file (`driver-tried`) stays until pictures were shown; if it is still there, the app goes back to the device's own.
+  Turnip can be tried on a PC without the chip: build Mesa with `-Dvulkan-drivers=freedreno -Dtools=drm-shim`, then run with its `libfreedreno_noop_drm_shim.so` preloaded and `FD_GPU_ID=740`. It prepares shaders and commands, but draws nothing.
+- **Crashes:** `app.cpp` (`crashed`) writes the signal, the thread's name and the places in the libraries into the log, then leaves the rest to Android. `Crash.java` adds what Android knows. Neither writes memory or registers: those can be parts of a game.
 - The program and the graphics run at the same time. The program's thread only writes commands and hands them over as numbered lists (`Graphics::submit`); the graphics thread carries them out in order.
   A finished picture counts as shown only when its list is done, and `GX2DrawDone` waits for its list, so a program never sees memory change too early. News about changed memory (`System::touched`) waits in the same lists.
   A program can be at most two pictures ahead.
