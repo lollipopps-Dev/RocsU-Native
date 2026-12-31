@@ -3,6 +3,7 @@
 #include <atomic>
 #include <bit>
 #include <dlfcn.h>
+#include <pthread.h>
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -223,7 +224,7 @@ class Vulkan final : public VulkanRenderer {
   std::multimap<std::pair<uint32_t, VkDeviceSize>, Memory> spare_;  // by kind and size. Asking the driver for memory can take milliseconds
   VkDeviceSize spareSize_ = 0;
   void release(Memory& m);
-  std::string keep_;                                // see VulkanOptions
+  std::string keep_, keptData_;                     // see VulkanOptions; and the file with the driver's own data
   VkPipelineCache kept_ = VK_NULL_HANDLE;
   std::atomic<uint32_t> newWays_{0};                // made since the start
   uint32_t seenWays_ = 0, savedWays_ = 0, quiet_ = 0;  // only for save()
@@ -380,6 +381,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
     TRY(check(vk.CreateSemaphore(device_, &s, nullptr, &f.acquired), "making a semaphore"));
   }
   keep_ = options.keep;
+  if (!keep_.empty()) keptData_ = keep_ + (options.library ? ".driver" : "");  // so that the device's own driver finds its data again
   openKept();
   later_ = options.later; slowly_ = options.slowly;
   if (later_ && !keep_.empty()) remember();
@@ -392,7 +394,7 @@ struct KeptHeader { char name[8]; uint64_t size, print; };
 static uint64_t printOf(const std::vector<uint8_t>& all) { uint64_t h = 0xCBF29CE484222325ull; for (uint8_t b : all) h = (h ^ b) * 0x100000001B3ull; return h; }
 void Vulkan::openKept() {
   std::vector<uint8_t> all;
-  if (std::unique_ptr<FILE, int (*)(FILE*)> f(keep_.empty() ? nullptr : fopen(keep_.c_str(), "rb"), fclose); f) {
+  if (std::unique_ptr<FILE, int (*)(FILE*)> f(keptData_.empty() ? nullptr : fopen(keptData_.c_str(), "rb"), fclose); f) {
     KeptHeader h;
     if (fread(&h, sizeof h, 1, f.get()) == 1 && !memcmp(h.name, "ROCSUGP1", 8) && h.size < 512u << 20) {
       all.resize(size_t(h.size));
@@ -419,7 +421,7 @@ void Vulkan::save(bool end) {
   FILE* f = fopen(part.c_str(), "wb");
   if (!f) return;
   const bool good = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(all.data(), 1, all.size(), f) == all.size();
-  if (fclose(f) || !good || rename(part.c_str(), keep_.c_str())) remove(part.c_str());
+  if (fclose(f) || !good || rename(part.c_str(), keptData_.c_str())) remove(part.c_str());
 }
 
 Vulkan::~Vulkan() {
@@ -1061,6 +1063,9 @@ void Vulkan::prepareNow(const Draw& d, Way& p) {
 }
 // A thread of its own. Only prepare() and what it uses may be touched here.
 void Vulkan::prepareLater(bool always) {
+#if defined(__linux__)
+  pthread_setname_np(pthread_self(), "preparing");  // for reports of a crash
+#endif
   for (;;) {
     std::unique_lock hold(ordering_);
     ordered_.wait(hold, [this] { return stop_ || !orders_.empty(); });

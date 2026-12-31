@@ -732,7 +732,7 @@ public class MainActivity extends Activity {
                 + "\n\nBuild\n" + (built ? size(saved.length()) + ", made on " + day(saved.lastModified()) : "None yet"));
         if (built) row("Back", (Runnable) this::back, "Delete the build", (Runnable) () -> {
             boolean gone = saved.delete();
-            for (String end : new String[] {"", ".ways", ".ways.trying", ".shaders", ".shaders.trying"}) new File(saved.getPath() + ".gpu" + end).delete();  // what is kept for the graphics chip
+            for (String end : new String[] {"", ".driver", ".ways", ".ways.trying", ".shaders", ".shaders.trying"}) new File(saved.getPath() + ".gpu" + end).delete();  // what is kept for the graphics chip
             if (gone) { built = entry.built = false; note("Deleted the build of " + game.title); home.refresh(); }
             say(gone ? "The build is deleted. You can build it again at any time." : "The build cannot be deleted.", !gone);
             show(Page.GAME);
@@ -1457,23 +1457,35 @@ public class MainActivity extends Activity {
     // --- 4. log ------------------------------------------------------------------------------------
 
     private void saveLog() {
-        String content = log.toString();
-        String[] name = {""};
+        File[] saved = {null};
         say("", false);
-        work(false, Page.LOG, () -> {
-            File folder = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "RocsU Logs");
-            folder.mkdirs();
-            File f = new File(folder, "rocsu-" + time("yyyyMMdd-HHmmss") + ".txt");
-            Files.write(f.toPath(), content.getBytes("UTF-8"));
-            name[0] = f.getName();
-        }, () -> {
-            if (!noticeIsBad) { say("Saved: Documents/RocsU Logs/" + name[0], false); sounds.play(Sounds.Sound.SAVED); }
+        work(false, Page.LOG, () -> saved[0] = writeLog(), () -> {
+            if (!noticeIsBad) { say("Saved: Documents/RocsU Logs/" + saved[0].getName(), false); sounds.play(Sounds.Sound.SAVED); }
             show(Page.LOG);
             say("", false);
         });
     }
+    private File writeLog() throws IOException {
+        File folder = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "RocsU Logs");
+        folder.mkdirs();
+        File f = new File(folder, "rocsu-" + time("yyyyMMdd-HHmmss") + ".txt");
+        Files.write(f.toPath(), log.toString().getBytes("UTF-8"));
+        return f;
+    }
 
+    /** As a file: a log is too long for a message, and then its end is cut off. */
     private void shareLog() {
+        File f;
+        try { f = writeLog(); } catch (IOException e) { shareText(); return; }  // no access to files yet
+        android.media.MediaScannerConnection.scanFile(this, new String[] {f.getPath()}, new String[] {"text/plain"}, (path, uri) -> runOnUiThread(() -> {
+            if (isDestroyed()) return;
+            if (uri == null) { shareText(); return; }
+            Intent i = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            i.setClipData(android.content.ClipData.newRawUri("", uri));
+            startActivity(Intent.createChooser(i, "Share the log"));
+        }));
+    }
+    private void shareText() {
         String s = log.toString();
         if (s.length() > 100_000) s = "(the start is left out; save the log for all of it)\n" + s.substring(s.length() - 100_000);  // Android's limit
         startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, s), "Share the log"));
@@ -1566,6 +1578,7 @@ public class MainActivity extends Activity {
         if (driver != null) try { drivers().tryNow(driver); all.add("driver=" + driver.library.getPath()); note("With the graphics driver " + driver.title); } catch (IOException e) { note("The graphics driver cannot be used: " + e.getMessage()); }
         note(allCores() ? "All three cores at once" : "The cores take turns");
         String[] command = all.toArray(new String[0]);
+        getPreferences(MODE_PRIVATE).edit().putLong("screenSince", System.currentTimeMillis()).apply();
         Intent i = new Intent(this, GameActivity.class).putExtra(GameActivity.COMMAND, command).putExtra(GameActivity.TEXT, screenText().getPath());
         File before = new File(getCacheDir(), "before.txt"), cover = new File(getCacheDir(), "cover.png");
         cover.delete();
@@ -1594,6 +1607,19 @@ public class MainActivity extends Activity {
         if (result == GameActivity.ENDED) Drivers.trying(getFilesDir()).delete();  // it ran to its end
         driverFailed(text);
         show(Page.OUTPUT);
+        if (result == RESULT_CANCELED) whyCrashed(getPreferences(MODE_PRIVATE).getLong("screenSince", 0));
+    }
+    /** Android needs a moment to write down what happened. */
+    private void whyCrashed(long since) {
+        new Thread(() -> {
+            String s = "";
+            for (int k = 0; k < 60 && (s.isEmpty() || s.contains("kept no more")); k++) { android.os.SystemClock.sleep(250); s = Crash.since(this, since); }
+            String all = s.isEmpty() ? "Android does not say why it ended\n" : s;
+            runOnUiThread(() -> {
+                add(all);
+                try { add("This log is saved: Documents/RocsU Logs/" + writeLog().getName() + "\n"); } catch (IOException e) { /* no access to files yet: it can still be shared */ }
+            });
+        }).start();
     }
     /** Goes back to the device's own graphics driver if the chosen one did not show pictures. `text`: what the program said, or null if that is gone. */
     private void driverFailed(String text) {

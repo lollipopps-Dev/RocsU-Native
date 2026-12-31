@@ -5,6 +5,21 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.14-g (build 36)
+
+**A crash now says where it happened, a log can be sent as a file, and there is a new, simpler app icon.**
+
+**You do not need to build your games again** if you built them with 0.0.14-e or newer.
+
+- **Crashes:** a user's added graphics driver (a Turnip build) crashed while Captain Toad started, and the log could not say why. Now RocsU writes down which part crashed and where. This is not a repair yet: it is how we find the reason
+- **After a crash the log is saved by itself**, in Documents/RocsU Logs
+- **"Share" on the log pages sends the log as a file.** As a message it was too long, and its end was cut off
+- **New app icon:** a cut stone in the shape of a U, in two flat colors. It also works with Android's themed icons
+- The prepared graphics of your device's own driver and of an added driver are now kept apart, so changing the driver no longer throws away the work of the other one
+
+**Tested:** in an Android emulator: programs that we made crash on purpose, sharing, and the icon. On Linux: our own programs with a real Turnip driver (Mesa 26.3.2) that acts as if it had an Adreno 740. It accepts all our programs and test shaders without a crash. Without a real chip nobody can see whether its pictures are right.
+**Not tested:** a real device. The crash of the added driver is not explained yet.
+
 ## 0.0.14-f (build 35)
 
 **All three Wii U cores at the same time, and your own graphics driver.** Two big changes, each with its own switch in the settings, so you can compare.
