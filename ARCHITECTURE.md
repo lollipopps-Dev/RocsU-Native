@@ -101,6 +101,7 @@ How it works now: one host thread plays all three cores. The cores take turns. A
 `/vol/save`; paths cannot leave them. Timer functions of the program run on a thread of their own.
 
 ### 7. Graphics
+- **Late pictures:** the console's screen refreshes 59.94 times a second, and a late picture waits for the next time. Ours is shown at once, and the beat starts again from it (`vsyncAfter` in `core/os/gx2.cpp`). Pictures in time keep the console's beat
 - `core/os/gx2.cpp`: GX2 functions write the same kind of command packets as the console into a list. `runtime/gfx/gpu.cpp` reads that
   list, keeps the chip's registers and describes each draw; `runtime/gfx/vulkan.cpp` draws it. So display lists work by themselves, and a
   second "renderer" that only writes down the draws lets ARM64 and PC be compared without a graphics chip.

@@ -1,6 +1,7 @@
 /* RocsU Native's own first picture: a triangle that turns, and then a still picture that must look exactly like tests/make_triangle.py.
    No Nintendo code. The two shaders are written by hand, as words. WRONG and SHADER are planted mistakes that must be noticed. */
 #include "stage.h"
+extern long long OSGetTime(void);
 
 static u32 vertexShader[0x134 / 4], pixelShader[0xE8 / 4], fetchShader[8];
 static u8 fetchCode[256] __attribute__((aligned(256))), list[1024] __attribute__((aligned(64)));
@@ -74,6 +75,22 @@ int start(void) {
 #endif
   }
 
+#ifdef LATE
+  /* Quick pictures come 60 times in a second. When each takes 20 ms, 50 must come, and not 30. Then quick ones again. */
+  for (int part = 0; part < 3; part++) {
+    long long from = 0;
+    for (int n = 0; n < 50; n++) {
+      if (n == 10) from = OSGetTime();
+      const long long begun = OSGetTime();
+      state(); GX2ClearColor(color, 0, 0, 0, 1);
+      while (part == 1 && OSGetTime() - begun < 62156 * 20) ;
+      show();
+      for (;;) { u32 asked, shown; long long when[2]; GX2GetSwapStatus(&asked, &shown, &when[0], &when[1]); if (shown == asked) break; GX2WaitForFlip(); }
+    }
+    OSReport("%d\n", 40 * 60699 / (int)((OSGetTime() - from) >> 10));  /* pictures in a second */
+  }
+  exit(0);
+#endif
 #ifdef OFTEN
   /* What stays the same for a few pictures may be kept, but every change must be seen: vertices, then indices, then vertices without a place. */
   static u16 order[6] __attribute__((aligned(64)));

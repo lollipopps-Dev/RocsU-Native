@@ -1330,7 +1330,7 @@ public class MainActivity extends Activity {
             File saves = new File(getFilesDir(), "saves/" + game.id(entry.hash));
             saves.mkdirs();
             begin("Running " + game.title);
-            onScreen("play", game.program.getPath(), saved.getPath(), "files=" + entry.source.getPath(), "save=" + saves.getPath(), "graphics=vulkan", drawsAsGame() ? "skip" : "messages");
+            onScreen("play", game.program.getPath(), saved.getPath(), "files=" + entry.source.getPath(), "save=" + saves.getPath(), "graphics=vulkan", "first", drawsAsGame() ? "skip" : "messages");
             return;
         }
         begin("Running " + game.title);

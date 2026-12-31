@@ -5,6 +5,22 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.14-c (build 32)
+
+**Heavy scenes: no more sudden fall from 60 to 30 pictures a second.**
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **A late picture is shown at once.** Until now, a picture that was only a little late waited for the next refresh of the screen, as on a real Wii U. So 60 pictures a second fell straight to 30. Now a scene that needs 20 ms for each picture runs at about 50. A scene that needs even longer still runs slower than 50
+- **Drawing costs less work.** RocsU now keeps the lists of what each shader reads, instead of making new ones for every drawing
+- **"Getting the graphics ready", with a progress bar.** From the second start on, RocsU prepares everything that it has drawn before, and only then starts the game. Until now this happened while you played. **The first run with this version makes a new list**, so the bar comes from the second start on
+- **Coins that become transparent: a try.** Things that a game draws twice must land on exactly the same points both times. RocsU now makes sure of that. We do not know yet whether this was the reason
+- **"Share log" is much shorter,** so it should not be cut off any more. It now holds everything about the slowest part of your run
+
+**Tested:** on Linux. A program that needs 20 ms for each picture went from 29 to 49 pictures a second. The work to hand over the drawings of our heavy test scene fell from about 0.95 to 0.3 ms on a PC. The progress bar and the short log work in an Android emulator on a PC.
+**Tested on an AYN Thor Max with 0.0.14-b:** touch (level 3) and turning the device work.
+**Not tested:** this version on a real device. We do not know yet how fast the final scenes of Captain Toad are, whether the coins are right, or whether vibration can be felt.
+
 ## 0.0.14-b (build 31)
 
 **Turning the device, and vibration.** These were the two things that 0.0.14 still called "Not made yet".
