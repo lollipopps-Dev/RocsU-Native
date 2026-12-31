@@ -127,7 +127,7 @@ How it works now: one host thread plays all three cores. The cores take turns. A
 - **Colors for the screen:** the program says if the TV gets sRGB. If the finished picture is not sRGB itself, its numbers are changed on the way, as the console does.
 - **Parts of pictures:** a game can paint on one size or one layer of a picture. Each of them is a picture of its own for us, named by its address (`partOf`). When a shader reads the whole
   picture, the drawn parts are copied into it first, but only those that changed.
-- **Controls:** Android's buttons and sticks go into `core/os/pad.h` from the screen's thread. The game reads them there as the Wii U's GamePad. A press that is shorter than the game's checks still counts once.
+- **Controls:** Android's buttons and sticks go into `core/os/pad.h` from the screen's thread. The game reads them there as the Wii U's GamePad. A press that is shorter than the game's checks still counts once. A finger on the picture becomes a place on the GamePad's touch screen; the last place stays, as on the console. The microphone hears silence, or a noise made by us while the user holds the button for blowing.
 - **Graphics states:** a game keeps several sets of settings in its memory. While one is in use, `gpu.cpp` writes every changed register into it, as the console's chip does.
 - **What we cannot draw yet** ends the run with its name. For real games, the option `skip` leaves it out instead, counts it, and lists it at the end: nothing is hidden.
 - **Kept shapes:** `Gpu::mesh` gives vertices and indices that stay the same a number, and the renderer keeps them in the chip's memory. They are made again when the program says that it changed that memory; a few times in a second we also look ourselves.

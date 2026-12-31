@@ -5,6 +5,22 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.14 (build 30)
+
+**The things that only a Wii U has: touch, and blowing into the microphone.** And you can now choose every button yourself.
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **Touch:** the game's picture is now also the touch screen of the Wii U's GamePad. Tap or drag on it with a finger, on whichever screen the game is
+- **Blowing into the microphone:** some games want that. Hold a button instead: L3, which means pressing the left stick. You can choose another one. The game gets a wind noise that RocsU makes. Your device's own microphone is never used
+- **A new page for the controls:** press Back in a game and open the page with the gamepad sign. Select a Wii U button, then press the button that you want for it. You can also reverse the camera, switch touch off, and put everything back as it was
+- **Changed:** L3 now blows, so nothing presses the Wii U's left stick any more until you choose a button for it
+
+**Not made yet:** moving the camera by turning the device, and vibration. The page says so too. The second screen does not show the GamePad's own picture yet.
+
+**Tested:** on Linux, with a test program that is touched, dragged on and blown into. In an Android emulator on a PC: real taps and swipes land in the right place, and choosing a button works.
+**Not tested:** Captain Toad. We do not know yet whether its touch levels, such as level 3, can be finished.
+
 ## 0.0.13-d (build 29)
 
 **About the short pause when a level starts,** and other moments with many new things at once.

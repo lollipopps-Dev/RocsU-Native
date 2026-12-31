@@ -157,6 +157,7 @@ class System {
   uint32_t savePath = 0;
   uint64_t nextPad = 0;
   uint32_t lastButtons = 0;     // what the program saw at its last look
+  struct Mic { bool ready = false, open = false; uint32_t samples = 0, size = 0, read = 0, write = 0, state[9] = {}, random = 1; float low = 0; uint64_t since = 0; } mic;
   std::shared_ptr<Graphics> gx2;                         // after GX2Init
   std::shared_ptr<Sound> sound;                          // after AXInit
   bool homeSign = false;        // the "no HOME menu" sign is on

@@ -18,6 +18,21 @@ class Pad {
     tapped_ |= buttons & ~before;
   }
   void move(Stick left, Stick right) { sticks_ = pack(left) | uint64_t(pack(right)) << 32; }
+  // A finger on the GamePad's screen: 0 to 1, from the left and from the top. Only one finger counts, as on the console.
+  void touch(float x, float y, bool down) {
+    auto part = [](float v) { return uint32_t(std::lround(std::fmin(1.0f, std::fmax(0.0f, std::isfinite(v) ? v : 0.0f)) * 0x7FFF)); };
+    const uint32_t now = part(x) | part(y) << 15 | (down ? DOWN : 0), before = finger_.exchange(now);
+    if (down && !(before & DOWN)) tap_ = now;
+  }
+  struct Finger { float x, y; bool down; };
+  Finger finger() {  // a tap that is over already still counts once
+    const uint32_t now = finger_, tap = tap_.exchange(0), v = now & DOWN || !tap ? now : tap;
+    if (v & DOWN) seen_ = v;  // when the finger is gone, the last place that the program saw stays
+    return {float(seen_ & 0x7FFF) / 0x7FFF, float(seen_ >> 15 & 0x7FFF) / 0x7FFF, (v & DOWN) != 0};
+  }
+  void blow(bool on) { blows_ = on; }  // into the microphone
+  bool blows() const { return blows_; }
+
   // For the program's own checks. A button that went down since the last one counts as down, even if it is up again: no press gets lost.
   Now take() {
     Now n{(down_ | tapped_.exchange(0)) & 0x7FFFF, unpack(uint32_t(sticks_)), unpack(uint32_t(sticks_ >> 32))};
@@ -37,7 +52,10 @@ class Pad {
     return uint16_t(int16_t(std::lround(s.x * to * 32767))) | uint32_t(uint16_t(int16_t(std::lround(s.y * to * 32767)))) << 16;
   }
   static Stick unpack(uint32_t v) { return {float(int16_t(v)) / 32767, float(int16_t(v >> 16)) / 32767}; }
-  std::atomic<uint32_t> down_{0}, tapped_{0};
+  static constexpr uint32_t DOWN = 1u << 31;
+  std::atomic<uint32_t> down_{0}, tapped_{0}, finger_{0}, tap_{0};
+  std::atomic<bool> blows_{false};
+  uint32_t seen_ = 0;  // only for finger()
   std::atomic<uint64_t> sticks_{0};
 };
 
