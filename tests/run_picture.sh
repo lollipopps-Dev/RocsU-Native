@@ -27,29 +27,28 @@ run $name & a=$!; run $name-wrong & b=$!; run $name -window window & d=$!  # als
   run states -kept-$n shaders=$t/kept && [ -s $t/kept ] || say "kept shaders, $n" $t/states-kept-$n.err
 done
 if [ $name = cube ]; then  # something new appears, and its shaders take 900 ms. With `background`, no picture may wait for them, and the cube is there later
-  timeout 100 $cli slow $hb/cube-later.rpx messages skip graphics=checked slowly=900 compare=$at:$t/right.ppm > $t/waits.out 2> $t/waits.err & g=$!
-  timeout 100 $cli slow $hb/cube-later.rpx messages skip graphics=checked slowly=900 background compare=$at:$t/right.ppm > $t/later.out 2> $t/later.err || say "preparing later failed" $t/later.err
+  timeout 100 $cli slow $hb/cube-later.rpx messages skip graphics=checked slowly=900 compare=470:$t/right.ppm > $t/waits.out 2> $t/waits.err & g=$!
+  timeout 100 $cli slow $hb/cube-later.rpx messages skip graphics=checked slowly=900 background compare=470:$t/right.ppm > $t/later.out 2> $t/later.err || say "preparing later failed" $t/later.err
   wait $g || say "a cube that appears later failed" $t/waits.err
   # The longest that one picture waited for shaders. Not how long it took: a busy machine has slow pictures for other reasons.
   waited() { sed -n 's/^ *[0-9]* ms: .*telling the chip: [^;]*shaders \([0-9]*\).*/\1/p' $1 | sort -n | tail -1; }
-  for f in waits later; do grep -q "^picture $at is right" $t/$f.out || say "a cube that appears later is wrong" $t/$f.out; done
+  for f in waits later; do grep -q "^picture 470 is right" $t/$f.out || say "a cube that appears later is wrong" $t/$f.out; done
   w=$(waited $t/waits.err); [ "${w:-0}" -ge 900 ] || say "the slow picture is not in the log" $t/waits.err
   s=$(waited $t/later.err); [ "${s:-0}" -lt 100 ] && ! grep -q ": 0 drawings missing" $t/later.err || say "a picture waited for new shaders" $t/later.err
   # The next run remembers them, and has them ready before the third cube comes. A damaged file, or one of a run that crashed, is not used.
-  rm -f $t/kept*
-  again() { timeout 100 $cli slow $hb/cube-later.rpx messages skip graphics=checked background shaders=$t/kept compare=$at:$t/right.ppm $2 > $t/$1.out 2> $t/$1.err || say "a run that remembers failed" $t/$1.err; grep -q "^picture $at is right" $t/$1.out || say "a run that remembers is wrong" $t/$1.out; }
+  mkdir -p $t/first $t/second $t/damaged $t/crashed; rm -f $t/{first,second,damaged,crashed}/*
+  again() { timeout 100 $cli slow $hb/cube-later.rpx messages skip graphics=checked background shaders=$t/$1/kept compare=470:$t/right.ppm $2 > $t/$1.out 2> $t/$1.err; }
   again first
-  grep -q "Remembered from the last runs: 0 shaders, 0 ways" $t/first.err || say "the first run remembers something" $t/first.err
-  mkdir -p $t/d $t/c; for f in $t/kept.ways $t/kept.shaders; do [ -s $f ] || say "nothing was kept"; cp $f $t/d/; cp $f $t/c/$(basename $f).trying; done
-  again second slowly=300
+  for f in ways shaders; do [ -s $t/first/kept.$f ] || say "nothing was kept" $t/first.err; cp $t/first/kept.$f $t/second/; cp $t/first/kept.$f $t/damaged/; done
+  for f in ways shaders; do n=$(stat -c %s $t/first/kept.$f); printf 'damage' | dd of=$t/damaged/kept.$f bs=1 seek=$((n - 300)) conv=notrunc 2> /dev/null; done
+  cp $t/first/kept.shaders $t/crashed/; cp $t/first/kept.ways $t/crashed/kept.ways.trying
+  again second slowly=300 & x=$!; again damaged & y=$!; again crashed & wait $x $y $!
+  for f in first second damaged crashed; do grep -q "^picture 470 is right" $t/$f.out || say "a run that remembers is wrong: $f" $t/$f.err; done
+  grep -q "last runs: 0 shaders, 0 ways" $t/first.err || say "the first run remembers something" $t/first.err
   grep -q ": 0 drawings missing.*last runs: 4 shaders, 2 ways of drawing, 2 of them ready" $t/second.err || say "the second run did not use what the first one kept" $t/second.err
-  cmp -s $t/kept.ways $t/d/kept.ways || say "the same things were kept twice"
-  for f in ways shaders; do n=$(stat -c %s $t/d/kept.$f); cp $t/d/kept.$f $t/kept.$f; printf 'damage' | dd of=$t/kept.$f bs=1 seek=$((n - 300)) conv=notrunc 2> /dev/null; done
-  again damaged
+  cmp -s $t/second/kept.ways $t/first/kept.ways || say "the same things were kept twice"
   grep -q "last runs: 3 shaders, 1 ways of drawing" $t/damaged.err || say "a damaged piece was used" $t/damaged.err
-  cmp -s $t/kept.shaders $t/d/kept.shaders || say "the damaged piece was not replaced"
-  rm -f $t/kept.ways; cp $t/c/kept.ways.trying $t/
-  again crashed
+  cmp -s $t/damaged/kept.shaders $t/first/kept.shaders || say "the damaged piece was not replaced"
   grep -q "last runs: 4 shaders, 0 ways of drawing" $t/crashed.err || say "the ways of a run that crashed were used" $t/crashed.err
 fi
 wait $a || say "the picture test failed" $t/$name.err

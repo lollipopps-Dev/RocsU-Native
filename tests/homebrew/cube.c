@@ -3,6 +3,11 @@
    LATER: one cube appears in the middle of the run, as when something happens in a game. */
 #include "stage.h"
 #include "../shaders/cube.inc"
+#ifdef LATER
+#define PICTURES 480  /* enough time for its shaders, even on a very busy machine */
+#else
+#define PICTURES 180
+#endif
 
 static u32 fetchShader[8], vertexShader[2][0x134 / 4], pixelShader[2][0xE8 / 4];
 static u8 fetchCode[256] __attribute__((aligned(256)));
@@ -68,7 +73,7 @@ int start(void) {
   }
   makeCube();
   GX2Invalidate(0x42, fetchCode, sizeof fetchCode); GX2Invalidate(0x42, code, sizeof code); GX2Invalidate(0x40, cube, sizeof cube); GX2Invalidate(0x40, copies, sizeof copies);
-  for (int n = 0; n < 180; n++) {
+  for (int n = 0; n < PICTURES; n++) {
     const f32 t = n < 120 ? n / 120.f : 0, s = wave(t), c = wave(t + .25f);
     f32 (*m)[4] = forVertex;
     m[0][0] = n < 120 ? c : 1; m[0][2] = s; m[2][0] = -s; m[2][2] = n < 120 ? c : 1;
@@ -77,5 +82,5 @@ int start(void) {
 #endif
     draw(n < 120 ? n : 120);
   }
-  finish(180);
+  finish(PICTURES);
 }

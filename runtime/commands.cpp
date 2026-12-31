@@ -432,10 +432,10 @@ int command(int argc, char** argv, const Host& host) {
   }).detach();
   std::string error = console.play();
   if (console.gx2) if (std::string e = console.gx2->stop(); error.empty()) error = e;  // what it has not drawn yet
-  if (skip) report(true);
   if (host.controls) host.controls({});
   if (renderer && error.empty()) error = renderer->finish();
   if (renderer) if (std::string e = renderer->settle(); error.empty()) error = e;
+  if (skip) report(true);  // now the last picture is finished, too
   if (vulkan) printf(host.windowExtension ? "pictures: %u, shown in the window: %u\n" : "pictures: %u\n", vulkan->swaps(), vulkan->shown());
   if (error.empty() && compareAt && !compared) error = "the program ended before picture " + std::to_string(compareAt);
   { std::lock_guard hold(windowing); closed = true; }
