@@ -48,9 +48,11 @@ It has two jobs: a **reference** to compare translated code against, and a **saf
 could not find ahead of time (for example, a jump whose target is only known while playing). Every use is
 logged, so we can measure how much the "once" in "translate once" really covers.
 
-Today the translator covers *every* instruction in the program's code, and a jump may land on any of them. So we do
-not need to find functions or jump tables first (compilers store some tables as distances, which are hard to spot).
-The price is speed: nothing can stay in a register between instructions. Faster code will need to know more.
+The translator covers *every* instruction in the program's code. The code falls into blocks. A block starts where a jump may land: a direct jump's target,
+the place after a call or an unconditional jump, and everything that the program's relocations point to. Within a block, the program's registers stay in
+registers of the device, floats in single precision if they fit exactly. They go back to memory (`State`) before the block can be left, so the system
+functions and the interpreter always find them there. If a jump lands inside a block after all (compilers store some jump tables as distances, which are hard to
+spot), the interpreter goes on to the next block, and the log counts it. Until 0.0.14-d, every register went to memory after every instruction.
 
 ### 3. Memory
 Wii U addresses are 32-bit. We reserve a 4 GB range of address space (reserved, not used RAM) and add each

@@ -161,7 +161,9 @@ int command(int argc, char** argv, const Host& host) {
   if (what == "build") {
     if (argc < 4) return fail("where should the build go?");
     auto t0 = std::chrono::steady_clock::now();
-    Translation t = translate(mem, lo, hi - lo, argc > 4 && std::string(argv[4]) == "progress" ? [](int p) { printf("progress %d\n", p); fflush(stdout); } : std::function<void(int)>());
+    std::vector<uint32_t> entries;  // what the program's tables and pointers point to
+    for (const Reloc& r : rpx.relocs) if (r.target - lo < hi - lo) entries.push_back(r.target);
+    Translation t = translate(mem, lo, hi - lo, argc > 4 && std::string(argv[4]) == "progress" ? [](int p) { printf("progress %d\n", p); fflush(stdout); } : std::function<void(int)>(), REACH, entries);
     if (!t.error.empty()) return fail(t.error);
     std::vector<uint8_t> out = save(t, hash);
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -213,7 +215,8 @@ int command(int argc, char** argv, const Host& host) {
     else if (a.rfind("picture=", 0) == 0 && numbered(a.substr(8), pictureAt, pictureTo)) continue;
     else return fail("unknown option");
   }
-  uint64_t missed = 0, slow = 0;
+  uint64_t missed = 0;
+  static std::atomic<uint64_t> slow; slow = 0;  // instructions that the interpreter did for translated code. Also read for the log
   if (fast) {
     std::vector<uint8_t> saved;
     if (argc < 4 || !readFile(argv[3], saved)) return fail("cannot read the build");
@@ -351,7 +354,7 @@ int command(int argc, char** argv, const Host& host) {
     if (g) say(text, ", %u pictures, %llu draws, %llu left out", vulkan ? vulkan->swaps() : 0, (unsigned long long)g->gpu.draws, (unsigned long long)g->gpu.leftOut);
     say(text, "\n");
     // Where the time went since the last report.
-    static uint64_t spentBefore[Timing::LANES][int(Work::Count)], lookedBefore, againBefore, drawnBefore, everyBefore; static uint32_t picturesBefore, setsBefore, passesBefore;
+    static uint64_t spentBefore[Timing::LANES][int(Work::Count)], lookedBefore, againBefore, drawnBefore, everyBefore; static uint32_t picturesBefore, setsBefore, passesBefore; static uint64_t slowBefore;
     const uint32_t pictures = vulkan ? vulkan->swaps() : 0;
     if (g && pictures > picturesBefore) {
       const uint32_t n = pictures - picturesBefore;
@@ -370,7 +373,8 @@ int command(int argc, char** argv, const Host& host) {
       say(text, "  since then, one picture took %.1f ms. The game: %s. At the same time, reading its drawings: %s. At the same time, telling the graphics chip: %s. Memory looked at: %.1f MB. Meshes used again: %.0f of %.0f, all memory new %.1f times. The picture for the TV is %s, the TV gets %s colors\n", sum[0], each[0].c_str(), each[1].c_str(), each[2].c_str(), double(looked - lookedBefore) / n / 1e6, double(again - againBefore) / n, double(drawn - drawnBefore) / n, double(every - everyBefore) / n, gfx::name(gfx::Pixels(g->gpu.shown.load())), g->gpu.tvSrgb ? "sRGB" : "plain");
       took = sum[0]; counted = n;
       { char b[200]; snprintf(b, sizeof b, ": %.0f pictures a second, %.1f ms each; %.0f draws, %u late pictures so far, new lists %.1f, passes %.1f", 1000 / std::max(sum[0], 0.001), sum[0], double(drawn - drawnBefore) / n, console.gx2 ? console.gx2->lateFlips : 0, double(vulkan->made.sets - setsBefore) / n, double(vulkan->made.passes - passesBefore) / n); line = b; }
-      say(text, "  for one picture: %.1f lists of what shaders read made new, %.1f times other pictures to draw on. Pictures so far that came too late and were shown at once: %u\n", double(vulkan->made.sets - setsBefore) / n, double(vulkan->made.passes - passesBefore) / n, console.gx2 ? console.gx2->lateFlips : 0);
+      say(text, "  for one picture: %.1f lists of what shaders read made new, %.1f times other pictures to draw on. Pictures so far that came too late and were shown at once: %u. The interpreter helped with %.0f instructions\n", double(vulkan->made.sets - setsBefore) / n, double(vulkan->made.passes - passesBefore) / n, console.gx2 ? console.gx2->lateFlips : 0, double(slow - slowBefore) / n);
+      slowBefore = slow;
       setsBefore = vulkan->made.sets; passesBefore = vulkan->made.passes;
       std::string threads;
       std::vector<std::pair<uint64_t, int>> busy;

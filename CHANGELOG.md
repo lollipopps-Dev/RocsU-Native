@@ -5,6 +5,19 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.14-e (build 34)
+
+**The game's own code runs with much less work.** This is the first big speed step for games that are too slow.
+
+**You must build your game again once.** The app asks for it. Your saves stay.
+
+- **What was slow:** RocsU turned the Wii U's instructions into your device's instructions, but each of them read its numbers from memory and wrote the result back. That was right, but far from "native" speed. Now numbers stay inside the processor as long as possible, as in other fast translators
+- Calculations with floats, which games use for everything that moves, gain the most. Turning whole numbers into floats no longer needs the slow way
+- The log now also says how often the slow way is still needed
+
+**Tested:** on Linux with an emulated ARM64 processor: about 200,000 single instructions and 13,000 random programs give exactly the results of our slow, simple interpreter. A test with a lot of matrix maths takes 163 ms and not 542, whole numbers 61 and not 85, a list with small steps 126 and not 130. Your device will give other numbers.
+**Not tested:** a real device and a real game. We do not know yet how many more pictures a second this gives. The transparent coins are not fixed.
+
 ## 0.0.14-d (build 33)
 
 **Repairs a mistake of 0.0.14-c: games got stuck at about 30 pictures a second.**
