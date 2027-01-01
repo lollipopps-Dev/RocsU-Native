@@ -13,6 +13,7 @@
 #include <cstring>
 #include <map>
 #include <unordered_map>
+#include <utility>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -27,7 +28,7 @@
   F(CreateImage) F(DestroyImage) F(GetImageMemoryRequirements) F(BindImageMemory) F(CreateImageView) F(DestroyImageView) F(AllocateMemory) F(FreeMemory) F(MapMemory) F(CreateShaderModule) F(DestroyShaderModule) \
   F(CreatePipelineLayout) F(DestroyPipelineLayout) F(CreateGraphicsPipelines) F(DestroyPipeline) F(CmdPipelineBarrier) F(CmdClearColorImage) F(CmdClearDepthStencilImage) F(CmdBlitImage) F(CmdCopyImage) F(CmdCopyImageToBuffer) F(CmdCopyBufferToImage) F(CreateSampler) F(DestroySampler) \
   F(CmdBeginRendering) F(CmdEndRendering) F(CmdBindPipeline) F(CmdSetViewport) F(CmdSetScissor) F(CmdSetBlendConstants) F(CmdSetDepthBias) F(CmdSetStencilReference) F(CmdSetStencilCompareMask) F(CmdSetStencilWriteMask) F(CmdPushConstants) F(CmdBindVertexBuffers) F(CmdBindIndexBuffer) \
-  F(CreateDescriptorSetLayout) F(DestroyDescriptorSetLayout) F(CreateDescriptorPool) F(DestroyDescriptorPool) F(ResetDescriptorPool) F(AllocateDescriptorSets) F(UpdateDescriptorSets) F(CmdBindDescriptorSets) F(CmdDraw) F(CmdDrawIndexed) F(CreateQueryPool) F(DestroyQueryPool) F(CmdResetQueryPool) F(CmdBeginQuery) F(CmdEndQuery) F(GetQueryPoolResults) F(GetFenceStatus) F(CreatePipelineCache) F(DestroyPipelineCache) F(GetPipelineCacheData)
+  F(CreateDescriptorSetLayout) F(DestroyDescriptorSetLayout) F(CreateDescriptorPool) F(DestroyDescriptorPool) F(ResetDescriptorPool) F(AllocateDescriptorSets) F(UpdateDescriptorSets) F(CmdBindDescriptorSets) F(CmdDraw) F(CmdDrawIndexed) F(CreateQueryPool) F(DestroyQueryPool) F(CmdResetQueryPool) F(CmdBeginQuery) F(CmdEndQuery) F(CmdWriteTimestamp) F(GetQueryPoolResults) F(GetFenceStatus) F(CreatePipelineCache) F(DestroyPipelineCache) F(GetPipelineCacheData)
 #define WINDOW_FUNCTIONS(F) F(CreateSwapchainKHR) F(DestroySwapchainKHR) F(GetSwapchainImagesKHR) F(AcquireNextImageKHR) F(QueuePresentKHR)
 #define SURFACE_FUNCTIONS(F) F(DestroySurfaceKHR) F(GetPhysicalDeviceSurfaceSupportKHR) F(GetPhysicalDeviceSurfaceCapabilitiesKHR) F(GetPhysicalDeviceSurfaceFormatsKHR)
 
@@ -56,11 +57,17 @@ struct Image {
   std::map<uint32_t, VkImageView> views;  // ways a shader looks at it, by the order of its parts
   std::map<uint32_t, uint64_t> parts;     // of a texture: which drawing is in this size and layer
   uint32_t drawnAt = 0, drawnBefore = 0;  // in which picture the program drew on it, and before that
+  VkPipelineStageFlags readers = 0;       // while shaders read it: which kinds of them may
+  // These parts get one color or depth, but nobody has needed it yet. Most phone chips draw in small tiles: one that begins with a color costs nothing, and one
+  // that must first be read from memory costs a lot. So we wait, and tell the chip when the drawing begins.
+  VkImageAspectFlags clearing = 0;
+  std::array<float, 4> color{};           // as the program said it
+  VkClearDepthStencilValue depth{};
 };
 // How many points of some drawings can be seen. The chip counts only within one rendering, so we add up several numbers.
 struct Count { uint64_t points = 0; uint32_t waiting = 0; bool ended = false; std::function<void(uint64_t)> then; };
 struct Frame {
-  VkCommandBuffer commands = VK_NULL_HANDLE;
+  VkCommandBuffer commands = VK_NULL_HANDLE, both[2]{};  // the one that is being written: the drawings, and then only what must wait for the window
   VkFence done = VK_NULL_HANDLE;
   VkSemaphore acquired = VK_NULL_HANDLE;
   bool running = false;
@@ -71,6 +78,8 @@ struct Frame {
   std::vector<Buffer> oldMeshes;
   VkQueryPool counters = VK_NULL_HANDLE;
   std::vector<std::shared_ptr<Count>> counts;  // what each counter in use is for
+  VkQueryPool clock = VK_NULL_HANDLE;
+  bool timed = false;           // the end of the drawings has its time
 };
 
 VkFormat formatOf(Points p, Form n) {
@@ -154,8 +163,13 @@ class Vulkan final : public VulkanRenderer {
   std::string addUp(Frame& f);
   std::string lookAtCounts(bool all);
   VkCommandBuffer commands() { return frames_[frame_].commands; }
-  void barrier(VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to, uint32_t levels = 1, uint32_t layers = 1);
-  void to(Image& i, VkImageLayout layout);
+  void barrier(VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to, uint32_t levels = 1, uint32_t layers = 1, VkPipelineStageFlags readBefore = 0, VkPipelineStageFlags readAfter = 0);
+  void to(Image& i, VkImageLayout layout, VkPipelineStageFlags readers = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+  void clearNow(Image& i);                          // does what is left of a clear()
+  std::string sendDrawings();                       // the chip can begin with them. What follows in this list waits for the window
+  void endClock();
+  double tick_ = 0;                                 // microseconds of the chip's clock, or 0: it has none
+  uint64_t clockMask_ = 0, clockEnd_ = 0;
   std::string picture(const Target& t, Image*& out);
   void drawnNow(Image& i) { if (const uint32_t now = swaps_ + 2; i.drawnAt != now) i.drawnBefore = i.drawnAt, i.drawnAt = now; }
   std::string upload(const void* data, size_t size, VkBuffer& buffer, VkDeviceSize& offset);
@@ -346,7 +360,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
     for (uint32_t k = 0; k < n && !chip_; k++) {
       VkBool32 shows = VK_TRUE;
       if (surface_) vk.GetPhysicalDeviceSurfaceSupportKHR(c, k, surface_, &shows);
-      if (families[k].queueFlags & VK_QUEUE_GRAPHICS_BIT && shows) chip_ = c, family_ = k;
+      if (families[k].queueFlags & VK_QUEUE_GRAPHICS_BIT && shows) chip_ = c, family_ = k, clockMask_ = families[k].timestampValidBits >= 64 ? ~0ull : (1ull << families[k].timestampValidBits) - 1;
     }
     if (!chip_) { why = std::string(p.deviceName) + " cannot draw into this window"; continue; }
     VkPhysicalDeviceVulkan12Properties p12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
@@ -386,9 +400,17 @@ std::string Vulkan::start(const VulkanOptions& options) {
 
   VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, family_};
   TRY(check(vk.CreateCommandPool(device_, &pool, nullptr, &pool_), "making a command pool"));
+  VkPhysicalDeviceProperties chip;
+  vk.GetPhysicalDeviceProperties(chip_, &chip);
+  tick_ = clockMask_ ? chip.limits.timestampPeriod / 1000.0 : 0;
   for (Frame& f : frames_) {
     VkCommandBufferAllocateInfo a{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, pool_, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
-    TRY(check(vk.AllocateCommandBuffers(device_, &a, &f.commands), "making a command list"));
+    a.commandBufferCount = 2;
+    TRY(check(vk.AllocateCommandBuffers(device_, &a, f.both), "making a command list"));
+    f.commands = f.both[0];
+    VkQueryPoolCreateInfo q{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    q.queryType = VK_QUERY_TYPE_TIMESTAMP; q.queryCount = 2;
+    if (tick_ > 0) TRY(check(vk.CreateQueryPool(device_, &q, nullptr, &f.clock), "making a clock"));
     VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     TRY(check(vk.CreateFence(device_, &fence, nullptr, &f.done), "making a fence"));
     VkSemaphoreCreateInfo s{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
@@ -399,7 +421,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
   openKept();
   later_ = options.later; slowly_ = options.slowly;
   if (later_ && !keep_.empty()) remember();
-  if (later_) for (int k = 0; k < 4; k++) helpers_.emplace_back([this, k] { prepareLater(k < 2); });  // two of them only before the program starts: then it needs the cores
+  if (later_) for (int k = 0; k < 4; k++) helpers_.emplace_back([this, k] { prepareLater(k < 3); });  // one of them only before the program starts: then it needs the cores
   return "";
 }
 
@@ -461,6 +483,7 @@ Vulkan::~Vulkan() {
       for (auto* all : {&f.pools, &f.oldPools}) for (VkDescriptorPool p : *all) vk.DestroyDescriptorPool(device_, p, nullptr);
       vk.DestroyFence(device_, f.done, nullptr);
       vk.DestroyQueryPool(device_, f.counters, nullptr);
+      vk.DestroyQueryPool(device_, f.clock, nullptr);
       vk.DestroySemaphore(device_, f.acquired, nullptr);
     }
     for (VkDescriptorPool p : setPools_) vk.DestroyDescriptorPool(device_, p, nullptr);
@@ -552,6 +575,11 @@ std::string Vulkan::waitFor(Frame& f) {
   if (r == VK_TIMEOUT) return "graphics: the graphics chip did not finish in 5 seconds";
   TRY(check(r, "waiting for the graphics chip"));
   f.running = false;
+  if (uint64_t t[2]; tick_ > 0 && vk.GetQueryPoolResults(device_, f.clock, 0, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+    const uint64_t from = std::max(t[0] & clockMask_, clockEnd_), to = t[1] & clockMask_;  // a list can begin while the chip still draws the one before
+    if (to > from) made.chip += uint64_t(double(to - from) * tick_);
+    clockEnd_ = to;
+  }
   TRY(addUp(f));
   for (Buffer& b : f.data) b.used = 0;
   for (VkDescriptorPool p : f.pools) TRY(check(vk.ResetDescriptorPool(device_, p, 0), "emptying a descriptor pool"));
@@ -568,11 +596,14 @@ std::string Vulkan::begin() {
   if (recording_) return "";
   Frame& f = frames_[frame_];
   TRY(waitFor(f));
-  TRY(check(vk.ResetCommandBuffer(f.commands, 0), "starting a command list"));
+  f.commands = f.both[0];
+  for (VkCommandBuffer c : f.both) TRY(check(vk.ResetCommandBuffer(c, 0), "starting a command list"));
   VkCommandBufferBeginInfo b{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
   TRY(check(vk.BeginCommandBuffer(f.commands, &b), "starting a command list"));
   recording_ = true;
   if (f.counters) vk.CmdResetQueryPool(f.commands, f.counters, 0, COUNTERS);
+  f.timed = false;
+  if (tick_ > 0) { vk.CmdResetQueryPool(f.commands, f.clock, 0, 2); vk.CmdWriteTimestamp(f.commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, f.clock, 0); }
   settled_ = last_.stencilSet = false;
   if (sets_.size() > MOST_SETS) {  // many of them belong to pictures that are gone
     f.oldPools.insert(f.oldPools.end(), setPools_.begin(), setPools_.end());
@@ -584,6 +615,7 @@ std::string Vulkan::submit(VkSemaphore wait, VkSemaphore signal) {
   if (!recording_) return check(VK_SUCCESS, "");
   std::lock_guard hold(queueLock_);
   endRendering();
+  endClock();
   Frame& f = frames_[frame_];
   recording_ = false;
   TRY(check(vk.EndCommandBuffer(f.commands), "ending a command list"));
@@ -597,6 +629,26 @@ std::string Vulkan::submit(VkSemaphore wait, VkSemaphore signal) {
   f.running = true;
   frame_ = (frame_ + 1) % LISTS;
   return "";
+}
+void Vulkan::endClock() {
+  Frame& f = frames_[frame_];
+  if (tick_ > 0 && !f.timed) vk.CmdWriteTimestamp(f.commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, f.clock, 1);
+  f.timed = true;
+}
+// The window may have no free picture for a while. The drawings do not need one, so the chip gets them before we ask for it.
+std::string Vulkan::sendDrawings() {
+  endRendering();
+  endClock();
+  Frame& f = frames_[frame_];
+  if (f.commands == f.both[1]) return "";
+  TRY(check(vk.EndCommandBuffer(f.commands), "ending a command list"));
+  VkSubmitInfo s{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  s.commandBufferCount = 1; s.pCommandBuffers = &f.commands;
+  TRY(check(vk.QueueSubmit(queue_, 1, &s, VK_NULL_HANDLE), "sending work to the graphics chip"));  // the fence of the rest of this list stands for both
+  f.commands = f.both[1];
+  VkCommandBufferBeginInfo b{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
+  settled_ = last_.stencilSet = false;
+  return check(vk.BeginCommandBuffer(f.commands, &b), "starting a command list");
 }
 std::string Vulkan::makeCounters() {  // most games never count
   Frame& f = frames_[frame_];
@@ -646,18 +698,52 @@ std::string Vulkan::counts(bool all) {
 }
 std::string Vulkan::finish() { return submit(VK_NULL_HANDLE, VK_NULL_HANDLE); }
 
-// Simple and safe: everything before is done before anything after starts. Making this finer is a matter of speed, for later.
-void Vulkan::barrier(VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to, uint32_t levels, uint32_t layers) {
+// What the chip does with a picture in each of its states. Only that must be done before the next step begins: the chip can already work out where the triangles
+// of the next drawing are while it still paints the one before.
+struct Use { VkPipelineStageFlags stages; VkAccessFlags reads, writes; };
+static Use useOf(VkImageLayout l, VkPipelineStageFlags readers) {
+  switch (l) {
+    case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL: return {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT};
+    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL: return {VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
+    case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL: return {VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT, 0};
+    case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: return {VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT};
+    case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL: case VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL: if (readers) return {readers, VK_ACCESS_SHADER_READ_BIT, 0}; break;
+    default: break;
+  }
+  return {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_MEMORY_WRITE_BIT};  // a new picture, or one of the window
+}
+void Vulkan::barrier(VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to, uint32_t levels, uint32_t layers, VkPipelineStageFlags readBefore, VkPipelineStageFlags readAfter) {
+  const Use before = useOf(from, readBefore), after = useOf(to, readAfter);
   VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-  b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-  b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+  b.srcAccessMask = before.writes;
+  b.dstAccessMask = after.reads | after.writes;
   b.oldLayout = from; b.newLayout = to;
   b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   b.image = image;
   b.subresourceRange = {aspect, 0, levels, 0, layers};
-  vk.CmdPipelineBarrier(commands(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+  vk.CmdPipelineBarrier(commands(), before.stages, after.stages, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
-void Vulkan::to(Image& i, VkImageLayout layout) { barrier(i.image, i.aspect, i.layout, layout, i.levels, i.layers); i.layout = layout; }
+void Vulkan::to(Image& i, VkImageLayout layout, VkPipelineStageFlags readers) {
+  const bool paints = layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL || layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+  if (i.clearing && !paints) clearNow(i);
+  barrier(i.image, i.aspect, i.layout, layout, i.levels, i.layers, i.readers, readers);
+  i.layout = layout; i.readers = readers;
+}
+void Vulkan::clearNow(Image& i) {
+  const VkImageAspectFlags what = std::exchange(i.clearing, 0);
+  if (!what) return;
+  to(i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+  const VkImageSubresourceRange all{what, 0, 1, 0, 1};
+  if (what & VK_IMAGE_ASPECT_COLOR_BIT) {
+    VkClearColorValue v;
+    memcpy(v.float32, i.color.data(), sizeof v.float32);
+    if (i.pixels == Pixels::Rgba8Srgb) for (int k = 0; k < 3; k++) {  // as when drawing. Our picture itself does not know that it is sRGB
+      const float x = std::clamp(i.color[k], 0.0f, 1.0f);
+      v.float32[k] = x <= 0.0031308f ? 12.92f * x : 1.055f * std::pow(x, 1 / 2.4f) - 0.055f;
+    }
+    vk.CmdClearColorImage(commands(), i.image, i.layout, &v, 1, &all);
+  } else vk.CmdClearDepthStencilImage(commands(), i.image, i.layout, &i.depth, 1, &all);
+}
 
 std::string Vulkan::picture(const Target& t, Image*& out) {
   Image& i = pictures_[t.address];
@@ -673,29 +759,20 @@ std::string Vulkan::picture(const Target& t, Image*& out) {
 
 std::string Vulkan::clear(const Target& color, const float* rgba, const Target& depth, const float* depthValue, const uint32_t* stencilValue) {
   TRY(begin());
-  endRendering();
+  const auto inUse = [&](const Target& t) { return renderingDepth_ == t || std::find(renderingColors_.begin(), renderingColors_.end(), t) != renderingColors_.end(); };
+  if ((rgba && inUse(color)) || ((depthValue || stencilValue) && inUse(depth))) endRendering();
   if (rgba) {
     Image* i;
     TRY(picture(color, i));
-    to(*i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkClearColorValue v;
-    memcpy(v.float32, rgba, sizeof v.float32);
-    if (color.pixels == Pixels::Rgba8Srgb) for (int k = 0; k < 3; k++) {  // as when drawing. Our picture itself does not know that it is sRGB
-      const float x = std::clamp(rgba[k], 0.0f, 1.0f);
-      v.float32[k] = x <= 0.0031308f ? 12.92f * x : 1.055f * std::pow(x, 1 / 2.4f) - 0.055f;
-    }
-    const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vk.CmdClearColorImage(commands(), i->image, i->layout, &v, 1, &all);
+    i->clearing = VK_IMAGE_ASPECT_COLOR_BIT;
+    std::copy(rgba, rgba + 4, i->color.begin());
   }
   if (depthValue || stencilValue) {
     Image* i;
     TRY(picture(depth, i));
-    const VkImageAspectFlags what = i->aspect & ((depthValue ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) | (stencilValue ? VK_IMAGE_ASPECT_STENCIL_BIT : 0));
-    if (!what) return "";
-    to(*i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    const VkClearDepthStencilValue v{depthValue ? std::clamp(*depthValue, 0.0f, 1.0f) : 0, stencilValue ? *stencilValue : 0};
-    const VkImageSubresourceRange all{what, 0, 1, 0, 1};
-    vk.CmdClearDepthStencilImage(commands(), i->image, i->layout, &v, 1, &all);
+    i->clearing |= i->aspect & ((depthValue ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) | (stencilValue ? VK_IMAGE_ASPECT_STENCIL_BIT : 0));
+    if (depthValue) i->depth.depth = std::clamp(*depthValue, 0.0f, 1.0f);
+    if (stencilValue) i->depth.stencil = *stencilValue;
   }
   return "";
 }
@@ -903,7 +980,7 @@ std::string Vulkan::sampler(const Sampler& s, bool whole, VkSampler& out) {
 // Copies what the program drew on parts of a texture to where the shader looks for it. Only what changed since the last time.
 std::string Vulkan::putTogether(const TextureUse& u, Image& all) {
   for (const TextureUse::Part& p : u.parts) {
-    uint64_t& has = all.parts[p.level | p.layer << 4];
+    uint64_t& has = all.parts[p.level | p.layer << 4 | p.y << 17];
     if (has == p.version) continue;
     endRendering();
     Image* i;
@@ -912,9 +989,9 @@ std::string Vulkan::putTogether(const TextureUse& u, Image& all) {
     to(all, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     const bool solid = u.texture->shape == TextureKind::Solid, depth = i->aspect & VK_IMAGE_ASPECT_DEPTH_BIT;
     const VkImageSubresourceLayers from{depth ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT) : i->aspect, 0, 0, 1}, into{all.aspect, p.level, solid ? 0 : p.layer, 1};
-    const VkOffset3D at{0, 0, solid ? int32_t(p.layer) : 0};
+    const VkOffset3D at{0, int32_t(p.y), solid ? int32_t(p.layer) : 0};
     const VkExtent3D size{i->width, i->height, 1};
-    if (!depth && all.aspect == VK_IMAGE_ASPECT_COLOR_BIT) {
+    if (depth ? all.format == i->format && i->aspect == all.aspect : all.aspect == VK_IMAGE_ASPECT_COLOR_BIT) {
       const VkImageCopy c{from, {}, into, at, size};
       vk.CmdCopyImage(commands(), i->image, i->layout, all.image, all.layout, 1, &c);
     } else {  // depth and color cannot be copied to each other directly
@@ -942,9 +1019,10 @@ std::string Vulkan::prepareTexture(const TextureUse& u, VkDescriptorImageInfo& o
   } else {
     TRY(picture(u.drawn, i));
     const bool depth = i->aspect & VK_IMAGE_ASPECT_DEPTH_BIT;
+    const VkPipelineStageFlags readers = u.stage ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
     if (u.compares && !depth) return "this program cannot draw yet: comparing with a picture that has no depth";
     const VkImageLayout layout = depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    if (i->layout != layout) { endRendering(); to(*i, layout); }
+    if (i->layout != layout || i->clearing || readers & ~i->readers) { endRendering(); to(*i, layout, i->layout == layout ? readers | i->readers : readers); }
   }
   // Which part of a point goes where. A drawn picture can also be seen with and without sRGB.
   const uint32_t key = u.order[0] | u.order[1] << 3 | u.order[2] << 6 | u.order[3] << 9 | uint32_t(u.srgb) << 12 | uint32_t(u.list) << 13;
@@ -1141,16 +1219,17 @@ void Vulkan::prepareLater(bool always) {
     prepareNow(o.d, *o.way);
   }
 }
-// Will the program draw this in the next picture, too? Then nobody sees for long that it is missing. That is so for things in the 3D world, in a place that
-// the program drew on in the last picture as well. Everything else (menus, effects over all of the picture, a picture that is only made once) must wait.
+// Will the program draw this again soon? Then nobody sees for long that it is missing. That is so for things in the 3D world, in a place that the program drew on
+// a moment ago as well: many programs take turns with two or three pictures, or draw only in every second one. Everything else must wait: effects over all of the
+// picture, which are a few points large, and a picture that is only made once.
 bool Vulkan::comesAgain(const Draw& d) {
-  if (!d.depthTest) return false;
+  if (!d.depth.address || (!d.depthTest && d.count <= 6)) return false;
   uint32_t address = d.depth.address;
   for (const Canvas& c : d.colors) if (c.target.address) { address = c.target.address; break; }
   const auto i = pictures_.find(address);
   if (i == pictures_.end() || !i->second.image) return false;
   drawnNow(i->second);
-  return i->second.drawnBefore + 1 == i->second.drawnAt;
+  return i->second.drawnBefore && i->second.drawnBefore + 4 >= i->second.drawnAt;
 }
 std::string Vulkan::prepare(const Draw& d, Way& p) {
   VkPipelineShaderStageCreateInfo stages[2]{};
@@ -1276,6 +1355,7 @@ std::string Vulkan::draw(Draw& d) {
   TRY(pipeline(d, found));
   if (!found->ready) {
     if (comesAgain(d)) { made.missed++; return ""; }
+    made.waited++;
     const Doing doing(Work::Shaders);
     std::unique_lock hold(ordering_);
     const auto o = std::find_if(orders_.begin(), orders_.end(), [&](const Order& x) { return x.way == found; });
@@ -1304,24 +1384,33 @@ std::string Vulkan::draw(Draw& d) {
   for (size_t n = 0; n < d.textures.size(); n++) TRY(prepareTexture(d.textures[n], looks_[n], lookNumbers_[n]));  // before drawing starts, because pictures cannot be copied in the middle of it
   if (!rendering_ || renderingColors_ != targets || !(renderingDepth_ == d.depth)) {
     endRendering();
-    for (Image* c : colors) if (c) to(*c, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    if (depth) to(*depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     std::vector<VkRenderingAttachmentInfo> all;
     VkRect2D area{{0, 0}, {~0u, ~0u}};  // the smallest one
-    auto fits = [&](const Image& i) { area.extent = {std::min(area.extent.width, i.width), std::min(area.extent.height, i.height)}; };
+    std::vector<Image*> paints = colors;
+    paints.push_back(depth);
+    for (Image* i : paints) if (i) area.extent = {std::min(area.extent.width, i->width), std::min(area.extent.height, i->height)};
+    for (Image* i : paints) if (i && (i->width != area.extent.width || i->height != area.extent.height)) clearNow(*i);  // drawing would clear only a part of it
+    for (Image* c : colors) if (c) to(*c, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    if (depth) to(*depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     for (Image* i : colors) {
       VkRenderingAttachmentInfo c{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-      if (i) c.imageView = i->view, c.imageLayout = i->layout, c.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, c.storeOp = VK_ATTACHMENT_STORE_OP_STORE, fits(*i);
+      if (i) c.imageView = i->view, c.imageLayout = i->layout, c.loadOp = i->clearing ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, c.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+      if (i && i->clearing) memcpy(c.clearValue.color.float32, i->color.data(), sizeof c.clearValue.color.float32), i->clearing = 0;
       all.push_back(c);
     }
     VkRenderingAttachmentInfo z{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    if (depth) fits(*depth);
-    if (depth) z.imageView = depth->view, z.imageLayout = depth->layout, z.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, z.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    if (depth) z.imageView = depth->view, z.imageLayout = depth->layout, z.storeOp = VK_ATTACHMENT_STORE_OP_STORE, z.clearValue.depthStencil = depth->depth;
+    VkRenderingAttachmentInfo stencil = z;
+    if (depth) {
+      z.loadOp = depth->clearing & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+      stencil.loadOp = depth->clearing & VK_IMAGE_ASPECT_STENCIL_BIT ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+      depth->clearing = 0;
+    }
     VkRenderingInfo r{VK_STRUCTURE_TYPE_RENDERING_INFO};
     r.renderArea = area;
     r.layerCount = 1;
     r.colorAttachmentCount = uint32_t(all.size()); r.pColorAttachments = all.data();
-    if (depth) { r.pDepthAttachment = &z; if (depth->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) r.pStencilAttachment = &z; }
+    if (depth) { r.pDepthAttachment = &z; if (depth->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) r.pStencilAttachment = &stencil; }
     vk.CmdBeginRendering(commands(), &r);
     made.passes++;
     rendering_ = true;
@@ -1471,6 +1560,8 @@ std::string Vulkan::present() {
   uint32_t n = 0;
   VkSemaphore acquired = VK_NULL_HANDLE;
   VkResult r = VK_ERROR_OUT_OF_DATE_KHR;
+  TRY(begin());
+  TRY(sendDrawings());
   for (int k = 0; k < 2 && r == VK_ERROR_OUT_OF_DATE_KHR; k++) {
     if (!swapchain_ || k) {
       TRY(finish());

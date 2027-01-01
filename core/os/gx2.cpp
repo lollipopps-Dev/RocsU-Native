@@ -472,6 +472,9 @@ void makeFetch(System& o, Thread& t) {
   for (int i = 0; i < 8; i++) o.w32(to + 4 * i, result[i]);
 }
 bool codePlace(System& o, uint32_t code) { if (!code || code & 0xFF) { o.fail(code ? "a shader that does not start at a multiple of 256" : "this program cannot draw yet: a shader without a place in memory"); return false; } return true; }
+// Where a shader's code is, and how long. Without a place, it is in a buffer that the library made ("GX2R"), which the shader describes at its end.
+struct Code { uint32_t at, size; };
+Code codeOf(System& o, uint32_t size, uint32_t buffer) { const uint32_t at = o.r32(size + 4); return at ? Code{at, o.r32(size)} : Code{o.r32(buffer + 12), o.r32(buffer + 4) * o.r32(buffer + 8)}; }
 void setFetch(System& o, Thread& t) {
   const uint32_t s = arg(t, 0), code = o.r32(s + 12);
   if (!codePlace(o, code)) return;
@@ -480,11 +483,12 @@ void setFetch(System& o, Thread& t) {
 }
 void strides(System& o, Thread& t, uint32_t from) { for (uint32_t k = 0; k < 4; k++) set(o, t, VGT_STRMOUT_VTX_STRIDE_0 + 4 * k, {o.r32(from + 4 * k) >> 2}); }
 void setVertex(System& o, Thread& t) {
-  const uint32_t s = arg(t, 0), code = o.r32(s + 0xD4);
+  const uint32_t s = arg(t, 0);
+  const auto [code, size] = codeOf(o, s + 0xD0, s + 0x124);
   if (!codePlace(o, code)) return;
-  if (o.r32(s + 0xD8) == 2) set(o, t, SQ_PGM_START_ES, {code >> 8, o.r32(s + 0xD0) >> 3, 0x100000, 0x100000, o.r32(s)});  // works for a geometry shader, which sets everything else
+  if (o.r32(s + 0xD8) == 2) set(o, t, SQ_PGM_START_ES, {code >> 8, size >> 3, 0x100000, 0x100000, o.r32(s)});  // works for a geometry shader, which sets everything else
   else {
-    set(o, t, SQ_PGM_START_VS, {code >> 8, o.r32(s + 0xD0) >> 3, 0x100000, 0x100000, o.r32(s)});
+    set(o, t, SQ_PGM_START_VS, {code >> 8, size >> 3, 0x100000, 0x100000, o.r32(s)});
     set(o, t, VGT_PRIMITIVEID_EN, {o.r32(s + 4)});
     set(o, t, SPI_VS_OUT_CONFIG, {o.r32(s + 8)});
     set(o, t, PA_CL_VS_OUT_CNTL, {o.r32(s + 0x38)});
@@ -500,16 +504,18 @@ void setVertex(System& o, Thread& t) {
 }
 // Geometry shaders make new triangles out of each triangle. We keep their settings, and refuse the draws that use them.
 void setGeometry(System& o, Thread& t) {
-  const uint32_t s = arg(t, 0), code = o.r32(s + 0x50), copy = o.r32(s + 0x58);
+  const uint32_t s = arg(t, 0);
+  const auto [code, size] = codeOf(o, s + 0x4C, s + 0xA0);
+  const auto [copy, copySize] = codeOf(o, s + 0x54, s + 0xB0);
   if (!codePlace(o, code) || !codePlace(o, copy)) return;
   auto r = [&](uint32_t n) { return o.r32(s + 4 * n); };
-  set(o, t, SQ_PGM_START_GS, {code >> 8, o.r32(s + 0x4C) >> 3, 0x100000, 0x100000, r(0)});
+  set(o, t, SQ_PGM_START_GS, {code >> 8, size >> 3, 0x100000, 0x100000, r(0)});
   set(o, t, VGT_GS_OUT_PRIM_TYPE, {r(1)});
   set(o, t, VGT_GS_MODE, {r(2)});
   set(o, t, SQ_GS_VERT_ITEMSIZE, {r(5)});
   if (o.r32(s + 0x8C)) strides(o, t, s + 0x90);
   set(o, t, VGT_STRMOUT_BUFFER_EN, {r(18)});
-  set(o, t, SQ_PGM_START_VS, {copy >> 8, o.r32(s + 0x54) >> 3, 0x100000, 0x100000, r(4)});
+  set(o, t, SQ_PGM_START_VS, {copy >> 8, copySize >> 3, 0x100000, 0x100000, r(4)});
   set(o, t, PA_CL_VS_OUT_CNTL, {r(3)});
   setFrom(o, t, SPI_VS_OUT_ID_0, s + 0x20, std::min(10u, r(7)));
   set(o, t, SPI_VS_OUT_CONFIG, {r(6)});
@@ -531,9 +537,10 @@ void streamBuffer(System& o, Thread& t) {
 }
 
 void setPixel(System& o, Thread& t) {
-  const uint32_t s = arg(t, 0), code = o.r32(s + 0xA8);
+  const uint32_t s = arg(t, 0);
+  const auto [code, size] = codeOf(o, s + 0xA4, s + 0xD8);
   if (!codePlace(o, code)) return;
-  set(o, t, SQ_PGM_START_PS, {code >> 8, o.r32(s + 0xA4) >> 3, 0x100000, 0x100000, o.r32(s), o.r32(s + 4)});
+  set(o, t, SQ_PGM_START_PS, {code >> 8, size >> 3, 0x100000, 0x100000, o.r32(s), o.r32(s + 4)});
   set(o, t, SPI_PS_IN_CONTROL_0, {o.r32(s + 8), o.r32(s + 0xC)});
   setFrom(o, t, SPI_PS_INPUT_CNTL_0, s + 0x14, std::min(32u, o.r32(s + 0x10)));
   set(o, t, CB_SHADER_MASK, {o.r32(s + 0x94)});
@@ -697,15 +704,17 @@ void countPoints(System& o, Thread& t, bool start) {
 void countedPoints(System& o, Thread& t) {
   const uint32_t from = arg(t, 0);
   auto number = [&](uint32_t at) { uint64_t v; memcpy(&v, o.mem + from + at, 8); return v; };
-  answer(t, 0);
   if ((o.r32(from + 36) == WAITS && !o.r32(from + 32)) || number(0) >> 63 || number(8) >> 63) {
-    if (!o.gx2) return;
+    if (o.quickly() && o.gx2 && o.gx2->done(o.gx2->asked)) return o.later();  // programs ask again and again until it is there
+    answer(t, 0);
+    if (!o.gx2 || o.quickly()) return;
     Graphics& g = *o.gx2;
     if (g.done(g.asked)) { g.list.insert(g.list.end(), {header(OUR_COUNTS, 1), 0}); flush(o); g.asked = g.submitted(); }  // it may stand still until it has the answer
     return;
   }
   std::atomic_thread_fence(std::memory_order_acquire);
-  wr64(o.mem, arg(t, 1), number(8) - number(0));
+  const uint32_t to = arg(t, 1);
+  wr64(o.mem, to, number(8) - number(0));
   answer(t, 1);
 }
 
@@ -898,7 +907,7 @@ const System::Function GX2_FUNCTIONS[] = {
   // Tessellation cuts triangles into smaller ones. Draws that use it have their own primitive types, and those are refused.
   {"GX2SetTessellation", [](System& o, Thread& t) { set(o, t, VGT_HOS_CNTL, {arg(t, 0) & 3}); }}, {"GX2SetMaxTessellationLevel", [](System& o, Thread& t) { set(o, t, VGT_HOS_MAX_TESS_LEVEL, {bits(real(t, 0))}); }}, {"GX2SetMinTessellationLevel", [](System& o, Thread& t) { set(o, t, VGT_HOS_MIN_TESS_LEVEL, {bits(real(t, 0))}); }},
   {"GX2SetEventCallback", onEvent}, {"GX2SubmitUserTimeStamp", userTime},
-  {"GX2QueryBegin", [](System& o, Thread& t) { countPoints(o, t, true); }}, {"GX2QueryEnd", [](System& o, Thread& t) { countPoints(o, t, false); }}, {"GX2QueryGetOcclusionResult", countedPoints},
+  {"GX2QueryBegin", [](System& o, Thread& t) { countPoints(o, t, true); }}, {"GX2QueryEnd", [](System& o, Thread& t) { countPoints(o, t, false); }}, {"GX2QueryGetOcclusionResult", countedPoints, false, true},
   {"GX2RSetAllocator", [](System& o, Thread& t) { o.graphicsMemory = {arg(t, 0), arg(t, 1)}; }}, {"GX2RGetDebugOptions", always<0>},
   {"GX2RCreateSurface", makeSurface}, {"GX2RCreateSurfaceUserMemory", makeSurfaceHere}, {"GX2RDestroySurfaceEx", dropMemory<USE, IMAGE>}, {"GX2RSurfaceExists", [](System& o, Thread& t) { const uint32_t s = arg(t, 0); answer(t, s && o.r32(s + IMAGE) && o.r32(s + USE) & 0x7800 ? 1 : 0); }},
   {"GX2RLockSurfaceEx", lockSurface}, {"GX2RUnlockSurfaceEx", unlockSurface}, {"GX2RInvalidateSurface", surfaceChanged},

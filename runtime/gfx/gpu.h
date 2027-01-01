@@ -39,7 +39,7 @@ struct TextureUse {  // one picture that a shader reads
   uint32_t stage = 0, binding = 0;
   std::shared_ptr<const Texture> texture; // from the program's memory. Null: the program drew it itself, on `drawn`
   Target drawn;
-  struct Part { Target target; uint32_t level = 0, layer = 0; uint64_t version = 0; };
+  struct Part { Target target; uint32_t level = 0, layer = 0, y = 0; uint64_t version = 0; };  // y: it begins this far below the top
   std::vector<Part> parts;                // with `texture`: the program drew these parts of it. The same number: nothing was drawn on it since then
   bool compares = false, srgb = false, list = false;  // for `drawn`. list: the shader wants a list of pictures, with only this one in it
   std::array<uint8_t, 4> order{0, 1, 2, 3};

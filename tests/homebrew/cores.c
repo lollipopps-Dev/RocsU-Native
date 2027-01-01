@@ -18,7 +18,11 @@ static volatile u32 spin; static void take(void) { u32 v; __asm__ volatile("1: l
 
 static volatile u32 total, inside, plain, locked, ready[3], stop, beats, moved; static Mutex lock; static Event ping, pong; static Semaphore jobs, done; static Queue queue; static Message room[8]; static volatile u32 work[64], first, last;
 static int atomics(int n, void* p) { CHECK(OSGetCoreId() == n); for (int i = 0; i < 20000; i++) { add(&total, 1); if (i % 8 == 0) { take(); CHECK(++inside == 1); plain++; inside--; give(); } } return 0; }
-static int mutexes(int n, void* p) { for (int i = 0; i < 3000; i++) { OSLockMutex(&lock); u32 v = locked; for (volatile int k = 0; k < i % 16; k++) {} locked = v + 1; OSUnlockMutex(&lock); } return 0; }
+static int mutexes(int n, void* p) { for (int i = 0; i < 12000; i++) { OSLockMutex(&lock); if (i % 5 == 0) { OSLockMutex(&lock); OSUnlockMutex(&lock); } u32 v = locked; for (volatile int k = 0; k < i % 16; k++) {} locked = v + 1; OSUnlockMutex(&lock); } return 0; }
+/* Two cores want a new lock at the same moment, again and again. Nobody gives it back later, so a wake-up that gets lost is never made up for: then it stands still. */
+static Mutex once; static volatile u32 here[2];
+static void meet(int n, u32 i) { __asm__ volatile("sync"); here[n] = i; while (here[!n] < i) {} __asm__ volatile("sync"); }
+static int pairs(int n, void* p) { for (u32 i = 0; i < 20000; i++) { if (!n) OSInitMutex(&once); meet(n, 2 * i + 1); OSLockMutex(&once); for (volatile u32 k = 0; k < i % 7; k++) {} OSUnlockMutex(&once); meet(n, 2 * i + 2); } return 0; }
 static int answers(int n, void* p) { for (int i = 0; i < 2000; i++) { OSWaitEvent(&ping); plain++; OSSignalEvent(&pong); } return 0; }
 static int worker(int n, void* p) { u32 sum = 0; for (;;) { OSWaitSemaphore(&jobs); u32 k = work[(add(&first, 1) - 1) & 63]; if (!k) return sum; for (volatile u32 i = 0; i < k % 50; i++) {} sum += k; OSSignalSemaphore(&done); } }
 static int sender(int n, void* p) { for (int i = 0; i < 2000; i++) { Message m = {{n, i, n ^ i, 0}}; OSSendMessage(&queue, &m, 1); } return 0; }
@@ -33,7 +37,7 @@ void start(void) {
   for (int c = 0; c < 3; c++) run(c, atomics, c, 1 << c); for (int c = 0; c < 3; c++) join(c);
   CHECK(total == 60000 && plain == 7500); OSReport("one memory for all: %s\n", failures ? "FAILED" : "ok");
   for (int c = 0; c < 4; c++) run(c, mutexes, c, c < 3 ? 1 << c : 7); for (int c = 0; c < 4; c++) join(c);
-  CHECK(locked == 12000); OSReport("locks: %s\n", failures ? "FAILED" : "ok");
+  CHECK(locked == 48000); run(0, pairs, 0, 1); run(1, pairs, 1, 2); join(0); join(1); OSReport("locks: %s\n", failures ? "FAILED" : "ok");
   OSInitEvent(&ping, 0, 1); OSInitEvent(&pong, 0, 1); plain = 0; run(0, answers, 0, 4); for (u32 i = 1; i <= 2000; i++) { OSSignalEvent(&ping); OSWaitEvent(&pong); CHECK(plain == i); } join(0); OSReport("to and fro: %s\n", failures ? "FAILED" : "ok");
   OSInitSemaphore(&jobs, 0); OSInitSemaphore(&done, 0); for (int c = 0; c < 3; c++) run(c, worker, c, 1 << c);
   u32 all = 0; for (u32 round = 0; round < 300; round++) { u32 n = 1 + round % 20; for (u32 i = 0; i < n; i++) { u32 k = round * 20 + i + 1; work[last++ & 63] = k; all += k; OSSignalSemaphore(&jobs); } for (u32 i = 0; i < n; i++) OSWaitSemaphore(&done); }
