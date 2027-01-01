@@ -211,7 +211,7 @@ const System::Function MEMORY_FUNCTIONS[] = {
     const uint64_t end = (uint64_t(arg(t, 0)) + arg(t, 1) + 31) & ~31ull;
     if (arg(t, 1) && o.range(from, end - from)) memset(o.mem + from, 0, size_t(end - from));
   }, false, true},
-  {"DCFlushRange", written}, {"DCFlushRangeNoSync", written}, {"DCInvalidateRange", written}, {"DCStoreRange", written},
+  {"DCFlushRange", written}, {"DCFlushRangeNoSync", written}, {"DCInvalidateRange", written}, {"DCStoreRange", written}, {"DCStoreRangeNoSync", written},
   {"OSMemoryBarrier", nothingToDo, false, true}, {"OSCoherencyBarrier", nothingToDo, false, true},
   {"OSIsAddressRangeDCValid", [](System&, Thread& t) { answer(t, 1); }},
 

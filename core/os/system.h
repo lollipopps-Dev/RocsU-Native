@@ -88,6 +88,7 @@ class System {
   // For the log as well: slides of the volume that went too far, pieces of sound that began more than 3 ms late, and pieces left out.
   std::atomic<uint32_t> slidTooFar{0}, latePieces{0}, lostPieces{0};
   struct Busy { std::atomic<uint32_t> thread, core; std::atomic<int32_t> priority; std::atomic<uint64_t> ticks; } busy[32]{};  // the time of each thread, in Timing::ticks
+  std::string slowCalls();                                // since the start: the functions that took more than 4 ms, because others may have waited for them
   std::string mostCalled(double pictures);                // since the last time: the functions that the program calls most
   std::atomic<uint32_t> loudest[2] = {};                  // of the TV and the GamePad since somebody set this to 0. The most is 32768
   std::function<std::string()> whileResting;  // called by the program's thread, several times a second, while the program rests
@@ -165,7 +166,7 @@ class System {
   uint32_t data(const char* name) const;                 // where a variable of the system is, or 0 if the program does not use it
   uint32_t functionAddress(const std::string& module, const std::string& name);
   struct Handle {
-    std::unique_ptr<OpenFile> file;       // or, for a folder:
+    std::shared_ptr<OpenFile> file;       // or, for a folder: (shared, because one thread can close what another is reading)
     std::vector<FolderEntry> entries;
     uint64_t at = 0;
     bool canRead = false, canWrite = false, append = false;
@@ -184,6 +185,8 @@ class System {
   uint64_t nextTemporary = 1;                            // the number of the next folder for temporary files
   std::array<std::array<uint8_t, 32>, 3> lockedCache{};  // for each core, in blocks of 512 bytes: 0 free, 1 used, 2 the last block of a piece
   bool procUi = false, saveReady = false, remotes = false;
+  bool dims = true;            // the program wants the screen to get darker after a while
+  uint32_t onErrors[16] = {};  // the functions that it wants to be called after an error, by kind
   uint32_t savePath = 0, twoPaths = 0;
   uint32_t reserveOnce(uint32_t& at, uint32_t size) { return at ? at : at = reserve(size); }
   uint64_t nextPad = 0;
@@ -250,6 +253,9 @@ class System {
   struct Step { std::atomic<uint32_t> function{0}, from{0}, thread{0}, times{0}; };  // also read by the thread that watches for a freeze
   Step trail_[TRAIL];
   static constexpr size_t COUNTED = 4096;
+  struct Slow { uint32_t times = 0; uint64_t longest = 0; };
+  std::map<size_t, Slow> slow_;
+  std::mutex slowLock_;
   std::atomic<uint32_t> recent_[COUNTED] = {}; // calls since the last mostCalled()
   std::atomic<const Function*> quick_[COUNTED] = {};  // those of functions_ that are quick
   std::atomic<uint64_t> quickCalls_[COUNTED] = {};

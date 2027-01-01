@@ -142,6 +142,7 @@ static void crashed(int number, siginfo_t* info, void* context) {
     char name[16] = "";
     pthread_getname_np(pthread_self(), name, sizeof name);
     dprintf(2, "\nCRASH: signal %d (%s), code %d, address %zx, in the thread \"%s\"\n", number, strsignal(number), info->si_code, size_t(info->si_addr), name);
+    if (const auto& p = rocsu::gfx::preparing; p[0] && p[1]) dprintf(2, "  the graphics driver was preparing the shaders %s and %s\n", p[0], p[1]);
 #if defined(__aarch64__)
     const auto& m = static_cast<ucontext_t*>(context)->uc_mcontext;
     dprintf(2, "  here, and who called it:\n");

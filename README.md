@@ -47,10 +47,11 @@ The project is inspired by Peanuts Native, which takes a similar approach to Nin
 | Game | Status |
 | --- | --- |
 | Captain Toad: Treasure Tracker | Playable on one device, an AYN Thor Max: the first levels, with sound, at 60 pictures a second most of the time. Not finished: moments with new textures still stutter |
-| LEGO City Undercover | Runs on the AYN Thor Max with picture and sound (0.0.14-j). Quiet places reach 59 pictures per second, busy ones drop to 43 or less, and the sound is cut off there. 0.0.14-k should help, not tested yet |
-| Minecraft: Story Mode | Starts, but 0.0.14-j showed a black screen and stopped after a minute. Both reasons are repaired in 0.0.14-k, not tested yet |
-| SUPER MARIO 3D WORLD | Can be built. Until 0.0.14-k, 162 system functions were missing. All of them exist in 0.0.15, but nobody has started the game with it yet |
-| Mario Tennis: Ultra Smash | Can be built since 0.0.14-i. It cannot start yet: 190 system functions were missing in 0.0.14-k, 0.0.15 adds some of them |
+| LEGO City Undercover | Runs on the AYN Thor Max with picture and sound, at 60 pictures a second most of the time (0.0.15). Heavy scenes drop to 53 or less, with short stops. 0.0.15-b should help, not tested yet |
+| Minecraft: Story Mode | Runs on the AYN Thor Max (0.0.15). Clothes and some objects are blurry, and a loading sign stays on the start screen |
+| SUPER MARIO 3D WORLD | Starts, with some sound (0.0.15). With an added graphics driver it crashed after 11 seconds, inside that driver. The device's own driver is not tested yet |
+| Mario Tennis: Ultra Smash | Can be built, but not started: 141 system functions are missing in 0.0.15-b |
+| The Legend of Zelda: The Wind Waker HD | Can be built. All system functions from its list exist since 0.0.15-b, but nobody has started the game with it yet |
 
 Development focuses on one game at a time. Other games may start or stop early: "Check game" in the app says what is missing.
 

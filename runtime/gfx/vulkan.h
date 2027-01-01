@@ -23,6 +23,8 @@ struct VulkanOptions {
   uint32_t slowly = 0;         // for tests: every preparation takes so many milliseconds longer
 };
 
+extern thread_local const char* preparing[2];  // the names of the shaders that the driver gets ready in this thread now, or null. For reports of a crash
+
 class VulkanRenderer : public Renderer {
  public:
   // The TV's picture as it was at the last swap, 4 bytes for a pixel: red, green, blue, alpha.

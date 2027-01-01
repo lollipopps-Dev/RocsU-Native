@@ -98,6 +98,9 @@ const System::Function RUNTIME_FUNCTIONS[] = {
   {"OSBlockThreadsOnExit", nothingToDo, true},
   {"OSSavesDone_ReadyToRelease", nothingToDo, true},
   {"OSGetSharedData", sharedData, true},
+  {"IMEnableDim", [](System& o, Thread& t) { o.dims = true; answer(t, 0); }}, {"IMDisableDim", [](System& o, Thread& t) { o.dims = false; answer(t, 0); }},  // making the screen darker after a while. Android decides that
+  {"IMIsDimEnabled", [](System& o, Thread& t) { o.w32(arg(t, 0), o.dims); answer(t, 0); }},
+  {"OSSetExceptionCallback", [](System& o, Thread& t) { const uint32_t kind = arg(t, 0); if (kind >= std::size(o.onErrors)) return answer(t, 0); const uint32_t before = o.onErrors[kind]; o.onErrors[kind] = arg(t, 1); answer(t, before); }, true},  // remembered, never called: an error stops the run with a report
   {"IMIsAPDEnabledBySysSettings", [](System& o, Thread& t) { o.w32(arg(t, 0), 0); answer(t, 0); }},  // the console does not switch itself off
   // Cemu does not know these three and answers 0, and games are content with it.
   {"OSSetScreenCapturePermission", [](System&, Thread& t) { answer(t, 0); }, true}, {"OSEnableForegroundExit", nothingToDo, true}, {"OSEnforceInorderIO", nothingToDo, true},

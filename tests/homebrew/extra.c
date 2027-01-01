@@ -19,6 +19,11 @@ extern void* __ct__Q3_2nn3olv25DownloadPostDataListParamFv(void*); extern void* 
 extern int DownloadPostDataList__Q2_2nn3olvFPQ3_2nn3olv19DownloadedTopicDataPQ3_2nn3olv18DownloadedPostDataPUiUiPCQ3_2nn3olv25DownloadPostDataListParam(void*, void*, u32*, u32, void*), GetBodyText__Q3_2nn3olv18DownloadedDataBaseCFPwUi(void*, u16*, u32);
 extern int socket(int, int, int), socketclose(int), socketlasterr(void), sendto(int, const void*, u32, int, const void*, int), select(int, void*, void*, void*, int*), inet_pton(int, const char*, u32*); extern const char* inet_ntoa(u32); extern u16 htons(u16);
 extern void *curl_easy_init(void), *curl_multi_init(void), curl_easy_cleanup(void*); extern int curl_multi_add_handle(void*, void*), curl_multi_perform(void*, int*), curl_multi_remove_handle(void*, void*), curl_multi_cleanup(void*); extern int* curl_multi_info_read(void*, int*);
+extern int IMEnableDim(void), IMDisableDim(void), IMIsDimEnabled(u32*); extern void *OSSetExceptionCallback(u32, void*), DCStoreRangeNoSync(void*, u32), GX2SetPolygonOffsetReg(u32*), GX2ExpandAAColorBuffer(void*), WPADEnableWiiRemote(int); extern u8 WPADGetBatteryLevel(int);
+extern char* GetPostId__Q3_2nn3olv18DownloadedDataBaseCFv(void*); extern u64 GetPostDate__Q3_2nn3olv18DownloadedDataBaseCFv(void*); extern void __dt__Q3_2nn3olv18DownloadedDataBaseFv(void*), SetReportTypes__Q3_2nn3olv6ReportFUi(void*, u32);
+extern u32 GetCommentCount__Q3_2nn3olv18DownloadedPostDataCFv(void*), GetEmpathyCount__Q3_2nn3olv18DownloadedPostDataCFv(void*), GetExternalImageDataSize__Q3_2nn3olv18DownloadedDataBaseCFv(void*);
+extern int Cancel__Q2_2nn3olvFv(void), SetSearchKey__Q3_2nn3olv15UploadParamBaseFPCwUc(void*, const u16*, u8), SetBodyTextMaxLength__Q3_2nn3olv28UploadPostDataByPostAppParamFUi(void*, u32), SetUserPid__Q3_2nn3olv19StartPortalAppParamFUi(void*, u32);
+extern int DownloadExternalImageData__Q3_2nn3olv18DownloadedDataBaseCFPvPUiUi(void*, void*, u32*, u32), SetSearchKey__Q3_2nn3olv25DownloadPostDataListParamFPCwUc(void*, const u16*, u8);
 
 static volatile u32 failures; static const char* part = "start";   /* (the packing tool needs some data with a value) */
 #define CHECK(x) do { if (!(x)) { failures++; OSReport("FAILED: %s, line %d: %s\n", part, __LINE__, #x); } } while (0)
@@ -129,6 +134,18 @@ static void offline(void) {
   void *group = curl_multi_init(), *x = curl_easy_init(), *y = curl_easy_init(); int going = 9, left = 9; CHECK(group && x && y && x != y && !curl_multi_add_handle(group, x) && !curl_multi_add_handle(group, y) && !curl_multi_perform(group, &going) && !going);
   int *m = curl_multi_info_read(group, &left); CHECK(m && m[0] == 1 && m[2] == 7 && left == 1); m = curl_multi_info_read(group, &left); CHECK(m && !left && !curl_multi_info_read(group, &left));
   CHECK(!curl_multi_remove_handle(group, x) && !curl_multi_remove_handle(group, y)); curl_easy_cleanup(x); CHECK(curl_easy_init() == x && !curl_multi_cleanup(group));
+  post[2] = 0x41000000; post[10] = 1; post[11] = 2; post[0xC00C / 4] = 3; post[0xC010 / 4] = 4;
+  CHECK(*GetPostId__Q3_2nn3olv18DownloadedDataBaseCFv(post) == 'A' && GetPostDate__Q3_2nn3olv18DownloadedDataBaseCFv(post) == 0x100000002ull && GetEmpathyCount__Q3_2nn3olv18DownloadedPostDataCFv(post) == 3 && GetCommentCount__Q3_2nn3olv18DownloadedPostDataCFv(post) == 4);
+  CHECK(!GetExternalImageDataSize__Q3_2nn3olv18DownloadedDataBaseCFv(post) && DownloadExternalImageData__Q3_2nn3olv18DownloadedDataBaseCFPvPUiUi(post, room, &many, 9) < 0); __dt__Q3_2nn3olv18DownloadedDataBaseFv(post); SetReportTypes__Q3_2nn3olv6ReportFUi(list, 1);
+  CHECK(Cancel__Q2_2nn3olvFv() >= 0 && SetSearchKey__Q3_2nn3olv15UploadParamBaseFPCwUc(list, name, 0) >= 0 && SetBodyTextMaxLength__Q3_2nn3olv28UploadPostDataByPostAppParamFUi(list, 9) >= 0 && SetUserPid__Q3_2nn3olv19StartPortalAppParamFUi(list, 9) >= 0 && SetSearchKey__Q3_2nn3olv25DownloadPostDataListParamFPCwUc(list, name, 0) >= 0);
   end();
 }
-int start(void) { heaps(); packing(); pictures(); console(); offline(); OSReport("end: %s\n", failures ? "FAILED" : "ok"); exit(failures ? 1 : 0); }
+static void onError(void) {}
+static void settings(void) {
+  PART("small settings");
+  u32 on = 9; CHECK(!IMIsDimEnabled(&on) && on == 1 && !IMDisableDim() && !IMIsDimEnabled(&on) && !on && !IMEnableDim() && !IMIsDimEnabled(&on) && on == 1);
+  CHECK(!OSSetExceptionCallback(2, onError) && OSSetExceptionCallback(2, 0) == onError && !OSSetExceptionCallback(2, 0));
+  u32 offset[5] = {0x41800000, 0x3F800000, 0x41800000, 0x3F800000, 0}; DCStoreRangeNoSync(offset, sizeof offset); GX2SetPolygonOffsetReg(offset); GX2ExpandAAColorBuffer(room); WPADEnableWiiRemote(1); CHECK(WPADGetBatteryLevel(0) <= 4);
+  end();
+}
+int start(void) { heaps(); packing(); pictures(); console(); offline(); settings(); OSReport("end: %s\n", failures ? "FAILED" : "ok"); exit(failures ? 1 : 0); }

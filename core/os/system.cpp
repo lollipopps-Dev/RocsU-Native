@@ -329,7 +329,9 @@ std::string System::turn(Thread& t) {
       if (!told_[n]) { told_[n] = true; stubs_.push_back(f->name); if (firstStub) firstStub(f->name); }
     }
     const uint32_t pc = t.s.pc;
+    const uint64_t began = Timing::ticks();
     f->run(*this, t);
+    if (const uint64_t took = Timing::ticks() - began; Timing::milliseconds(took) > 4) { std::lock_guard hold(slowLock_); Slow& s = slow_[n]; s.times++; s.longest = std::max(s.longest, took); }
     if (t.s.pc == pc && !t.waiting && !t.done) t.s.pc = t.s.lr;  // a handler that waits or jumps has set it already
   }
   return error_;
@@ -346,6 +348,18 @@ std::string System::trail() const {
     if (x.times > 1) s += ", " + std::to_string(x.times) + " times";
   }
   return s;
+}
+std::string System::slowCalls() {
+  std::vector<std::pair<Slow, size_t>> all;
+  { std::lock_guard hold(slowLock_); for (const auto& [n, s] : slow_) all.push_back({s, n}); }  // not the lock of the system functions: a paused program keeps that
+  std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.first.longest > b.first.longest; });
+  std::string text;
+  for (size_t k = 0; k < std::min<size_t>(6, all.size()); k++) {
+    char b[48];
+    snprintf(b, sizeof b, " %ux, longest %.0f ms", all[k].first.times, Timing::milliseconds(all[k].first.longest));
+    text += (k ? "; " : "") + imports_[all[k].second].name + b;
+  }
+  return text.empty() ? "none" : text;
 }
 std::string System::mostCalled(double pictures) {
   std::vector<std::pair<uint32_t, size_t>> all;

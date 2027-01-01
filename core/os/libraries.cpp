@@ -265,7 +265,7 @@ const System::Function PADSCORE[] = {
   {"WPADProbe", [](System& o, Thread& t) { if (arg(t, 1)) o.w32(arg(t, 1), 253); answer(t, NO_REMOTE); }},
   {"WPADControlSpeaker", noRemote}, {"WPADSendStreamData", noRemote},
   {"WPADCanSendStreamData", zero}, {"WPADGetSpeakerVolume", zero},
-  {"WPADRegisterAllocator", zero, true}, {"WPADControlMotor", nothing}, {"WPADDisconnect", nothing}, {"WPADEnableURCC", zero, true}, {"WENCGetEncodeData", zero, true},
+  {"WPADRegisterAllocator", zero, true}, {"WPADControlMotor", nothing}, {"WPADDisconnect", nothing}, {"WPADEnableURCC", zero, true}, {"WPADEnableWiiRemote", nothing}, {"WPADGetBatteryLevel", zero}, {"WENCGetEncodeData", zero, true},
   {nullptr, nullptr}};
 
 const System::Function MIC[] = {
@@ -304,6 +304,7 @@ const System::Function SYSAPP[] = {
     answer64(t, titles[arg(t, 0)] + (region == 1 ? 0 : region == 4 ? 0x200 : 0x100));  // Japan, Europe, America
   }},
   {"SYSLaunchSettings", [](System& o, Thread&) { o.fail("the game wants to open the console's settings, and there are none (sysapp.SYSLaunchSettings)"); }},
+  {"SYSLaunchAccount", [](System& o, Thread&) { o.fail("the game wants to open the console's list of users, and there is none (sysapp.SYSLaunchAccount)"); }},
   {nullptr, nullptr}};
 // --- nn_acp: what these do to a Mii is not known to us, so they stop the run -------------------------------------------------------
 const System::Function NN_ACP[] = {

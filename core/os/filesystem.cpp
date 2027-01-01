@@ -1,5 +1,7 @@
 // The console's file functions. Layouts and numbers: wut's headers. Behaviour: learned from Cemu's coreinit_FS and iosu_fsa.
-// A read is done at once instead of in the background, so a program cannot see it halfway.
+// The thread that asks does the work itself, also for functions that only ask for it. The other cores go on in the meantime: a file can take as long as
+// two pictures.
+#include <algorithm>
 #include <cstring>
 #include "../timing.h"
 #include "files.h"
@@ -42,6 +44,8 @@ Where where(System& o, uint32_t text) {
   w.path.erase(w.path.begin(), w.path.begin() + 2);
   return w;
 }
+// Work with files that needs nothing of the system.
+template <class F> void besides(System& o, F f) { const Doing doing(Work::Files); o.aside(f); }
 System::Handle* handle(System& o, uint32_t n) { auto h = o.handles.find(n); return h == o.handles.end() ? nullptr : &h->second; }
 
 void writeStat(System& o, uint32_t to, const FileInfo& i) {
@@ -62,7 +66,8 @@ void open(System& o, Thread& t) {  // client, command, path, mode, where to put 
   h.canRead = r || plus;
   h.canWrite = !r || plus;
   const Where x = where(o, arg(t, 2));
-  FileError e = x.top ? FileError::NotFile : !x.place ? FileError::NotFound : x.place->open(x.path, h.canWrite, !r, w, h.file);
+  FileError e = x.top ? FileError::NotFile : FileError::NotFound;
+  if (x.place) besides(o, [&] { std::unique_ptr<OpenFile> f; e = x.place->open(x.path, h.canWrite, !r, w, f); h.file = std::move(f); });
   if (e == FileError::None && o.handles.size() >= 1000) e = FileError::TooMany;
   if (e == FileError::None) { o.w32(arg(t, 4), ++o.lastHandle); o.handles[o.lastHandle] = std::move(h); }
   done(o, t, e, arg(t, 5));
@@ -79,11 +84,19 @@ void move(System& o, Thread& t, bool write, bool withPlace = false) {
   if (withPlace) h->at = arg(t, 5);
   if (!one || !size) return done(o, t, FileError::None, handled);
   if (!o.range(buffer, size)) return;
-  if (write && h->append) h->at = h->file->size();
-  const Doing doing(Work::Files);
-  const int64_t n = write ? h->file->write(h->at, o.mem + buffer, size_t(size)) : h->file->read(h->at, o.mem + buffer, size_t(size));
+  const std::shared_ptr<OpenFile> file = h->file;
+  int64_t n = 0;
+  if (write && h->append) {  // its end must not move while we look for it
+    const Doing doing(Work::Files);
+    n = file->write(h->at = file->size(), o.mem + buffer, size_t(size));
+    if (n > 0) h->at += uint64_t(n);
+  } else {
+    const uint64_t from = h->at;
+    h->at += size;  // now, so that another thread's read goes on after this one
+    besides(o, [&] { n = write ? file->write(from, o.mem + buffer, size_t(size)) : file->read(from, o.mem + buffer, size_t(size)); });
+    if (uint64_t(std::max<int64_t>(n, 0)) != size && (h = handle(o, number)) && h->file == file && h->at == from + size) h->at = from + uint64_t(std::max<int64_t>(n, 0));
+  }
   if (n < 0) return done(o, t, FileError::Media, handled);
-  h->at += uint64_t(n);
   if (!write) o.touched(buffer, uint64_t(n));
   done(o, t, FileError::None, 0);
   answer(t, uint32_t(uint64_t(n) / one));  // how many whole ones
@@ -94,7 +107,7 @@ void stat(System& o, Thread& t) {  // client, command, path, where to, errors ha
   FileInfo i;
   FileError e = FileError::NotFound;
   if (x.top) i.isFolder = true, e = FileError::None;
-  else if (x.place) e = x.place->look(x.path, i);
+  else if (x.place) besides(o, [&] { e = x.place->look(x.path, i); });
   if (e == FileError::None) writeStat(o, arg(t, 3), i);
   done(o, t, e, arg(t, 4));
 }
@@ -183,7 +196,7 @@ const System::Function FILE_FUNCTIONS[] = {
     const Where x = where(o, arg(t, 2));
     System::Handle h;
     FileError e = FileError::NotFound;
-    if (x.place) e = x.place->list(x.path, h.entries);
+    if (x.place) besides(o, [&] { e = x.place->list(x.path, h.entries); });
     if (e == FileError::None) { o.w32(arg(t, 3), ++o.lastHandle); o.handles[o.lastHandle] = std::move(h); }
     done(o, t, e, arg(t, 4));
   }},

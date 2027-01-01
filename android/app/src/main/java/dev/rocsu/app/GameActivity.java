@@ -65,7 +65,7 @@ import java.util.zip.ZipOutputStream;
 public class GameActivity extends Activity implements SurfaceHolder.Callback, GameMenu.Host {
     static { System.loadLibrary("rocsu_app"); }
     static final String COMMAND = "command", TEXT = "text";      // what to run, and the file for everything it says
-    static final String TITLE = "title", LOG = "log", COVER = "cover";  // the game's name; and files: the log so far, and the game's picture
+    static final String TITLE = "title", OPENED = "opened", LOG = "log", COVER = "cover";  // the game's name; and files: the log so far, and the game's picture
     static final int ENDED = RESULT_FIRST_USER, LEFT = ENDED + 256;  // ENDED + the exit code; or the user left. RESULT_CANCELED: it crashed
 
     private native void run(Surface window, String text, String[] command);  // comes back only through ended()
@@ -325,6 +325,11 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
     @Override public void share() {
         report();
         String s = read(getIntent().getStringExtra(LOG)) + read(getIntent().getStringExtra(TEXT));
+        String opened = getIntent().getStringExtra(OPENED);
+        if (opened != null) try { MainActivity.shareLog(this, Logs.save(MainActivity.logFolder(), title, s, opened), () -> shareText(s)); return; } catch (IOException e) { /* no access to files yet */ }
+        shareText(s);
+    }
+    private void shareText(String s) {
         if (s.length() > 12_000) s = s.substring(0, 2_500) + "\n(too much text: a part is left out here)\n" + s.substring(s.length() - 9_500);  // what comes after is often cut off on the way
         startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, s), "Share the log"));
     }

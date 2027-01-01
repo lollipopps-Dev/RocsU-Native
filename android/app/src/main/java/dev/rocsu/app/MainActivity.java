@@ -71,6 +71,8 @@ public class MainActivity extends Activity {
     static native String selfTest();  // "" means it passed
 
     private interface Job { void run() throws Exception; }
+    private final Logs log = new Logs("");
+    private final String opened = "RocsU was opened: " + time("yyyy-MM-dd HH:mm:ss");
     private enum Page { HOME, GAME, PROBLEM, CHECK, FOLDERS, ALLOW, BROWSE, OUTPUT, LOG, MORE, UPDATE, FILES, ABOUT, DRIVERS, FRONTENDS, FRONTEND }
 
     // The screen
@@ -110,7 +112,7 @@ public class MainActivity extends Activity {
     private View first;
 
     // The state
-    private final StringBuilder log = new StringBuilder(), shownOutput = new StringBuilder();  // only touched on the main thread
+    private final StringBuilder shownOutput = new StringBuilder();  // only touched on the main thread
     private Library library;
     private List<Library.Entry> games = new ArrayList<>();
     private int scans;           // counts the searches for games; an old one stops when a new one starts
@@ -168,7 +170,7 @@ public class MainActivity extends Activity {
         setContentView(root);
         fastestRefresh();
 
-        log.append(facts());
+        log.add(facts());
         SharedPreferences notes = getPreferences(MODE_PRIVATE);
         library = new Library(getFilesDir(), getSharedPreferences("library", MODE_PRIVATE), versionCode());
         String last = notes.getString("path", null);
@@ -364,7 +366,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     e.loaded = true;
                     if (mine != scans) return;
-                    note(e.title + "\nFile: " + e.source.getName() + (e.problem.isEmpty() ? "\nProgram: " + e.game.program.getName() + ", " + e.game.program.length() + " bytes\nSHA-256: " + e.hash + "\n" + e.state() + (e.told.isEmpty() ? "" : "\n" + e.told.trim()) : "\n" + e.problem));
+                    log.found(e.title, timed(e.title + "\nFile: " + e.source.getName() + (e.problem.isEmpty() ? "\nProgram: " + e.game.program.getName() + ", " + e.game.program.length() + " bytes\nSHA-256: " + e.hash + "\n" + e.state() + (e.told.isEmpty() ? "" : "\n" + e.told.trim()) : "\n" + e.problem)));
                     home.refresh();
                     startWanted(false);
                 });
@@ -759,7 +761,7 @@ public class MainActivity extends Activity {
 
     /** What the game needs, and what we do not have yet. It also goes into the log, so the user can send it. */
     private void check() {
-        if (!log.toString().contains(entry.report)) { note("Check game: " + game.title); log.append(entry.report); }
+        if (!log.has(entry.report)) { log.about(game.title); note("Check game: " + game.title); log.add(entry.report); }
         show(Page.CHECK);
     }
     private void checkPage() {
@@ -951,7 +953,7 @@ public class MainActivity extends Activity {
     private void logPage() {
         title("Log");
         if (!notice.isEmpty()) line(notice, noticeIsBad ? Look.GARNET : Look.TURQUOISE);
-        textPanel(log);
+        textPanel(logText());
         toEnd();
         row("Save the log", (Runnable) this::saveLog, "Share", (Runnable) this::shareLog, "Back", (Runnable) this::back);
     }
@@ -1013,18 +1015,21 @@ public class MainActivity extends Activity {
     // --- log and work ----------------------------------------------------------------------------------
 
     private void add(String s) {
-        log.append(s);
+        log.add(s);
         shownOutput.append(s);
         if (page == Page.OUTPUT && output != null) { output.append(s); toEnd(); }
     }
     private void addLater(String s) { runOnUiThread(() -> add(s)); }
-    private void begin(String title) {
+    private void begin(String title) { begin(title, null); }
+    private void begin(String title, String about) {  // about: the game's title, if it is about a game
+        log.about(about);
         say("", false);
         shownOutput.setLength(0);
         outputTitle = doing = title;
-        log.append("\n[").append(time("HH:mm:ss")).append("] ").append(title).append('\n');
+        log.add("\n[" + time("HH:mm:ss") + "] " + title + "\n");
     }
-    private void note(String s) { log.append("[").append(time("HH:mm:ss")).append("] ").append(s).append('\n'); }
+    private void note(String s) { log.add(timed(s)); }
+    private static String timed(String s) { return "[" + time("HH:mm:ss") + "] " + s + "\n"; }
     private static String time(String form) { return new SimpleDateFormat(form, Locale.ROOT).format(new Date()); }
     private Tool newTool() { return new Tool(new File(getApplicationInfo().nativeLibraryDir), getCacheDir()); }
 
@@ -1434,7 +1439,7 @@ public class MainActivity extends Activity {
     // --- 2. build, 3. run --------------------------------------------------------------------------
 
     private void build() {
-        begin("Building " + game.title);
+        begin("Building " + game.title, game.title);
         sounds.play(Sounds.Sound.START);
         built = entry.built = false;
         building = true;
@@ -1485,11 +1490,11 @@ public class MainActivity extends Activity {
         if (entry.report.contains("It draws")) {  // it draws
             File saves = new File(getFilesDir(), "saves/" + game.id(entry.hash));
             saves.mkdirs();
-            begin("Running " + game.title);
+            begin("Running " + game.title, game.title);
             onScreen("play", game.program.getPath(), saved.getPath(), "files=" + entry.source.getPath(), "save=" + saves.getPath(), "graphics=vulkan", "first", drawsAsGame() ? "skip" : "messages");
             return;
         }
-        begin("Running " + game.title);
+        begin("Running " + game.title, game.title);
         motion.calm(true);
         int[] code = {0};
         work(true, Page.OUTPUT, () -> {
@@ -1510,7 +1515,7 @@ public class MainActivity extends Activity {
     /** Starts a game that cannot be played yet, 10 times, until its first call for graphics. The log says how far it came. */
     private void tryStart() {
         final int starts = 10;
-        begin("Trying to start " + game.title);
+        begin("Trying to start " + game.title, game.title);
         motion.calm(true);
         int[] reached = {0}, code = {0};
         work(true, Page.OUTPUT, () -> {
@@ -1560,28 +1565,26 @@ public class MainActivity extends Activity {
             say("", false);
         });
     }
-    private File writeLog() throws IOException {
-        File folder = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "RocsU Logs");
-        folder.mkdirs();
-        File f = new File(folder, "rocsu-" + time("yyyyMMdd-HHmmss") + ".txt");
-        Files.write(f.toPath(), log.toString().getBytes("UTF-8"));
-        return f;
-    }
+    static File logFolder() { return new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "RocsU Logs"); }
+    private String logGame() { return game != null ? game.title : log.only(); }
+    private String logText() { return log.text(game != null ? game.title : null); }
+    private File writeLog() throws IOException { return Logs.save(logFolder(), logGame(), logText(), opened); }
 
-    /** As a file: a log is too long for a message, and then its end is cut off. */
     private void shareLog() {
-        File f;
-        try { f = writeLog(); } catch (IOException e) { shareText(); return; }  // no access to files yet
-        android.media.MediaScannerConnection.scanFile(this, new String[] {f.getPath()}, new String[] {"text/plain"}, (path, uri) -> runOnUiThread(() -> {
-            if (isDestroyed()) return;
-            if (uri == null) { shareText(); return; }
+        try { shareLog(this, writeLog(), this::shareText); } catch (IOException e) { shareText(); }  // no access to files yet
+    }
+    /** As a file: a log is too long for a message, and then its end is cut off. */
+    static void shareLog(Activity from, File f, Runnable otherwise) {
+        android.media.MediaScannerConnection.scanFile(from, new String[] {f.getPath()}, new String[] {"text/plain"}, (path, uri) -> from.runOnUiThread(() -> {
+            if (from.isDestroyed()) return;
+            if (uri == null) { otherwise.run(); return; }
             Intent i = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             i.setClipData(android.content.ClipData.newRawUri("", uri));
-            startActivity(Intent.createChooser(i, "Share the log"));
+            from.startActivity(Intent.createChooser(i, "Share the log"));
         }));
     }
     private void shareText() {
-        String s = log.toString();
+        String s = logText();
         if (s.length() > 100_000) s = "(the start is left out; save the log for all of it)\n" + s.substring(s.length() - 100_000);  // Android's limit
         startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, s), "Share the log"));
     }
@@ -1678,10 +1681,10 @@ public class MainActivity extends Activity {
         File before = new File(getCacheDir(), "before.txt"), cover = new File(getCacheDir(), "cover.png");
         cover.delete();
         try {
-            Files.write(before.toPath(), log.toString().getBytes("UTF-8"));  // so that the log can be shared from inside the game
+            Files.write(before.toPath(), logText().getBytes("UTF-8"));  // so that the log can be shared from inside the game
             if (game != null && entry != null && entry.cover != null) try (java.io.OutputStream out = Files.newOutputStream(cover.toPath())) { entry.cover.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out); }
         } catch (IOException e) { note("The menu in the game will lack something: " + e.getMessage()); }
-        if (game != null) i.putExtra(GameActivity.TITLE, game.title);
+        if (game != null) i.putExtra(GameActivity.TITLE, game.title).putExtra(GameActivity.OPENED, opened);
         startActivityForResult(i.putExtra(GameActivity.LOG, before.getPath()).putExtra(GameActivity.COVER, cover.getPath()), SCREEN);
     }
     private static final int SCREEN = 7;
@@ -1700,20 +1703,22 @@ public class MainActivity extends Activity {
         say("", false);
         note(outputTitle);
         if (result == GameActivity.ENDED) Drivers.trying(getFilesDir()).delete();  // it ran to its end
+        Drivers.Driver used = driver();
         driverFailed(text);
         show(Page.OUTPUT);
         if (forFrontend && result >= RESULT_FIRST_USER && (result == GameActivity.LEFT || result == GameActivity.ENDED)) moveTaskToBack(true);  // the frontend is behind us
         forFrontend = false;
-        if (result == RESULT_CANCELED) whyCrashed(getPreferences(MODE_PRIVATE).getLong("screenSince", 0));
+        if (result == RESULT_CANCELED) whyCrashed(getPreferences(MODE_PRIVATE).getLong("screenSince", 0), text, used);
     }
     /** Android needs a moment to write down what happened. */
-    private void whyCrashed(long since) {
+    private void whyCrashed(long since, String said, Drivers.Driver driver) {
         new Thread(() -> {
             String s = "";
             for (int k = 0; k < 60 && (s.isEmpty() || s.contains("kept no more")); k++) { android.os.SystemClock.sleep(250); s = Crash.since(this, since); }
             String all = s.isEmpty() ? "Android does not say why it ended\n" : s;
             runOnUiThread(() -> {
                 add(all);
+                if (driver != null && Drivers.inside(said + all, driver.library.getName())) add("The crash happened inside the graphics driver that you added (" + driver.title + "). Please try the game once with the device's own driver: Settings, Graphics driver.\n");
                 try { add("This log is saved: Documents/RocsU Logs/" + writeLog().getName() + "\n"); } catch (IOException e) { /* no access to files yet: it can still be shared */ }
             });
         }).start();
@@ -1760,7 +1765,7 @@ public class MainActivity extends Activity {
     private String facts() {
         ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
         getSystemService(ActivityManager.class).getMemoryInfo(memory);
-        return "RocsU Native " + version() + "\nMade by Lollipopps-Dev\n"
+        return "RocsU Native " + version() + "\nMade by Lollipopps-Dev\n" + opened + "\n"
                 + "\nDevice: " + Build.MANUFACTURER + " " + Build.MODEL
                 + "\nChip: " + Build.SOC_MODEL
                 + "\nAndroid: " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")"

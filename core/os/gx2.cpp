@@ -973,7 +973,8 @@ const System::Function GX2_FUNCTIONS[] = {
   {"GX2SetViewport", viewport}, {"GX2SetScissor", scissor}, {"GX2SetDepthOnlyControl", depthOnly}, {"GX2SetDepthStencilControl", depthStencil}, {"GX2SetStencilMask", stencilMask},
   {"GX2SetTargetChannelMasks", channels}, {"GX2SetPrimitiveRestartIndex", [](System& o, Thread& t) { set(o, t, VGT_MULTI_PRIM_IB_RESET_INDX, {arg(t, 0)}); }}, {"GX2SetPointSize", pointSize}, {"GX2SetPointLimits", pointLimits},
   {"GX2SetAlphaTestReg", [](System& o, Thread& t) { setFrom(o, t, SX_ALPHA_TEST_CONTROL, arg(t, 0), 1); setFrom(o, t, SX_ALPHA_REF, arg(t, 0) + 4, 1); }},
-  {"GX2SetColorControlReg", fromStructure<CB_COLOR_CONTROL, 1>}, {"GX2SetPolygonControlReg", fromStructure<PA_SU_SC_MODE_CNTL, 1>}, {"GX2SetDepthStencilControlReg", fromStructure<DB_DEPTH_CONTROL, 1>},
+  {"GX2SetColorControlReg", fromStructure<CB_COLOR_CONTROL, 1>}, {"GX2SetPolygonControlReg", fromStructure<PA_SU_SC_MODE_CNTL, 1>},
+  {"GX2SetPolygonOffsetReg", [](System& o, Thread& t) { setFrom(o, t, PA_SU_POLY_OFFSET_FRONT_SCALE, arg(t, 0), 4); setFrom(o, t, PA_SU_POLY_OFFSET_CLAMP, arg(t, 0) + 16, 1); }}, {"GX2SetDepthStencilControlReg", fromStructure<DB_DEPTH_CONTROL, 1>},
   {"GX2SetBlendConstantColorReg", fromStructure<CB_BLEND_RED, 4>}, {"GX2SetBlendControlReg", [](System& o, Thread& t) { setFrom(o, t, CB_BLEND0_CONTROL + (o.r32(arg(t, 0)) & 7), arg(t, 0) + 4, 1); }},
   {"GX2CalcFetchShaderSizeEx", fetchSize}, {"GX2InitFetchShaderEx", makeFetch}, {"GX2SetFetchShader", setFetch}, {"GX2SetVertexShader", setVertex}, {"GX2SetPixelShader", setPixel},
   {"GX2SetVertexUniformReg", uniformRegisters<VERTEX_CONSTANTS_START>}, {"GX2SetPixelUniformReg", uniformRegisters<PIXEL_CONSTANTS_START>},
@@ -987,7 +988,7 @@ const System::Function GX2_FUNCTIONS[] = {
   {"GX2SetAttribBuffer", vertexBuffer}, {"GX2DrawEx", drawPlain}, {"GX2DrawIndexedEx", drawIndexed},
   {"GX2BeginDisplayListEx", beginList}, {"GX2EndDisplayList", endList}, {"GX2CallDisplayList", callList}, {"GX2DirectCallDisplayList", directList}, {"GX2GetCurrentDisplayList", currentList},
   {"GX2SetupContextStateEx", setupState}, {"GX2SetContextState", setState}, {"GX2GetContextStateDisplayList", stateList},
-  {"GX2CopySurface", copyCall}, {"GX2ConvertDepthBufferToTextureSurface", depthToTexture}, {"GX2ResolveAAColorBuffer", resolve, true}, {"GX2ExpandDepthBuffer", nothing}, {"GX2InitDepthBufferHiZEnable", nothing}, {"GX2CalcDepthBufferHiZInfo", helperSize}, {"GX2CalcColorBufferAuxInfo", helperSize},
+  {"GX2CopySurface", copyCall}, {"GX2ConvertDepthBufferToTextureSurface", depthToTexture}, {"GX2ResolveAAColorBuffer", resolve, true}, {"GX2ExpandDepthBuffer", nothing}, {"GX2ExpandAAColorBuffer", nothing}, {"GX2InitDepthBufferHiZEnable", nothing}, {"GX2CalcDepthBufferHiZInfo", helperSize}, {"GX2CalcColorBufferAuxInfo", helperSize},
   {"GX2SampleTopGPUCycle", writeTime}, {"GX2SampleBottomGPUCycle", writeNoTime, true}, {"GX2GPUTimeToCPUTime", [](System&, Thread& t) { answer64(t, 0); }, true}, {"GX2TempGetGPUVersion", always<2>},
   {"GX2SetLineWidth", [](System& o, Thread& t) { set(o, t, PA_SU_LINE_CNTL, {eighths(real(t, 0))}); }}, {"GX2SetAlphaToMask", [](System& o, Thread& t) { set(o, t, DB_ALPHA_TO_MASK, {arg(t, 0) & 1}); }},  // the second only matters for smoothed edges
   {"GX2SetGeometryShader", setGeometry}, {"GX2SetGeometryTexture", setTexture<GEOMETRY_TEXTURES>}, {"GX2SetGeometrySampler", setSampler<GEOMETRY_SAMPLERS>}, {"GX2SetGeometrySamplerBorderColor", setBorder<GEOMETRY_BORDER_COLORS>}, {"GX2SetGeometryUniformBlock", uniformBlock<GEOMETRY_BLOCKS>},

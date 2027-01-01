@@ -71,6 +71,8 @@ class Drivers {
         } finally { delete(part); }
         return read(to, name);
     }
+    /** Whether the first place in a report of a crash is in this library. */
+    static boolean inside(String report, String library) { return report.contains("#0 " + library + " "); }
     void remove(Driver d) { delete(d.folder); }
 
     private static Driver read(File folder, String otherwise) throws Refused, IOException {
