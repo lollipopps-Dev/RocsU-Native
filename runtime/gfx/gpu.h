@@ -112,6 +112,9 @@ class Renderer {  // every function returns an error text, or ""
 
 class Gpu {
  public:
+  // A copy of a picture that is only in the program's memory, done by the calling thread. `a`: as for the command. `check`: only say where it reads and writes.
+  struct Places { uint32_t from = 0, fromSize = 0, to = 0, toSize = 0; };
+  static std::string copyInMemory(uint8_t* mem, const uint32_t* a, Places& where, bool check);
   Gpu(uint8_t* mem, Renderer& r) : mem_(mem), renderer_(r), regs_(0x10000), kept_(0x10000) {
     answers_->memory = mem;
     renderer_.rougher = [this](const std::string& what) { return rougher(what); };
@@ -176,6 +179,7 @@ class Gpu {
 
   std::string load(const uint32_t* a, size_t n, uint32_t base);
   std::string copy(const uint32_t* a);
+  std::string depthToColor();
   static bool assemble(Draw& d, bool cuts);
 
   uint8_t* mem_;

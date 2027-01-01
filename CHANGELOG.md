@@ -5,6 +5,25 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.14-k (build 40)
+
+**LEGO City Undercover: the processor and the graphics chip now work at the same time, and the sound should no longer be cut off. Minecraft: Story Mode can draw.**
+
+**You do not need to build your games again** if you built them with 0.0.14-i or newer.
+
+- **LEGO City, busy scenes:** the log showed that the processor (9 thousandths of a second) and the graphics chip (14) worked one after the other, not at the same time. Together that is 23, and 60 pictures a second leave only 16.7. There were two reasons, and both are changed:
+  - The game asks in every picture "is everything drawn?", and RocsU waited for the whole picture. Now it only waits for an answer when the game really looks at it
+  - The chip got its work at the end of the picture. Now it gets the first part as soon as it has nothing to do
+- **LEGO City, sound:** when the game moved a picture to another place in memory, RocsU stopped all three cores of the game until the chip had caught up, up to 38 thousandths of a second. The sound stopped with them. Now the core that asks does this by itself, as on a Wii U, and the others go on
+- **Sound in general:** a game that is a little late no longer loses pieces of its sound: it catches up. After a hole, RocsU keeps a little more sound ready
+- **Minecraft: Story Mode, black screen:** all 30,158 drawings were left out because of one setting that RocsU misread. Repaired
+- **Minecraft: Story Mode, stop after a minute ("a special state of the graphics chip: 5"):** the game copies the depth of a picture into a picture of colors. RocsU can do that now
+- **Mario Tennis: Ultra Smash** still cannot run. But "Try to start" now writes the names of all missing system functions into the log, and that list is needed for the next step
+- The log now says how fast the cores are allowed to be, how long RocsU waited for the screen, and how often the chip got work early
+
+**Tested:** on Linux, also with an emulated ARM64 processor, and with a graphics chip made of software: copying depth into colors, the settings of Minecraft, asking for answers right after "is everything drawn?", sending a picture in many parts, more sound after a hole, and all older tests.
+**Not tested:** a real device, and the real games. So we do not know yet how close LEGO City comes to 60, and Minecraft can stop at the next missing thing. Please send the log after playing.
+
 ## 0.0.14-j (build 39)
 
 **LEGO City Undercover should run smoother and gets its missing shadows, and Minecraft: Story Mode gets past its first error.**

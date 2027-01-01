@@ -202,6 +202,7 @@ class Vulkan final : public VulkanRenderer {
   uint64_t imagesRead_ = 0;
   std::string bindUniforms(const Draw& d, const Way& way);
   std::string putTogether(const TextureUse& u, Image& all);
+  std::string copyPart(const Image& i, const VkImageSubresourceLayers& from, const Image& all, const VkImageSubresourceLayers& into, VkOffset3D at, VkExtent3D size);
   std::string prepareTexture(const TextureUse& u, VkDescriptorImageInfo& out, std::array<uint64_t, 2>& number);
   std::string makeTexture(const Texture& t, Image& out);
   std::string sampler(const Sampler& s, bool whole, VkSampler& out);
@@ -230,8 +231,16 @@ class Vulkan final : public VulkanRenderer {
   std::map<std::string, VkSampler> samplers_;
   std::vector<VkDescriptorImageInfo> looks_;        // of the draw that is being recorded
   std::vector<std::array<uint64_t, 2>> lookNumbers_;  // the picture's number, and how the shader looks at it. The driver may use an address of an old view again
-  static constexpr uint32_t LISTS = 6;  // a program may end several lists for one picture. With too few, we would wait for the chip
+  static constexpr uint32_t LISTS = 8;  // a program may end several lists for one picture. With too few, we would wait for the chip
   Frame frames_[LISTS];
+  // A chip that has nothing to do gets what is there, and does not wait for the end of the picture. Not for every few drawings: sending takes time, too.
+  static constexpr uint32_t ENOUGH = 100;
+  uint32_t drawsInList_ = 0;
+  bool checked_ = false;
+  bool chipIdle() {
+    const Frame& last = frames_[(frame_ + LISTS - 1) % LISTS];
+    return !last.running || vk.GetFenceStatus(device_, last.done) == VK_SUCCESS;
+  }
   int frame_ = 0;
   bool recording_ = false, rendering_ = false;
   std::vector<Target> renderingColors_;
@@ -313,6 +322,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
   VkValidationFeaturesEXT features{VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT, &listen, 1, &also, 0, nullptr};
   VkInstanceCreateInfo make{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
   if (options.validate) make.pNext = &features;
+  checked_ = options.validate;  // then every possible place for such a break is tried
   make.pApplicationInfo = &app;
   make.enabledLayerCount = uint32_t(layers.size()); make.ppEnabledLayerNames = layers.data();
   make.enabledExtensionCount = uint32_t(extensions.size()); make.ppEnabledExtensionNames = extensions.data();
@@ -601,6 +611,7 @@ std::string Vulkan::begin() {
   VkCommandBufferBeginInfo b{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
   TRY(check(vk.BeginCommandBuffer(f.commands, &b), "starting a command list"));
   recording_ = true;
+  drawsInList_ = 0;
   if (f.counters) vk.CmdResetQueryPool(f.commands, f.counters, 0, COUNTERS);
   f.timed = false;
   if (tick_ > 0) { vk.CmdResetQueryPool(f.commands, f.clock, 0, 2); vk.CmdWriteTimestamp(f.commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, f.clock, 0); }
@@ -786,6 +797,7 @@ std::string Vulkan::copy(const Target& from, const Target& to) {
   TRY(picture(to, b));
   this->to(*a, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
   this->to(*b, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+  if (a->format != b->format) return copyPart(*a, {a->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT) : a->aspect, 0, 0, 1}, *b, {b->aspect, 0, 0, 1}, {}, {from.width, from.height, 1});
   VkImageCopy c{};
   c.srcSubresource = c.dstSubresource = {a->aspect, 0, 0, 1};
   c.extent = {from.width, from.height, 1};
@@ -978,6 +990,21 @@ std::string Vulkan::sampler(const Sampler& s, bool whole, VkSampler& out) {
 }
 
 // Copies what the program drew on parts of a texture to where the shader looks for it. Only what changed since the last time.
+std::string Vulkan::copyPart(const Image& i, const VkImageSubresourceLayers& from, const Image& all, const VkImageSubresourceLayers& into, VkOffset3D at, VkExtent3D size) {
+  if (from.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT ? all.format == i.format && i.aspect == all.aspect : all.aspect == VK_IMAGE_ASPECT_COLOR_BIT) {
+    const VkImageCopy c{from, {}, into, at, size};
+    vk.CmdCopyImage(commands(), i.image, i.layout, all.image, all.layout, 1, &c);
+  } else {  // depth and color cannot be copied to each other directly
+    VkBuffer buffer; VkDeviceSize start;
+    TRY(upload(nullptr, size_t(i.width) * i.height * 4, buffer, start));
+    const VkBufferImageCopy out{start, 0, 0, from, {}, size}, in{start, 0, 0, into, at, size};
+    vk.CmdCopyImageToBuffer(commands(), i.image, i.layout, buffer, 1, &out);
+    VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT};
+    vk.CmdPipelineBarrier(commands(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+    vk.CmdCopyBufferToImage(commands(), buffer, all.image, all.layout, 1, &in);
+  }
+  return "";
+}
 std::string Vulkan::putTogether(const TextureUse& u, Image& all) {
   for (const TextureUse::Part& p : u.parts) {
     uint64_t& has = all.parts[p.level | p.layer << 4 | p.y << 17];
@@ -991,18 +1018,7 @@ std::string Vulkan::putTogether(const TextureUse& u, Image& all) {
     const VkImageSubresourceLayers from{depth ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT) : i->aspect, 0, 0, 1}, into{all.aspect, p.level, solid ? 0 : p.layer, 1};
     const VkOffset3D at{0, int32_t(p.y), solid ? int32_t(p.layer) : 0};
     const VkExtent3D size{i->width, i->height, 1};
-    if (depth ? all.format == i->format && i->aspect == all.aspect : all.aspect == VK_IMAGE_ASPECT_COLOR_BIT) {
-      const VkImageCopy c{from, {}, into, at, size};
-      vk.CmdCopyImage(commands(), i->image, i->layout, all.image, all.layout, 1, &c);
-    } else {  // depth and color cannot be copied to each other directly
-      VkBuffer buffer; VkDeviceSize start;
-      TRY(upload(nullptr, size_t(i->width) * i->height * 4, buffer, start));
-      const VkBufferImageCopy out{start, 0, 0, from, {}, size}, in{start, 0, 0, into, at, size};
-      vk.CmdCopyImageToBuffer(commands(), i->image, i->layout, buffer, 1, &out);
-      VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT};
-      vk.CmdPipelineBarrier(commands(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
-      vk.CmdCopyBufferToImage(commands(), buffer, all.image, all.layout, 1, &in);
-    }
+    TRY(copyPart(*i, from, all, into, at, size));
     to(*i, depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);  // the same draw may also read it directly
     has = p.version;
   }
@@ -1345,6 +1361,13 @@ void Vulkan::forgetMesh(uint64_t id) {
 std::string Vulkan::draw(Draw& d) {
   TRY(begin());
   if (count_) { if (frames_[frame_].counts.size() == COUNTERS) { TRY(finish()); TRY(begin()); } TRY(makeCounters()); }
+  const auto elsewhere = [&] {  // it draws on other pictures than the drawing before. In the middle of a picture, a break would cost the chip time
+    if (!rendering_ || !(renderingDepth_ == d.depth) || renderingColors_.size() != d.colors.size()) return true;
+    for (size_t n = 0; n < d.colors.size(); n++) if (!(renderingColors_[n] == d.colors[n].target)) return true;
+    return false;
+  };
+  if (drawsInList_ >= (checked_ ? 1 : ENOUGH) && !count_ && elsewhere() && (checked_ || chipIdle())) { TRY(finish()); TRY(begin()); made.sent++; }
+  drawsInList_++;
   if (d.mesh && !d.meshKept) TRY(keepMesh(d));  // before anything can go wrong: the next draw counts on it
   for (size_t n = 0; n < d.colors.size(); n++) {
     const uint32_t a = d.colors[n].target.address;
@@ -1570,7 +1593,9 @@ std::string Vulkan::present() {
     }
     TRY(begin());  // also waits until this frame's semaphore is free
     acquired = frames_[frame_].acquired;
+    const uint64_t from = Timing::ticks();
     r = vk.AcquireNextImageKHR(device_, swapchain_, 500'000'000, acquired, VK_NULL_HANDLE, &n);
+    made.screen += uint64_t(Timing::milliseconds(Timing::ticks() - from) * 1000);
   }
   if (r == VK_TIMEOUT || r == VK_NOT_READY || r == VK_ERROR_SURFACE_LOST_KHR || r == VK_ERROR_OUT_OF_DATE_KHR) return finish();  // this picture is not shown
   if (r != VK_SUBOPTIMAL_KHR) TRY(check(r, "getting a window picture"));

@@ -386,10 +386,13 @@ int command(int argc, char** argv, const Host& host) {
         each[lane] += b;
       }
       const uint64_t looked = g->gpu.looked, again = g->gpu.meshesUsedAgain, drawn = g->gpu.draws, every = g->gpu.everything;
+      static uint64_t sentBefore, screenBefore;
+      const uint64_t sent = vulkan->made.sent, screen = vulkan->made.screen;
       say(text, "  since then, one picture took %.1f ms. The game%s: %s. At the same time, reading its drawings: %s. At the same time, telling the graphics chip: %s. Memory looked at: %.1f MB. Meshes used again: %.0f of %.0f, all memory new %.1f times. The picture for the TV is %s, the TV gets %s colors\n", sum[0], console.atOnce ? " on core 1" : "", (each[0] + (console.atOnce ? ". On core 0: " + each[3] + ". On core 2: " + each[4] : "")).c_str(), each[1].c_str(), each[2].c_str(), double(looked - lookedBefore) / n / 1e6, double(again - againBefore) / n, double(drawn - drawnBefore) / n, double(every - everyBefore) / n, gfx::name(gfx::Pixels(g->gpu.shown.load())), g->gpu.tvSrgb ? "sRGB" : "plain");
       took = sum[0]; counted = n;
       { char b[200]; snprintf(b, sizeof b, ": %.0f pictures a second, %.1f ms each; %.0f draws, %u late pictures so far, new lists %.1f, passes %.1f, chip %.1f ms", 1000 / std::max(sum[0], 0.001), sum[0], double(drawn - drawnBefore) / n, console.gx2 ? console.gx2->lateFlips : 0, double(vulkan->made.sets - setsBefore) / n, double(vulkan->made.passes - passesBefore) / n, double(vulkan->made.chip - chipBefore) / 1000 / n); line = b; }
-      say(text, "  for one picture: the graphics chip itself worked %.1f ms. %.1f lists of what shaders read made new, %.1f times other pictures to draw on. Pictures so far that came too late and were shown at once: %u. The interpreter helped with %.0f instructions\n", double(vulkan->made.chip - chipBefore) / 1000 / n, double(vulkan->made.sets - setsBefore) / n, double(vulkan->made.passes - passesBefore) / n, console.gx2 ? console.gx2->lateFlips : 0, double(slow - slowBefore) / n);
+      say(text, "  for one picture: the graphics chip itself worked %.1f ms. %.1f lists of what shaders read made new, %.1f times other pictures to draw on. Pictures so far that came too late and were shown at once: %u. The interpreter helped with %.0f instructions. An idle chip got a part of the picture early %.1f times, waiting for the screen %.1f ms\n", double(vulkan->made.chip - chipBefore) / 1000 / n, double(vulkan->made.sets - setsBefore) / n, double(vulkan->made.passes - passesBefore) / n, console.gx2 ? console.gx2->lateFlips : 0, double(slow - slowBefore) / n, double(sent - sentBefore) / n, double(screen - screenBefore) / 1000 / n);
+      sentBefore = sent; screenBefore = screen;
       slowBefore = slow;
       setsBefore = vulkan->made.sets; chipBefore = vulkan->made.chip; passesBefore = vulkan->made.passes;
       std::string threads;
@@ -405,6 +408,10 @@ int command(int argc, char** argv, const Host& host) {
       say(text, "  the game's threads, ms for one picture: %s. Calls for one picture, a waiting one counts again and again: %s\n", threads.c_str(), console.mostCalled(n).c_str());
       std::string cores;
       for (int k = 0; k < 16; k++) if (std::unique_ptr<FILE, int (*)(FILE*)> f(fopen(("/sys/devices/system/cpu/cpu" + std::to_string(k) + "/cpufreq/scaling_cur_freq").c_str(), "r"), fclose); f) if (unsigned kHz; fscanf(f.get(), "%u", &kHz) == 1) cores += " " + std::to_string(kHz / 1000);
+      // Android or the device's own settings may allow less than the cores can do: to save energy, or because it is hot.
+      std::string most;
+      for (int k = 0; k < 16; k++) if (std::unique_ptr<FILE, int (*)(FILE*)> f(fopen(("/sys/devices/system/cpu/cpu" + std::to_string(k) + "/cpufreq/scaling_max_freq").c_str(), "r"), fclose); f) if (unsigned kHz; fscanf(f.get(), "%u", &kHz) == 1) most += " " + std::to_string(kHz / 1000);
+      if (!most.empty()) cores += ", allowed at the moment:" + most;
       say(text, "  this device: the game is on core %d%s, reading its drawings on %d, telling the chip on %d. Speed of the cores in MHz:%s\n", Timing::core[0].load(), console.atOnce ? (", " + std::to_string(Timing::core[3]) + " and " + std::to_string(Timing::core[4])).c_str() : "", Timing::core[1].load(), Timing::core[2].load(), cores.empty() ? " unknown" : cores.c_str());
       lookedBefore = looked; againBefore = again; drawnBefore = drawn; everyBefore = every; picturesBefore = pictures;
     }
@@ -514,7 +521,13 @@ int command(int argc, char** argv, const Host& host) {
     for (const std::string& n : console.lookedUp) fprintf(stderr, " %s", n.c_str());
     fprintf(stderr, "\n");
   }
-  if (list) fprintf(stderr, "%s\n", console.used().c_str());
+  if (list) {
+    std::string missing;
+    int n = 0;
+    for (const Import& i : rpx.imports) if (!systemHas(i)) missing += " " + i.module + "." + i.name, n++;
+    if (n) fprintf(stderr, "system functions and variables that this game uses and we do not have (%d):%s\n", n, missing.c_str());
+    fprintf(stderr, "%s\n", console.used().c_str());
+  }
   if (!error.empty()) { fail(error); fprintf(stderr, "%s\n", console.trail().c_str()); host.leave(1); }
   if (console.reached()) {
     fprintf(stderr, "REACHED %s after %.2f seconds and %llu calls to the system; rare cases sent to the interpreter: %llu; instructions outside the build: %llu\n", until.c_str(), console.seconds(),
