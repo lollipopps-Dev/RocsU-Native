@@ -38,6 +38,7 @@ Where where(System& o, uint32_t text) {
   if (strcasecmp(w.path[0].c_str(), "vol")) return w;
   if (o.files && !strcasecmp(w.path[1].c_str(), "content")) w.place = o.files->content.get();
   if (o.files && !strcasecmp(w.path[1].c_str(), "save")) w.place = o.files->save.get();
+  if (o.files && !strcasecmp(w.path[1].c_str(), "storage_temp")) w.place = o.files->temporary.get();
   w.path.erase(w.path.begin(), w.path.begin() + 2);
   return w;
 }
@@ -68,18 +69,20 @@ void open(System& o, Thread& t) {  // client, command, path, mode, where to put 
 }
 void close(System& o, Thread& t) { done(o, t, o.handles.erase(arg(t, 2)) ? FileError::None : FileError::NotFound, arg(t, 3)); }
 
-void move(System& o, Thread& t, bool write) {  // client, command, memory, size of one, how many, handle, flags, errors handled
-  const uint32_t buffer = arg(t, 2), one = arg(t, 3);
+// client, command, memory, size of one, how many, [place in the file,] handle, flags, errors handled
+void move(System& o, Thread& t, bool write, bool withPlace = false) {
+  const uint32_t buffer = arg(t, 2), one = arg(t, 3), number = arg(t, 5 + withPlace), handled = withPlace ? onStack(o, t, 0) : arg(t, 7);
   const uint64_t size = uint64_t(one) * arg(t, 4);
-  System::Handle* h = handle(o, arg(t, 5));
-  if (!h || !h->file) return done(o, t, FileError::NotFound, arg(t, 7));
-  if (!(write ? h->canWrite : h->canRead)) return done(o, t, FileError::Permission, arg(t, 7));
-  if (!one || !size) return done(o, t, FileError::None, arg(t, 7));
+  System::Handle* h = handle(o, number);
+  if (!h || !h->file) return done(o, t, FileError::NotFound, handled);
+  if (!(write ? h->canWrite : h->canRead)) return done(o, t, FileError::Permission, handled);
+  if (withPlace) h->at = arg(t, 5);
+  if (!one || !size) return done(o, t, FileError::None, handled);
   if (!o.range(buffer, size)) return;
   if (write && h->append) h->at = h->file->size();
   const Doing doing(Work::Files);
   const int64_t n = write ? h->file->write(h->at, o.mem + buffer, size_t(size)) : h->file->read(h->at, o.mem + buffer, size_t(size));
-  if (n < 0) return done(o, t, FileError::Media, arg(t, 7));
+  if (n < 0) return done(o, t, FileError::Media, handled);
   h->at += uint64_t(n);
   if (!write) o.touched(buffer, uint64_t(n));
   done(o, t, FileError::None, 0);
@@ -98,7 +101,27 @@ void stat(System& o, Thread& t) {  // client, command, path, where to, errors ha
 
 void nothingToDo(System&, Thread& t) { answer(t, 0); }
 
+// A game that does not want to wait gives a function, or a queue for messages. The work is done at once, and the news of it comes in the usual way.
+template <void WORK(System&, Thread&)> void later(System& o, Thread& t, uint32_t how) {  // how: {function, its value, queue}
+  const uint32_t client = arg(t, 0), command = arg(t, 1), function = o.r32(how), value = o.r32(how + 4), queue = o.r32(how + 8);
+  if (!function == !queue) return o.fail("a file function without a way to tell that it is done");
+  if (queue) return o.fail("this game cannot run yet: a file function that answers with a message");
+  WORK(o, t);
+  o.callLater(function, {client, command, arg(t, 0), value});
+  answer(t, 0);
+}
+
+void change(System& o, Thread& t, FileError (*work)(Place&, const std::vector<std::string>&)) {  // client, command, path, errors handled
+  const Where x = where(o, arg(t, 2));
+  done(o, t, x.place ? work(*x.place, x.path) : x.top ? FileError::Permission : FileError::NotFound, arg(t, 3));
+}
+
 }  // namespace
+
+void renameFile(System& o, Thread& t, uint32_t from, uint32_t to, uint32_t handled) {
+  const Where a = where(o, from), b = where(o, to);
+  done(o, t, !a.place || !b.place ? FileError::NotFound : a.place != b.place ? FileError::Permission : a.place->rename(a.path, b.path), handled);
+}
 
 const System::Function FILE_FUNCTIONS[] = {
   {"FSInit", nothingToDo}, {"FSShutdown", nothingToDo}, {"FSAddClient", nothingToDo}, {"FSDelClient", nothingToDo},
@@ -129,6 +152,13 @@ const System::Function FILE_FUNCTIONS[] = {
     if (h) h->at = arg(t, 3);
     done(o, t, h ? FileError::None : FileError::NotFound, arg(t, 4));
   }},
+  {"FSReadFileWithPos", [](System& o, Thread& t) { move(o, t, false, true); }},
+  {"FSReadFileWithPosAsync", [](System& o, Thread& t) { later<[](System& o, Thread& t) { move(o, t, false, true); }>(o, t, onStack(o, t, 1)); }},
+  {"FSWriteFileWithPos", [](System& o, Thread& t) { move(o, t, true, true); }},
+  {"FSFlushFile", [](System& o, Thread& t) { done(o, t, handle(o, arg(t, 2)) ? FileError::None : FileError::NotFound, arg(t, 3)); }},  // a write is never kept waiting
+  {"FSMakeDir", [](System& o, Thread& t) { change(o, t, [](Place& p, const std::vector<std::string>& path) { return path.empty() ? FileError::Exists : p.makeFolder(path); }); }},
+  {"FSRemove", [](System& o, Thread& t) { change(o, t, [](Place& p, const std::vector<std::string>& path) { return p.remove(path); }); }},
+  {"FSRename", [](System& o, Thread& t) { renameFile(o, t, arg(t, 2), arg(t, 3), arg(t, 4)); }},  // client, command, from, to, errors handled
   {"FSGetStat", stat},
   {"FSGetStatFile", [](System& o, Thread& t) {
     System::Handle* h = handle(o, arg(t, 2));

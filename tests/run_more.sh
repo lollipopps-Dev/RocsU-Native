@@ -1,0 +1,18 @@
+#!/bin/bash
+# run_more.sh slow|play <homebrew folder> <rocsu-cli command...>
+# Later system functions, and news from the graphics chip: 10 runs of each, with the threads in different orders.
+set -e -o pipefail
+what=$1; hb=$2; shift 2; root=$(cd "$(dirname "$0")/.." && pwd)
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+"$root/tests/make_system_files.sh" $t
+for p in more news; do
+  prog=($hb/$p.rpx)
+  if [ $what = play ]; then "$@" build $hb/$p.rpx $t/$p.rocsu > /dev/null; prog+=($t/$p.rocsu); fi
+  if [ $p = more ]; then right=$root/tests/homebrew/more.expected; else right=$t/news.expected; echo "20 pictures drawn" > $right; fi
+  for n in 0 1 2 3 4 5 6 7 8 9; do
+    how="files=$t/game save=$t/save$n"; [ $p = more ] || how=graphics=record:/dev/null
+    timeout 60 "$@" $what "${prog[@]}" $how messages shuffle=$n > $t/out 2> $t/err || { echo "$p, run $n failed"; cat $t/out $t/err; exit 1; }
+    diff $right $t/out || { echo "$p, run $n is wrong"; exit 1; }
+  done
+done
+echo "20 of 20 runs are right"

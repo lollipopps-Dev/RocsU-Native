@@ -24,6 +24,7 @@ void nextProcUi(System& o, Thread& t) {  // the program's own functions, one aft
 
 // --- nn_save: our one user is number 1 -----------------------------------------------------------------------------------
 constexpr uint32_t COMMON = 0xFF, USER = 0x80000001;
+FileError makeFolder(Place& p, const std::string& name) { const FileError e = p.makeFolder({name}); return e == FileError::Exists ? FileError::None : e; }
 std::string saveFolder(const System& o, uint32_t slot) {
   if ((slot & 0xFF) == COMMON) return "common";
   char b[16];
@@ -44,12 +45,32 @@ template <const char* const& F> void ofGame(System& o, Thread& t) {  // client, 
   asFile(o, t, F, folder.empty() ? "/vol/nobody" : "/vol/save/" + folder, 3);
 }
 template <const char* const& F> void ofOther(System& o, Thread& t) { asFile(o, t, F, "/vol/nobody", 4); }  // another game's saves: there are none
-const char* const OPEN = "FSOpenFile"; const char* const STAT = "FSGetStat"; const char* const LIST = "FSOpenDir";
+const char* const OPEN = "FSOpenFile"; const char* const STAT = "FSGetStat"; const char* const LIST = "FSOpenDir"; const char* const MAKE = "FSMakeDir"; const char* const REMOVE = "FSRemove";
+void renameTwo(System& o, Thread& t, const std::string& start, int path) {  // the two paths and the errors handled begin at this argument
+  const uint32_t at = o.reserveOnce(o.twoPaths, 0x800);
+  for (uint32_t k = 0; k < 2; k++) { const std::string full = start + "/" + o.text(arg(t, path + int(k)), 640); memcpy(o.mem + at + 0x400 * k, full.c_str(), full.size() + 1); }
+  renameFile(o, t, at, at + 0x400, arg(t, path + 2));
+}
+void renameOfGame(System& o, Thread& t) {  // client, command, user, from, to, errors handled
+  const std::string folder = saveFolder(o, arg(t, 2));
+  renameTwo(o, t, folder.empty() ? "/vol/nobody" : "/vol/save/" + folder, 3);
+}
+
+// --- nn_temp: folders for files that a game does not need for long. Each has a number of 64 bits -----------------------------
+std::string temporaryName(uint64_t id) { char b[20]; snprintf(b, sizeof b, "%016llx", (unsigned long long)id); return b; }
+template <const char* const& F> void ofTemporary(System& o, Thread& t) { asFile(o, t, F, "/vol/storage_temp/" + temporaryName(arg64(t, 2)), 4); }  // client, command, folder, path, ...
+void makeTemporary(System& o, Thread& t) {  // most bytes, which storage, where to put the number
+  if (!o.files || !o.files->temporary) return answer(t, uint32_t(FileError::Media));
+  const uint64_t id = o.nextTemporary++;
+  const FileError e = makeFolder(*o.files->temporary, temporaryName(id));
+  if (e == FileError::None) wr64(o.mem, arg(t, 2), id);
+  answer(t, uint32_t(e));
+}
 
 void initSaveFolder(System& o, Thread& t) {
   const std::string folder = saveFolder(o, arg(t, 0));
   if (folder.empty()) return answer(t, uint32_t(FileError::NotFound));
-  answer(t, uint32_t(o.files && o.files->save ? o.files->save->makeFolder(folder) : FileError::Media));
+  answer(t, uint32_t(o.files && o.files->save ? makeFolder(*o.files->save, folder) : FileError::Media));
 }
 
 // --- vpad: buttons, sticks, touch, motion and vibration are real. There is no compass: north is always ahead ------------------------
@@ -175,11 +196,13 @@ void micRead(System& o, Thread& t) {  // the program has read so many
 
 const System::Function PROC_UI[] = {
   {"ProcUIInit", [](System& o, Thread&) { o.procUi = true; }},
+  {"ProcUIInitEx", [](System& o, Thread&) { o.procUi = true; }},  // its function would be called before the program must leave the screen
   {"ProcUIRegisterCallback", [](System& o, Thread& t) {  // when, function, value, order
     o.procUiCalls.push_back({arg(t, 0), arg(t, 1), arg(t, 2), int32_t(arg(t, 3))});
     std::stable_sort(o.procUiCalls.begin(), o.procUiCalls.end(), [](auto& a, auto& b) { return a.priority < b.priority; });
   }},
   {"ProcUIProcessMessages", [](System&, Thread& t) { answer(t, IN_FRONT); }, true},
+  {"ProcUISubProcessMessages", [](System&, Thread& t) { answer(t, IN_FRONT); }, true},
   {"ProcUIDrawDoneRelease", nothing},  // only matters after we asked the game to leave the screen
   {"ProcUIShutdown", [](System& o, Thread& t) {
     if (!o.procUi) return;
@@ -193,7 +216,8 @@ const System::Function PROC_UI[] = {
   {nullptr, nullptr}};
 
 const System::Function NN_ACT[] = {
-  {"Initialize__Q2_2nn3actFv", zero},
+  {"Initialize__Q2_2nn3actFv", zero}, {"Finalize__Q2_2nn3actFv", zero},
+  {"GetPersistentIdEx__Q2_2nn3actFUc", [](System&, Thread& t) { const uint32_t slot = arg(t, 0) & 0xFF; answer(t, slot == 1 || slot == 0xFE ? USER : 0); }},  // 0xFE: the one who plays
   {"GetSlotNo__Q2_2nn3actFv", [](System&, Thread& t) { answer(t, 1); }},
   {nullptr, nullptr}};
 
@@ -202,12 +226,48 @@ const System::Function NN_SAVE[] = {
   {"SAVEShutdown", [](System& o, Thread&) { o.saveReady = false; }},
   {"SAVEInitSaveDir", initSaveFolder},
   {"SAVEOpenFile", ofGame<OPEN>}, {"SAVEGetStat", ofGame<STAT>}, {"SAVEOpenDir", ofGame<LIST>},
+  {"SAVEMakeDir", ofGame<MAKE>}, {"SAVERemove", ofGame<REMOVE>}, {"SAVERename", renameOfGame}, {"SAVEOpenDirOtherNormalApplication", ofOther<LIST>},
   {"SAVEOpenFileOtherNormalApplication", ofOther<OPEN>}, {"SAVEGetStatOtherNormalApplication", ofOther<STAT>},
   {"SAVEFlushQuota", zero},  // a write is never kept waiting
   {"SAVEGetFreeSpaceSize", [](System& o, Thread& t) { wr64(o.mem, arg(t, 3), 256u << 20); answer(t, 0); }, true},  // does not look at the real storage
   {nullptr, nullptr}};
 
+const System::Function NN_TEMP[] = {
+  {"TEMPInit", zero}, {"TEMPShutdown", nothing}, {"TEMPCreateAndInitTempDir", makeTemporary},
+  {"TEMPShutdownTempDir", [](System& o, Thread& t) { if (o.files && o.files->temporary) removeAll(*o.files->temporary, {temporaryName(arg64(t, 0))}); answer(t, 0); }},
+  {"TEMPOpenFile", ofTemporary<OPEN>}, {"TEMPGetStat", ofTemporary<STAT>}, {"TEMPOpenDir", ofTemporary<LIST>}, {"TEMPMakeDir", ofTemporary<MAKE>}, {"TEMPRemove", ofTemporary<REMOVE>},
+  {"TEMPRename", [](System& o, Thread& t) { renameTwo(o, t, "/vol/storage_temp/" + temporaryName(arg64(t, 2)), 4); }},
+  {"TEMPGetFreeSpaceSize", [](System& o, Thread& t) { wr64(o.mem, arg(t, 4), o.files && o.files->temporary ? std::min<uint64_t>(o.files->temporary->room(), 4ull << 30) : 0); answer(t, 0); }},
+  {nullptr, nullptr}};
+
+// --- the network: this console is not connected, like one without a cable. Results are 32 bits: how bad, from which library, and a number ---
+constexpr uint32_t failure(uint32_t library, uint32_t number) { return 5u << 29 | library << 20 | number << 7; }
+constexpr uint32_t CONNECTION = 13, MIIVERSE = 17, NO_CABLE = 1019999;
+void notConnected(System&, Thread& t) { answer(t, failure(CONNECTION, 1)); }
+const System::Function NN_AC[] = {
+  {"Initialize__Q2_2nn2acFv", zero}, {"Finalize__Q2_2nn2acFv", nothing}, {"Connect__Q2_2nn2acFv", notConnected}, {"ConnectAsync__Q2_2nn2acFv", notConnected}, {"Close__Q2_2nn2acFv", zero},
+  {"GetLastErrorCode__Q2_2nn2acFPUi", [](System& o, Thread& t) { o.w32(arg(t, 0), NO_CABLE); answer(t, 0); }},
+  {"GetConnectStatus__Q2_2nn2acFPQ3_2nn2ac6Status", [](System& o, Thread& t) { o.w32(arg(t, 0), uint32_t(-1)); answer(t, 0); }},
+  {"IsApplicationConnected__Q2_2nn2acFPb", [](System& o, Thread& t) { wr8(o.mem, arg(t, 0), 0); answer(t, 0); }},
+  {nullptr, nullptr}};
+// Libraries that only matter with a connection. They start, and then there is nothing to do.
+const System::Function NSYSNET[] = {{"socket_lib_init", zero, true}, {"socket_lib_finish", zero, true}, {"NSSLInit", zero, true}, {"NSSLFinish", zero, true}, {nullptr, nullptr}};
+const System::Function CURL[] = {{"curl_global_init", zero, true}, {"curl_global_init_mem", zero, true}, {"curl_global_cleanup", nothing, true}, {nullptr, nullptr}};
+
+// Miiverse, where people could post messages. It was closed in 2017. Sizes and numbers: Cemu's nn_olv.
+void noMiiverse(System&, Thread& t) { answer(t, failure(MIIVERSE, 2003)); }
+void accepted(System&, Thread& t) { answer(t, MIIVERSE << 20 | 1 << 7); }
+void construct(System& o, Thread& t) { if (!arg(t, 0)) return o.fail("a part of Miiverse without memory"); if (o.range(arg(t, 0), 0x40)) memset(o.mem + arg(t, 0), 0, 0x40); }
+const System::Function NN_OLV[] = {
+  {"__ct__Q3_2nn3olv15InitializeParamFv", construct}, {"SetWork__Q3_2nn3olv15InitializeParamFPUcUi", accepted}, {"Initialize__Q2_2nn3olvFPCQ3_2nn3olv15InitializeParam", noMiiverse, true}, {"Finalize__Q2_2nn3olvFv", accepted},
+  {"__ct__Q3_2nn3olv19UploadPostDataParamFv", nothing}, {"__dt__Q3_2nn3olv15UploadParamBaseFv", nothing}, {"SetBodyText__Q3_2nn3olv15UploadParamBaseFPCw", accepted}, {"SetTopicTag__Q3_2nn3olv15UploadParamBaseFPCw", accepted},
+  {"SetExternalImageData__Q3_2nn3olv15UploadParamBaseFPCUcUi", accepted}, {"SetFeeling__Q3_2nn3olv15UploadParamBaseFQ3_2nn3olv7Feeling", accepted}, {"UploadPostData__Q2_2nn3olvFPCQ3_2nn3olv19UploadPostDataParam", noMiiverse, true},
+  {"GetErrorCode__Q2_2nn3olvFRCQ2_2nn6Result", [](System& o, Thread& t) { const uint32_t r = o.r32(arg(t, 0)); answer(t, r >> 31 && (r >> 20 & 0x1FF) == MIIVERSE ? (r >> 7 & 0x1FFF) + 1150000 : 1159999); }},
+  {nullptr, nullptr}};
+
+// The GamePad's sensors come from Android, which corrects them already.
 const System::Function VPAD[] = {
+  {"VPADInit", zero}, {"VPADInitGyroAccReviseParam", nothing}, {"VPADEnableGyroAccRevise", nothing}, {"VPADInitGyroZeroDriftMode", nothing}, {"VPADSetGyroZeroDriftMode", nothing},
   {"VPADRead", readPad, true},
   {"VPADGetTPCalibratedPoint", touchedPoint},
   {"VPADControlMotor", motor}, {"VPADStopMotor", motorStop},
@@ -215,6 +275,7 @@ const System::Function VPAD[] = {
 const System::Function VPADBASE[] = {{"VPADBASEGetHeadphoneStatus", zero}, {nullptr, nullptr}};
 
 const System::Function PADSCORE[] = {
+  {"WPADInit", [](System& o, Thread&) { o.remotes = true; }},
   {"KPADInitEx", [](System& o, Thread&) { o.remotes = true; }},
   {"KPADReadEx", [](System& o, Thread& t) { if (arg(t, 3)) o.w32(arg(t, 3), uint32_t(o.remotes ? -2 : -5)); answer(t, 0); }},
   {"KPADEnableDPD", nothing}, {"KPADDisableDPD", nothing}, {"KPADSetMplsWorkarea", nothing},
@@ -257,8 +318,8 @@ const System::Function HELPERS[] = {{"rocsuProcUINext", nextProcUi}, {nullptr, n
 }  // namespace
 
 const System::Library LIBRARIES[] = {
-  {"coreinit", THREAD_FUNCTIONS}, {"coreinit", LOCK_FUNCTIONS}, {"coreinit", MEMORY_FUNCTIONS}, {"coreinit", FILE_FUNCTIONS}, {"coreinit", RUNTIME_FUNCTIONS}, {"coreinit", HELPERS}, {"coreinit", SOUND_HELPERS},
-  {"proc_ui", PROC_UI}, {"nn_act", NN_ACT}, {"nn_save", NN_SAVE}, {"vpad", VPAD}, {"vpadbase", VPADBASE}, {"padscore", PADSCORE}, {"mic", MIC}, {"erreula", ERREULA}, {"gx2", GX2_FUNCTIONS},
+  {"coreinit", THREAD_FUNCTIONS}, {"coreinit", LOCK_FUNCTIONS}, {"coreinit", MEMORY_FUNCTIONS}, {"coreinit", FILE_FUNCTIONS}, {"coreinit", RUNTIME_FUNCTIONS}, {"coreinit", HELPERS}, {"coreinit", SOUND_HELPERS}, {"coreinit", GRAPHICS_HELPERS},
+  {"proc_ui", PROC_UI}, {"nn_act", NN_ACT}, {"nn_save", NN_SAVE}, {"nn_temp", NN_TEMP}, {"nn_ac", NN_AC}, {"nn_olv", NN_OLV}, {"nsysnet", NSYSNET}, {"nlibcurl", CURL}, {"vpad", VPAD}, {"vpadbase", VPADBASE}, {"padscore", PADSCORE}, {"mic", MIC}, {"erreula", ERREULA}, {"gx2", GX2_FUNCTIONS},
   {"snd_core", SOUND_FUNCTIONS}, {"sndcore2", SOUND_FUNCTIONS}, {"snd_user", EFFECT_FUNCTIONS}, {"snduser2", EFFECT_FUNCTIONS},
   {nullptr, nullptr}};
 

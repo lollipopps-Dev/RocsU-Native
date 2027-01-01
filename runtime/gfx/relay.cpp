@@ -12,7 +12,7 @@ namespace rocsu::gfx {
 namespace {
 
 struct Job {
-  enum Kind { DrawIt, Clear, Copy, Show, Forget, ForgetMesh, Swap, Finish } kind = Finish;
+  enum Kind { DrawIt, Clear, Copy, Show, Forget, ForgetMesh, Swap, Finish, Count, Counted, Counts } kind = Finish;
   Draw draw{};
   std::vector<uint8_t> numbers;  // the uniforms, one after the other
   Target a, b;
@@ -22,6 +22,7 @@ struct Job {
   bool gamepad = false, srgb = false;
   uint32_t width = 0, height = 0;
   uint64_t id = 0;
+  std::function<void(uint64_t)> then;
 };
 
 class Relay final : public Renderer {
@@ -75,6 +76,9 @@ class Relay final : public Renderer {
     return error_;
   }
   std::string finish() override { next(Job::Finish); give(); std::lock_guard hold(lock_); return error_; }
+  std::string startCount() override { next(Job::Count); give(); return ""; }
+  std::string endCount(std::function<void(uint64_t)> then) override { next(Job::Counted).then = std::move(then); give(); return ""; }
+  std::string counts(bool all) override { next(Job::Counts).gamepad = all; give(); return ""; }
   std::string settle() override {
     std::unique_lock hold(lock_);
     less_.wait(hold, [this] { return done_ == given_; });
@@ -116,6 +120,9 @@ class Relay final : public Renderer {
       case Job::ForgetMesh: to_->forgetMesh(j.id); return "";
       case Job::Swap: { std::string e = to_->swap(); Timing::here(); if (e.empty() && pictureDone) pictureDone(); return e; }
       case Job::Finish: return to_->finish();
+      case Job::Count: return to_->startCount();
+      case Job::Counted: return to_->endCount(std::move(j.then));
+      case Job::Counts: return to_->counts(j.gamepad);
     }
     return "";
   }

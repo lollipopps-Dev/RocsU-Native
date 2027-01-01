@@ -1,5 +1,6 @@
 // The rest: messages, the end of a program, what the game's C library needs, and settings of the console.
 // Layouts: wut's headers. Behaviour: learned from Cemu's coreinit_GHS, coreinit_MCP, coreinit_DynLoad and coreinit.
+#include <algorithm>
 #include <cstring>
 #include <strings.h>
 #include "files.h"
@@ -9,6 +10,15 @@ namespace rocsu {
 namespace {
 
 void leave(System& o, Thread& t) { o.exit(int(arg(t, 0))); }
+void cleanUp(System& o, Thread& t) {  // the program's own functions for its end, each of them once
+  for (const char* name : {"__atexit_cleanup", "__stdio_cleanup"}) {
+    const uint32_t v = o.data(name), f = v ? o.r32(v) : 0;
+    if (!f) continue;
+    o.w32(v, 0);
+    return o.call(t, f, 0, 0, "rocsuExit");
+  }
+  o.exit(int(t.result));
+}
 void nothingToDo(System&, Thread&) {}
 uint32_t ghsMutex(System& o, uint32_t index) {
   if (index < 100) return o.streamMutexes + 0x2C * index;
@@ -65,14 +75,8 @@ const System::Function RUNTIME_FUNCTIONS[] = {
     snprintf(b, sizeof b, "the game stopped itself (OSPanic, line %u, called from %08X)", arg(t, 1), t.s.lr);
     o.fail(b);
   }},
-  {"exit", [](System& o, Thread& t) {  // first the program's own clean-up
-    const uint32_t v = o.data("__atexit_cleanup"), f = v ? o.r32(v) : 0;
-    if (!f) return leave(o, t);
-    o.w32(v, 0);
-    t.result = arg(t, 0);
-    o.call(t, f, 0, 0, "rocsuExit");
-  }},
-  {"rocsuExit", [](System& o, Thread& t) { o.exit(int(t.result)); }},
+  {"exit", [](System& o, Thread& t) { t.result = arg(t, 0); cleanUp(o, t); }},
+  {"rocsuExit", cleanUp},
   {"_Exit", leave},
 
   {"OSGetSystemInfo", [](System& o, Thread& t) { answer(t, o.systemInfo); }},
@@ -110,9 +114,13 @@ const System::Function RUNTIME_FUNCTIONS[] = {
     answer(t, 0);
   }},
 
+  {"OSDynLoad_Release", [](System&, Thread& t) { answer(t, 0); }},  // ours are never taken away
+  {"OSGetShutdownReason", [](System&, Thread& t) { answer(t, 0); }},  // nobody has switched the console off
+
   // The game's C library asks the system for locks and for a place for error numbers.
   {"__gh_set_errno", [](System& o, Thread& t) { o.w32(t.addr + 0x300, arg(t, 0)); }},
   {"__gh_get_errno", [](System& o, Thread& t) { answer(t, o.r32(t.addr + 0x300)); }},
+  {"__gh_errno_ptr", [](System&, Thread& t) { answer(t, t.addr + 0x300); }, false, true},
   {"__ghsLock", [](System& o, Thread& t) { lockMutex(o, t, globalLock(o)); }},
   {"__ghsUnlock", [](System& o, Thread& t) { unlockMutex(o, t, globalLock(o)); }},
   {"__ghs_flock_ptr", [](System& o, Thread& t) {
@@ -122,6 +130,16 @@ const System::Function RUNTIME_FUNCTIONS[] = {
   }},
   {"__ghs_flock_file", [](System& o, Thread& t) { lockMutex(o, t, ghsMutex(o, arg(t, 0))); }},
   {"__ghs_funlock_file", [](System& o, Thread& t) { unlockMutex(o, t, ghsMutex(o, arg(t, 0))); }},
+  {"__ghs_ftrylock_file", [](System& o, Thread& t) { tryMutex(o, t, ghsMutex(o, arg(t, 0))); answer(t, arg(t, 0) ? 0 : uint32_t(-1)); }},
+  {"__ghs_flock_create", [](System& o, Thread& t) {  // takes a free lock, and writes its number
+    const auto free = std::find(o.streamUsed.begin(), o.streamUsed.end(), false);
+    if (free == o.streamUsed.end()) return o.fail("no lock left for a stream");
+    *free = true;
+    const uint32_t n = uint32_t(free - o.streamUsed.begin());
+    initMutex(o, ghsMutex(o, n), 0);
+    o.w32(arg(t, 0), n);
+  }},
+  {"__ghs_flock_destroy", [](System& o, Thread& t) { ghsMutex(o, arg(t, 0)); if (arg(t, 0) < 100) o.streamUsed[arg(t, 0)] = false; }},
   {"__ghs_mtx_init", [](System& o, Thread& t) {
     const uint32_t m = expAlloc(o, o.baseHeap[1], 0x2C, 8);
     if (!m) return o.fail("no memory left for a lock");
@@ -136,6 +154,7 @@ const System::Function RUNTIME_FUNCTIONS[] = {
   {"UCOpen", [](System&, Thread& t) { answer(t, 1); }},
   {"UCClose", [](System&, Thread& t) { answer(t, 0); }},
   {"UCReadSysConfig", readSettings},
+  {"UCWriteSysConfig", [](System&, Thread& t) { answer(t, 0); }, true}, {"UCDeleteSysConfig", [](System&, Thread& t) { answer(t, 0); }, true},  // nothing is kept
   {"MCP_Open", [](System&, Thread& t) { answer(t, 1); }},
   {"MCP_Close", [](System&, Thread& t) { answer(t, 0); }},
   {"MCP_GetSysProdSettings", [](System& o, Thread& t) {  // only the regions, no serial number

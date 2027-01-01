@@ -29,16 +29,20 @@ class Place {
   virtual ~Place() = default;
   virtual FileError look(const std::vector<std::string>& path, FileInfo& out) = 0;
   virtual FileError list(const std::vector<std::string>& path, std::vector<FolderEntry>& out) = 0;
-  virtual FileError makeFolder(const std::string&) { return FileError::Permission; }  // one, at the top
+  virtual FileError makeFolder(const std::vector<std::string>&) { return FileError::Permission; }
+  virtual FileError remove(const std::vector<std::string>&) { return FileError::Permission; }  // a file, or an empty folder
+  virtual FileError rename(const std::vector<std::string>&, const std::vector<std::string>&) { return FileError::Permission; }
+  virtual uint64_t room() { return 0; }  // free bytes
   virtual FileError open(const std::vector<std::string>& path, bool write, bool create, bool empty, std::unique_ptr<OpenFile>& out) = 0;
 };
 
 struct Files {
-  std::unique_ptr<Place> content, save;
+  std::unique_ptr<Place> content, save, temporary;  // temporary: next to the saves. Its folders are deleted when the program closes them, or when it starts again
   uint32_t region = 0;  // from the game's meta.xml. 1 Japan, 2 America, 4 Europe; 0: not known
 };
 
 std::unique_ptr<Place> folderPlace(const std::string& folder, bool writable);
+void removeAll(Place& place, const std::vector<std::string>& path);  // a folder and everything in it
 // game: a folder with content and meta, or a .wua file. save: a folder, or "".
 std::string openGameFiles(const std::string& game, const std::string& save, Files& out);
 

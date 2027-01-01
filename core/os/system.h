@@ -5,6 +5,7 @@
 // At the same time (`atOnce`): each core has a host thread of its own. The program's code runs without any lock. Everything in this file, and every system
 // function, belongs to the core that holds `kernel_`, so those never see each other's half-done work.
 #pragma once
+#include <array>
 #include <condition_variable>
 #include <mutex>
 #include <atomic>
@@ -33,6 +34,7 @@ struct Thread {
   uint32_t entry = 0, arg1 = 0, arg2 = 0, result = 0;
   int priority = 16, suspended = 0, core = -1;  // core: where it runs right now, or -1. A low priority number goes first
   uint32_t cores = 7;           // bit n: may run on core n
+  bool cancelled = false;       // it must end at the next place where it looks for this
   bool detached = false, waiting = false, done = false, timedOut = false, settling = false;
   uint32_t waitsOn = 0;         // the address of the lock, event, ... it waits for
   const char* waitsFor = "";
@@ -114,6 +116,8 @@ class System {
   }
   void exit(int code) { exited_ = true; exitCode_ = code; }
   bool range(uint32_t a, uint64_t size) { if (a + size <= 1ull << 32) return true; fail("a memory function got a size that is too large"); return false; }
+  uint64_t graphicsTime() const;                   // when the graphics have something to tell, or 0
+  std::array<uint32_t, 2> graphicsMemory{};        // functions of the program that give memory for pictures, and take it back
   void graphicsNews(bool all);                     // an error of the thread for graphics is our error. all: when it has done everything so far
   void touched(uint32_t address, uint64_t bytes);  // this memory has changed, and the graphics chip should see it
   void message(const std::string& s);
@@ -142,6 +146,8 @@ class System {
   std::map<uint32_t, Alarm> alarms;
   void cancelCallbacks(uint32_t alarm);
   bool nextCallback();
+  // Calls a function of the program soon, in the thread for such things.
+  void callLater(uint32_t function, const std::array<uint32_t, 4>& with) { due_.push_back({function, 0, with}); if (callbacks_->waiting) nextCallback(); }
 
   uint32_t reserve(uint32_t size, uint32_t align = 16);  // memory of the system itself
   uint32_t data(const char* name) const;                 // where a variable of the system is, or 0 if the program does not use it
@@ -163,8 +169,11 @@ class System {
   std::vector<ProcUiCall> procUiCalls;
   struct Chain { std::deque<std::pair<uint32_t, uint32_t>> left; uint32_t back = 0; };
   std::map<uint32_t, Chain> chains;                      // for each thread: functions of the program that still have to run
+  uint64_t nextTemporary = 1;                            // the number of the next folder for temporary files
+  std::array<std::array<uint8_t, 32>, 3> lockedCache{};  // for each core, in blocks of 512 bytes: 0 free, 1 used, 2 the last block of a piece
   bool procUi = false, saveReady = false, remotes = false;
-  uint32_t savePath = 0;
+  uint32_t savePath = 0, twoPaths = 0;
+  uint32_t reserveOnce(uint32_t& at, uint32_t size) { return at ? at : at = reserve(size); }
   uint64_t nextPad = 0;
   uint32_t lastButtons = 0;     // what the program saw at its last look
   struct Mic { bool ready = false, open = false; uint32_t samples = 0, size = 0, read = 0, write = 0, state[9] = {}, random = 1; float low = 0; uint64_t since = 0; } mic;
@@ -175,6 +184,7 @@ class System {
   uint32_t effectMemory[2] = {};                         // the program's functions that give effects their memory
 
   uint32_t baseHeap[3] = {};                             // MEM1, MEM2, foreground
+  std::array<bool, 100> streamUsed{true, true, true};    // the locks for input, output and errors are always there
   uint32_t streamLocks = 0, streamMutexes = 0, systemInfo = 0;
   Thread& main() { return *threads_[0]; }
   uint32_t entry() const { return program_.entry; }
@@ -205,7 +215,7 @@ class System {
   std::vector<std::unique_ptr<Thread>> threads_;
   Thread* current_[3] = {};
   Thread* callbacks_ = nullptr;                // our own thread that runs the program's timer functions
-  struct Callback { uint32_t function, alarm; };
+  struct Callback { uint32_t function, alarm; std::array<uint32_t, 4> with{}; };  // no alarm: then these are its arguments
   std::deque<Callback> due_;
   uint64_t order_ = 0;
   bool turnOver_[3] = {}, exited_ = false, messages_ = false;
@@ -254,12 +264,13 @@ inline uint64_t ticksFromNs(uint64_t ns) { return ns / 1000000000 * TICKS_PER_SE
 bool systemHas(const Import& i);
 
 // The lists, by subject. Each ends with an empty name.
-extern const System::Function THREAD_FUNCTIONS[], LOCK_FUNCTIONS[], MEMORY_FUNCTIONS[], FILE_FUNCTIONS[], RUNTIME_FUNCTIONS[], GX2_FUNCTIONS[], SOUND_FUNCTIONS[], EFFECT_FUNCTIONS[], SOUND_HELPERS[];
+extern const System::Function THREAD_FUNCTIONS[], LOCK_FUNCTIONS[], MEMORY_FUNCTIONS[], FILE_FUNCTIONS[], RUNTIME_FUNCTIONS[], GX2_FUNCTIONS[], SOUND_FUNCTIONS[], EFFECT_FUNCTIONS[], SOUND_HELPERS[], GRAPHICS_HELPERS[];
 extern const System::Library LIBRARIES[];
 
 // What a handler reads and answers.
 inline uint32_t arg(const Thread& t, int n) { return t.s.gpr[3 + n]; }
 inline uint64_t arg64(const Thread& t, int n) { return uint64_t(t.s.gpr[3 + n]) << 32 | t.s.gpr[4 + n]; }  // n: 0, 2, 4, 6
+inline uint32_t onStack(const System& o, const Thread& t, int n) { return o.r32(t.s.gpr[1] + 8 + 4 * uint32_t(n)); }  // after the first eight
 inline void answer(Thread& t, uint32_t v) { t.s.gpr[3] = v; }
 inline void answer64(Thread& t, uint64_t v) { t.s.gpr[3] = uint32_t(v >> 32); t.s.gpr[4] = uint32_t(v); }
 
@@ -270,7 +281,10 @@ void expFree(System& o, uint32_t heap, uint32_t block);
 // locks.cpp
 void initMutex(System& o, uint32_t m, uint32_t name);
 void lockMutex(System& o, Thread& t, uint32_t m);
+void tryMutex(System& o, Thread& t, uint32_t m);  // answers 1 or 0
 void unlockMutex(System& o, Thread& t, uint32_t m);
+// filesystem.cpp
+void renameFile(System& o, Thread& t, uint32_t from, uint32_t to, uint32_t handled);
 // text.cpp: printf, with the program's own arguments
 std::string format(System& o, const Thread& t, uint32_t text, int firstArg);
 std::string formatList(System& o, uint32_t text, uint32_t list);
