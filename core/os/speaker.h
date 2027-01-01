@@ -11,7 +11,7 @@ namespace rocsu {
 
 class Speaker {
  public:
-  static constexpr uint32_t RATE = 48000, WAITING = RATE * 5 / 100, ROOM = 1 << 15;  // 50 ms wait here
+  static constexpr uint32_t RATE = 48000, WAITING = RATE * 5 / 100, MOST = RATE * 12 / 100, ROOM = 1 << 15;  // 50 ms wait here, and more after a hole
   // Two numbers for every moment: left and right.
   void put(const int16_t* from, uint32_t count) {
     const uint64_t in = in_.load(std::memory_order_relaxed);
@@ -22,12 +22,12 @@ class Speaker {
   void take(int16_t* to, uint32_t count) {
     const uint64_t in = in_.load(std::memory_order_acquire);
     uint64_t out = out_.load(std::memory_order_relaxed);
-    if (in - out > 5 * WAITING) out = in - WAITING;  // far behind, for example after a long stop
-    if (quiet_ && in - out >= WAITING) quiet_ = false;
-    off_ += ((double(in - out) - WAITING) / WAITING - off_) * 0.02;  // slowly: a change of speed is a change of pitch, and half of a percent is not heard
+    if (in - out > 5 * WAITING) out = in - wanted_;  // far behind, for example after a long stop
+    if (quiet_ && in - out >= wanted_) quiet_ = false;
+    off_ += ((double(in - out) - wanted_) / WAITING - off_) * 0.02;  // slowly: a change of speed is a change of pitch, and half of a percent is not heard
     const double step = 1 + std::clamp(off_ * 0.02, -0.005, 0.005);
     for (uint32_t k = 0; k < count; k++, to += 2) {
-      if (!quiet_ && in - out < 2) quiet_ = true, gaps++;  // too late: nothing left. Collect some first, or it would crackle
+      if (!quiet_ && in - out < 2) quiet_ = true, gaps++, wanted_ = std::min(wanted_ + WAITING / 4, MOST);  // too late: nothing left. Collect some first, or it would crackle
       for (int side = 0; side < 2; side++) {
         if (quiet_) last_[side] *= 0.995f;  // no sudden step, that would be a click
         else last_[side] = float(all_[(2 * out + side) % (2 * ROOM)] * (1 - part_) + all_[(2 * out + 2 + side) % (2 * ROOM)] * part_);
@@ -47,6 +47,7 @@ class Speaker {
   std::atomic<uint64_t> in_{0}, out_{0};
   double part_ = 0, off_ = 0;
   float last_[2] = {};
+  uint32_t wanted_ = WAITING;  // a game that is late again and again needs more. Most games do not, and hear their sounds sooner
   bool quiet_ = true;
 };
 

@@ -38,6 +38,13 @@ struct Graphics {
   uint64_t nextBeat = 0;                            // when to tell about the screen
   uint32_t told[2] = {}, toldFlips = 0;             // how many it has heard of
   bool expects = false;                             // it will hear from the graphics chip
+  // Questions "can this be seen?": in which order they were asked, and up to where GX2DrawDone promised the answers. We wait for a promised answer only
+  // when the program wants it. So the program can go on with the next picture while the chip still draws.
+  std::map<uint32_t, uint64_t> questions;
+  uint64_t question = 0, promised = 0;
+  std::atomic<bool> promises{false};
+  bool strict = false;                              // some answers are read in a way that we do not see: then GX2DrawDone waits for them
+  std::map<uint32_t, uint32_t> painted;             // where the chip may have drawn, and how many bytes
   std::atomic<uint64_t> asked{0};                              // the last list that asks for counted points
   uint64_t beat = 0;                                // when the screen began to count its pictures: it moves with a picture that comes too late
   uint64_t due = 0;                                 // when the last requested picture should have been visible

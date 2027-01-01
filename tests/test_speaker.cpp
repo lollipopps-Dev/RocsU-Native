@@ -43,6 +43,10 @@ int main() {
     for (int k = 0; k < 60; k++) s.take(out, 144);
     CHECK(s.gaps == 1 && out[287] == 0);
     s.put(piece, 144); s.take(out, 144); CHECK(out[287] == 0);
+    for (int k = 0; k < 17; k++) s.put(piece, 144);
+    s.take(out, 144); CHECK(out[287] == 0);  // after a hole, it collects more than before: 62 ms
+    for (int k = 0; k < 4; k++) s.put(piece, 144);
+    s.take(out, 144); CHECK(out[287] == 16000);
     // Nobody listens for a long time: it must not end up late by all of that.
     for (int k = 0; k < 1000; k++) s.put(piece, 144);
     s.take(out, 144);

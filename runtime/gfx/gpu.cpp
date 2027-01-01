@@ -204,7 +204,7 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
       case OUR_TOUCH: touched(a[0], a[1]); break;
       case OUR_FINISH:
         e = renderer_.finish();
-        if (e.empty() && answers_->missing) { e = renderer_.counts(true); if (e.empty()) e = renderer_.settle(); }  // "everything is done" means the answers, too
+        if (e.empty() && a[0] && answers_->missing) { e = renderer_.counts(true); if (e.empty()) e = renderer_.settle(); }  // a program that we do not see asking may look at the answers at once
         break;
       case OUR_COUNT:  // the answer: 8 numbers with 64 bits, little end first
         if (a[1] == 1) for (uint32_t k = 0; k < 8; k++) { const uint64_t v = k < 4 ? 0 : 1ull << 63; memcpy(mem_ + a[0] + 8 * k, &v, 8); }
@@ -628,10 +628,11 @@ std::string Gpu::shaders(Draw& d, VertexState& state) {
 }
 
 // Copies one size and layer of a picture to another one. Two times: address, shape, width, height, depth, sizes, format, layout, swizzle, for depth, address of the smaller sizes, which size, which layer.
-std::string Gpu::copy(const uint32_t* a) {
-  struct Side { Surface s; Level l; uint32_t image, smaller, level, layer, at, size, swizzle, part; } side[2];
+namespace {
+struct CopySide { Surface s; Level l; uint32_t image, smaller, level, layer, at, size, swizzle, part; };
+std::string copySides(const uint32_t* a, CopySide* side) {
   for (int k = 0; k < 2; k++, a += 13) {
-    Side& x = side[k];
+    CopySide& x = side[k];
     x.image = a[0]; x.smaller = a[10]; x.level = a[11]; x.layer = a[12];
     x.s.shape = Shape(a[1]); x.s.width = a[2]; x.s.height = a[3]; x.s.depth = a[4]; x.s.levels = a[5]; x.s.format = a[6]; x.s.mode = a[7]; x.s.swizzle = a[8]; x.s.forDepth = a[9];
     if (!levelOf(x.s, x.level, x.l) || x.layer >= std::max(1u, x.l.depth)) return "a copy of a part of a picture that does not exist";
@@ -642,9 +643,34 @@ std::string Gpu::copy(const uint32_t* a) {
     x.part = partOf(x.s, x.image, x.smaller, x.level, x.layer, x.swizzle);
     if (!x.at || uint64_t(x.at) + x.size > 1ull << 32) return "a copy outside of the memory";
   }
-  const Side &from = side[0], &to = side[1];
-  if (from.l.bits != to.l.bits) return "";  // the console does nothing either
+  return "";
+}
+// What the console's processor does: the points, one after the other. Both sides have points of the same size.
+std::string copyPoints(uint8_t* mem, const CopySide& from, const CopySide& to) {
   const uint32_t block = isPacked(to.s.format) ? 4 : 1, width = std::max(1u, to.s.width >> to.level), height = std::max(1u, to.s.height >> to.level);
+  const uint32_t w = std::min({(width + block - 1) / block, from.l.pitch, to.l.pitch}), h = std::min({(height + block - 1) / block, from.l.height, to.l.height}), unit = from.l.bits / 8;
+  std::vector<uint8_t> all(size_t(w) * h * unit);
+  if (!unshuffle(from.l, w, h, from.layer, from.swizzle, from.s.forDepth, mem + from.at, from.size, all.data())) return "a copy of points outside of the picture";
+  for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {
+    const uint64_t at = elementAt(to.l, x, y, to.layer, to.swizzle, to.s.forDepth);
+    if (at + unit > to.size) return "a copy to points outside of the picture";
+    memcpy(mem + to.at + at, &all[(size_t(y) * w + x) * unit], unit);
+  }
+  return "";
+}
+}  // namespace
+std::string Gpu::copyInMemory(uint8_t* mem, const uint32_t* a, Places& where, bool check) {
+  CopySide side[2];
+  if (std::string e = copySides(a, side); !e.empty()) return e;
+  where = {side[0].at, side[0].size, side[1].at, side[1].size};
+  return check || side[0].l.bits != side[1].l.bits ? "" : copyPoints(mem, side[0], side[1]);
+}
+std::string Gpu::copy(const uint32_t* a) {
+  CopySide side[2];
+  if (std::string e = copySides(a, side); !e.empty()) return e;
+  const CopySide &from = side[0], &to = side[1];
+  if (from.l.bits != to.l.bits) return "";  // the console does nothing either
+  const uint32_t width = std::max(1u, to.s.width >> to.level), height = std::max(1u, to.s.height >> to.level);
 
   // Did the program draw the source? Then it is in the graphics chip's memory.
   std::vector<Drawn*> there = drawnIn(from.at, from.size);
@@ -660,15 +686,25 @@ std::string Gpu::copy(const uint32_t* a) {
     drawnOn(into);
     return "";
   }
-  const uint32_t w = std::min({(width + block - 1) / block, from.l.pitch, to.l.pitch}), h = std::min({(height + block - 1) / block, from.l.height, to.l.height}), unit = from.l.bits / 8;
-  std::vector<uint8_t> all(size_t(w) * h * unit);
-  if (!unshuffle(from.l, w, h, from.layer, from.swizzle, from.s.forDepth, mem_ + from.at, from.size, all.data())) return "a copy of points outside of the picture";
-  for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {
-    const uint64_t at = elementAt(to.l, x, y, to.layer, to.swizzle, to.s.forDepth);
-    if (at + unit > to.size) return "a copy to points outside of the picture";
-    memcpy(mem_ + to.at + at, &all[(size_t(y) * w + x) * unit], unit);
-  }
+  if (std::string e = copyPoints(mem_, from, to); !e.empty()) return e;
   touched(to.at, to.size);
+  return "";
+}
+// Programs copy the depth into a picture of colors, to read it in a shader: they draw over all of it in a special state. As in Cemu, this is one copy for us.
+// Into a picture of single numbers, the depth itself is copied. The other formats exist for depth, too: then it stays a depth picture, and a shader finds it as one.
+std::string Gpu::depthToColor() {
+  const Target c = color(0), z = depth();
+  if (!c.address || !z.address || z.pixels == Pixels::None) return notYet("copying a depth that is not there");
+  if (c.address == z.address) return "";  // the console only changes the order of the points
+  if (c.width != z.width || c.height != z.height) return notYet("copying a depth of " + std::to_string(z.width) + "x" + std::to_string(z.height) + " to a picture of " + std::to_string(c.width) + "x" + std::to_string(c.height));
+  Target from = z;
+  smoothed(from);
+  const uint32_t format = regs_[CB_COLOR0_INFO] >> 2 & 0x3F;
+  const bool numbers = c.pixels == Pixels::R32f && z.pixels != Pixels::Depth16;
+  if (!numbers && format != (z.pixels == Pixels::Depth16 ? 5u : z.pixels == Pixels::Depth24Stencil8 ? 0x11u : z.pixels == Pixels::Depth32 ? 0xEu : 0x1Cu)) return notYet(std::string("copying a depth in ") + name(z.pixels) + " to colors of format " + hex(format));
+  const Target into{c.address, z.width, z.height, numbers ? Pixels::R32f : z.pixels};
+  if (std::string e = renderer_.copy(from, into); !e.empty()) return e;
+  drawnOn(into);
   return "";
 }
 
@@ -840,7 +876,9 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
   if (regs_[DB_ALPHA_TO_MASK] & 1 && !rougher("transparency made of small dots (alpha to mask) is drawn without the dots")) return notYet("alpha to mask");
   if (control & 2) return notYet("one color for several pictures");
   if ((control >> 16 & 0xFF) != 0xCC) return notYet("logic operation " + hex(control >> 16 & 0xFF));
-  if (mode >> 3 & 3) return notYet("polygons drawn as lines or points");
+  if (const uint32_t state = regs_[DB_RENDER_CONTROL] >> 24) return state == 5 ? depthToColor() : notYet("drawing in the special state " + std::to_string(state));
+  // Each side of a triangle may be filled, or drawn as lines or points. What is left out anyway does not matter.
+  if (mode >> 3 & 3 && ((!(mode & 1) && (mode >> 5 & 7) != 2) || (!(mode & 2) && (mode >> 8 & 7) != 2)) && (d.primitive = regs_[VGT_PRIMITIVE_TYPE]) >= 4) return notYet("polygons drawn as lines or points");
   if (clip & 1 << 22) return notYet("drawing with the rasterizer switched off");
   if (regs_[VGT_GS_MODE] & 3) return notYet("geometry shaders");
   if (regs_[VGT_STRMOUT_EN] & 1) return notYet("stream out");

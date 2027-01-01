@@ -257,7 +257,7 @@ void nextPiece(System& o, Thread& t) {
     if (const uint64_t at = std::max(s.next, s.began + APART); now < at) return o.wait(t, s.at, "the next piece of sound", true, at);
     s.began = now;
     if (s.next + PIECE < now) o.latePieces++;
-    if (s.next + 10 * PIECE < now) o.lostPieces += uint32_t((now - s.next) / PIECE), s.next = now + PIECE;  // too late for many of them: leave some out
+    if (s.next + 33 * PIECE < now) o.lostPieces += uint32_t((now - s.next) / PIECE), s.next = now + PIECE;  // 0.1 s late: leave some out. Less than that it can catch up, and much of it is not even heard: some sound waits in front of the speaker
     else s.next += PIECE;
     s.working = true;
     startPiece(o);

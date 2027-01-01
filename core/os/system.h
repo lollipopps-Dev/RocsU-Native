@@ -111,6 +111,7 @@ class System {
   // For quick functions, which run without the lock. quickly: this one does. later: it needs the lock after all, so it has changed nothing and will run again.
   bool quickly() const { return quickly_; }
   void later() { declined_ = true; }
+  void aside(const std::function<void()>& work);  // for longer work of a system function that only needs the program's memory: the other cores go on
   // May a thread wait for this address? "No" is certain if the caller has changed what they wait for before, both with seq_cst.
   bool mayWait(uint32_t on) const { return waitingAt_[waitingAt(on)].load(std::memory_order_seq_cst); }
   void wakeOneQuickly(uint32_t on) { if (!quickly_) { wakeOne(on); return; } enter(); wakeOne(on); leave(); }

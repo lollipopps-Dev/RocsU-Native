@@ -78,6 +78,15 @@ void flush(System& o) {
 }
 void finishAll(System& o) { flush(o); if (o.gx2) o.gx2->waitForAll(); }  // for things that the program can see at once
 constexpr uint64_t SOON = TICKS_PER_SECOND / 10000;                      // how long to sleep before asking again if a list is done
+// The same without stopping the core: only this thread waits, and the system calls its function again. True: everything is done.
+bool finished(System& o, Thread& t) {
+  Graphics& g = *o.gx2;
+  const auto [mine, first] = g.waiting.try_emplace(t.addr, 0);
+  if (first) { flush(o); mine->second = g.submitted(); }
+  if (!g.done(mine->second)) { o.wait(t, 0, "the graphics chip", true, o.now() + SOON); return false; }
+  g.waiting.erase(mine);
+  return true;
+}
 void put(System& o, Thread& t, const uint32_t* words, size_t n) {
   if (!o.gx2) return o.fail("the program draws before GX2Init");
   Graphics::DisplayList& d = o.gx2->display[t.core];
@@ -271,6 +280,7 @@ Target target(System& o, uint32_t s, bool depth, uint32_t more = 0) {  // more: 
   if (why & PART) t.pixels = Pixels::None;
   t.kind = why << 16 | (t.pixels == Pixels::None ? f & 0xFFFF : 0);
   if (!t.width || !t.height || t.width > 8192 || t.height > 8192 || !t.address) o.fail("a picture without a size or place");
+  if (o.gx2) o.gx2->painted[t.address] = std::max(o.r32(s + IMAGE_SIZE), 4 * t.width * t.height);
   return t;
 }
 uint32_t extent(const Target& t) { return (t.width - 1) | (t.height - 1) << 16 | (t.kind >> 16 & (PART | SMOOTH)); }
@@ -334,7 +344,7 @@ void showColor(System& o, Thread& t) {
   put(o, t, {header(OUR_SHOW, 6), c.address, c.width, c.height, uint32_t(c.pixels), arg(t, 1), c.kind});
 }
 
-void copySurface(System& o, Thread& t, uint32_t from, uint32_t fromLevel, uint32_t fromLayer, uint32_t to, uint32_t toLevel, uint32_t toLayer, bool smooths = false) {
+void copySurface(System& o, Thread& t, uint32_t from, uint32_t fromLevel, uint32_t fromLayer, uint32_t to, uint32_t toLevel, uint32_t toLayer, bool smooths = false, bool one = true) {  // one: nothing else is left to do in this call
   std::vector<uint32_t> w{header(OUR_COPY, 26)};
   bool now = false;
   for (int k = 0; k < 2; k++) {
@@ -344,12 +354,28 @@ void copySurface(System& o, Thread& t, uint32_t from, uint32_t fromLevel, uint32
     now |= x.mode == 16;
     if (x.smooth && (k || !smooths)) return o.fail("this program cannot draw yet: copying a picture with smoothed edges (AA)");
   }
+  Gpu::Places at;
+  const bool known = Gpu::copyInMemory(o.mem, w.data() + 1, at, true).empty();
+  if (known && !now && o.gx2) o.gx2->painted[at.to] = at.toSize;
   if (!now) return put(o, t, w.data(), w.size());
   // The console's processor copies these by itself. The program may use them as soon as this returns.
   if (!ready(o)) return;
-  flush(o);
-  o.gx2->list.insert(o.gx2->list.end(), w.begin(), w.end());
-  finishAll(o);
+  // If the chip has not drawn there, we do it as the console does: at once, by the core that asks, without waiting for the chip.
+  Graphics& g = *o.gx2;
+  const auto meets = [&](uint32_t from, uint32_t size) {
+    for (const auto& [place, bytes] : g.painted) if (place < uint64_t(from) + size && uint64_t(place) + bytes > from) return true;
+    return false;
+  };
+  const bool asked = g.waiting.count(t.addr);  // it has been given to the chip, and this call only looks again
+  if (!asked && known && !meets(at.from, at.fromSize) && !meets(at.to, at.toSize)) {
+    std::string e;
+    o.aside([&] { e = Gpu::copyInMemory(o.mem, w.data() + 1, at, false); });
+    if (!e.empty()) return o.fail(e);
+    return o.touched(at.to, at.toSize);
+  }
+  if (known) g.painted[at.to] = at.toSize;
+  if (!asked) { flush(o); g.list.insert(g.list.end(), w.begin(), w.end()); }
+  if (one) finished(o, t); else finishAll(o);
 }
 void copyCall(System& o, Thread& t) { copySurface(o, t, arg(t, 0), arg(t, 1), arg(t, 2), arg(t, 3), arg(t, 4), arg(t, 5)); }
 // Smoothed edges: we draw them with one value for each point, so this is a plain copy. The chip has already said so when it was drawn.
@@ -357,7 +383,7 @@ void resolve(System& o, Thread& t) { const uint32_t c = arg(t, 0); copySurface(o
 void depthToTexture(System& o, Thread& t) {
   const uint32_t d = arg(t, 0), s = arg(t, 1);
   if (o.r32(d + IMAGE) == o.r32(s + IMAGE)) return;  // the console changes the order of the points. For us they are where they were
-  for (uint32_t k = 0; k < std::max(1u, o.r32(d + VIEW_COUNT)); k++) copySurface(o, t, d, o.r32(d + VIEW_MIP), o.r32(d + VIEW_FIRST) + k, s, arg(t, 2), arg(t, 3) + k);
+  for (uint32_t k = 0; k < std::max(1u, o.r32(d + VIEW_COUNT)); k++) copySurface(o, t, d, o.r32(d + VIEW_MIP), o.r32(d + VIEW_FIRST) + k, s, arg(t, 2), arg(t, 3) + k, false, o.r32(d + VIEW_COUNT) <= 1);
 }
 
 // --- how to draw -----------------------------------------------------------------------------------
@@ -424,6 +450,7 @@ void defaultState(System& o, Thread& t) {
   colorControl(o, t, 0xCC, 0, 0, 1);
   clipControl(o, t, true, true, false);
   set(o, t, DB_DEPTH_CLEAR, {bits(1.0f)});
+  set(o, t, DB_RENDER_CONTROL, {0});
 }
 
 // --- shaders and vertices --------------------------------------------------------------------------
@@ -667,7 +694,13 @@ void drawDone(System& o, Thread& t) {
   if (!ready(o)) return;
   Graphics& g = *o.gx2;
   auto [mine, first] = g.waiting.try_emplace(t.addr, 0);
-  if (first) { g.list.insert(g.list.end(), {header(OUR_FINISH, 1), 0}); flush(o); mine->second = g.submitted(); }
+  if (first) {
+    g.list.insert(g.list.end(), {header(OUR_FINISH, 1), g.strict ? 1u : 0u});
+    flush(o);
+    mine->second = g.submitted();
+    g.strict = false;
+    if (g.promised != g.question) g.promised = g.question, g.promises = true;
+  }
   if (!g.done(mine->second)) return o.wait(t, 0, "the graphics chip", true, o.now() + SOON);
   g.waiting.erase(mine);
   answer(t, 1);
@@ -697,7 +730,13 @@ void countPoints(System& o, Thread& t, bool start) {
   const uint32_t kind = arg(t, 0), to = arg(t, 1);
   if (kind != 0 && kind != 2) return o.fail("counting something that is not points that can be seen: " + std::to_string(kind));  // 0: for the processor, 2: for the chip
   if (!o.range(to, 0x40)) return;
-  if (!start) return put(o, t, {header(OUR_COUNTED, 1), to});
+  if (!o.gx2) return o.fail("the program draws before GX2Init");
+  const bool seen = !kind && !o.gx2->display[t.core].at;  // it must ask us for the answer, and we know when the question ends
+  if (start || !seen) o.gx2->questions.erase(to);
+  if (!start) {
+    if (seen) o.gx2->questions[to] = ++o.gx2->question; else o.gx2->strict = true;
+    return put(o, t, {header(OUR_COUNTED, 1), to});
+  }
   if (!kind) { memset(o.mem + to, 0, 16); o.w32(to + 32, 0); o.w32(to + 36, WAITS); }
   put(o, t, {header(OUR_COUNT, 2), to, kind ? 1u : 0u});
 }
@@ -705,12 +744,12 @@ void countedPoints(System& o, Thread& t) {
   const uint32_t from = arg(t, 0);
   auto number = [&](uint32_t at) { uint64_t v; memcpy(&v, o.mem + from + at, 8); return v; };
   if ((o.r32(from + 36) == WAITS && !o.r32(from + 32)) || number(0) >> 63 || number(8) >> 63) {
-    if (o.quickly() && o.gx2 && o.gx2->done(o.gx2->asked)) return o.later();  // programs ask again and again until it is there
-    answer(t, 0);
-    if (!o.gx2 || o.quickly()) return;
+    if (o.quickly() && o.gx2 && (o.gx2->promises || o.gx2->done(o.gx2->asked))) return o.later();  // programs ask again and again until it is there
+    if (!o.gx2 || o.quickly()) return answer(t, 0);
     Graphics& g = *o.gx2;
     if (g.done(g.asked)) { g.list.insert(g.list.end(), {header(OUR_COUNTS, 1), 0}); flush(o); g.asked = g.submitted(); }  // it may stand still until it has the answer
-    return;
+    if (const auto q = g.questions.find(from); q != g.questions.end() && q->second <= g.promised) return o.wait(t, 0, "the graphics chip", true, o.now() + SOON);  // it asks again, with the same question
+    return answer(t, 0);
   }
   std::atomic_thread_fence(std::memory_order_acquire);
   const uint32_t to = arg(t, 1);
@@ -812,8 +851,9 @@ void drawFromBuffer(System& o, Thread& t) {
 
 void samplerWork(System& o, Thread& t) { const uint32_t at = arg(t, 0) + 8; change(o, at, 14, 1, arg(t, 1) ? 1 : 0); change(o, at, 15, 3, arg(t, 2)); change(o, at, 18, 2, arg(t, 3)); }
 void specialState(System& o, Thread& t) {  // the console clears pictures with a drawing of its own, and programs may do the same
-  if (arg(t, 0) > 1) return o.fail("a special state of the graphics chip: " + std::to_string(arg(t, 0)));
+  if (arg(t, 0) > 8) return o.fail("a special state of the graphics chip: " + std::to_string(arg(t, 0)));
   if (arg(t, 0) == 1) return;  // only makes it faster
+  if (arg(t, 0)) return set(o, t, DB_RENDER_CONTROL, {arg(t, 1) ? arg(t, 0) << 24 : 0});  // the drawings in that state are something else: see Gpu::draw
   if (arg(t, 1)) { set(o, t, PA_CL_VTE_CNTL, {0x300}); set(o, t, PA_CL_CLIP_CNTL, {0x490000}); }
   else { set(o, t, PA_CL_VTE_CNTL, {0x43F}); clipControl(o, t, true, true, false); }
 }

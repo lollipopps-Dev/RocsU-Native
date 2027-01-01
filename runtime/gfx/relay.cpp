@@ -80,6 +80,7 @@ class Relay final : public Renderer {
   std::string endCount(std::function<void(uint64_t)> then) override { next(Job::Counted).then = std::move(then); give(); return ""; }
   std::string counts(bool all) override { next(Job::Counts).gamepad = all; give(); return ""; }
   std::string settle() override {
+    const Doing doing(Work::Chip);
     std::unique_lock hold(lock_);
     less_.wait(hold, [this] { return done_ == given_; });
     return error_;

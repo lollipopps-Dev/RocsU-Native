@@ -65,11 +65,12 @@ static u32 answer(u32* q, int way) {  /* 0: ask again and again, 1: sleep in bet
   while (!GX2QueryGetOcclusionResult(q, &n)) { if (way == 2 || OSGetTime() - from > 20000ll * MS) FAIL("no answer\n"); if (way) OSSleepTicks(MS / 4); }
   return (u32)n;
 }
-static void expect(int n, u32 is, u32 right) { if (is != right) FAIL("question %d: %u points, not %u\n", n, is, right); }
+static int round;
+static void expect(int n, u32 is, u32 right) { if (is != right) FAIL("question %d: %u points, not %u, round %d\n", n, is, right, round); }
 int start(void) {
   prepare();
   for (int n = 0; n < 30; n++) {
-    u32 (*q)[16] = answers + 8 * (n % 3);
+    round = n; u32 (*q)[16] = answers + 8 * (n % 3);
     state();
     GX2QueryBegin(0, q[0]); box(0); GX2QueryEnd(0, q[0]);
     GX2QueryBegin(0, q[1]); box(1); GX2QueryEnd(0, q[1]);
@@ -78,12 +79,14 @@ int start(void) {
     GX2QueryBegin(0, q[3]); box(3); GX2SetTargetChannelMasks(0, 0, 0, 0, 0, 0, 0, 0); box(4); GX2QueryEnd(0, q[3]);  /* without colors: the chip must begin again in between */
     GX2QueryBegin(0, q[4]); GX2QueryEnd(0, q[4]);
     if (n % 3 == 2) show();
-    q[5][9] = 1; GX2QueryBegin(2, q[5]); GX2SetDepthOnlyControl(0, 0, 7); box(3); if (n % 3 == 1) show(); box(1); GX2QueryEnd(2, q[5]);
+    const int chip = n % 3;  /* without a question for the chip, GX2DrawDone may return before the answers are there. But whoever asks then must get them */
+    if (chip) { q[5][9] = 1; GX2QueryBegin(2, q[5]); } GX2SetDepthOnlyControl(0, 0, 7); box(3); if (n % 3 == 1) show(); box(1); if (chip) GX2QueryEnd(2, q[5]);
     if (n % 3 == 0) { show(); GX2DrawDone(); }
     GX2Flush();
     static const u32 right[5] = {160000, 0, 10000, 5000, 0};
     for (int k = 0; k < 5; k++) expect(k, answer(q[4 - k], n % 3 ? n & 1 : 2), right[4 - k]);
-    GX2DrawDone(); if (q[5][9]) FAIL("done, but without the answer\n");
+    GX2DrawDone(); if (!chip) continue;
+    if (q[5][9]) FAIL("done, but without the answer\n");
     expect(5, LE(((volatile u32*)q[5])[2]), 12500);
   }
   state();
