@@ -56,7 +56,7 @@ class SlowPictures {
   struct Seen { uint64_t at = 0, spent[Timing::LANES][WORKS]{}; uint32_t news[NEWS]{}; };
   struct One { double ms; std::string why; };
   static std::string describe(const Seen& a, const Seen& b) {
-    static constexpr const char* WHO[] = {"the game", "reading its drawings", "telling the chip"};
+    static constexpr const char* WHO[] = {"the game", "reading its drawings", "telling the chip", "the game on core 0", "the game on core 2"};
     std::string s;
     char t[96];
     for (int l = 0; l < Timing::LANES; l++) {

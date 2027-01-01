@@ -11,6 +11,7 @@ namespace rocsu::gfx {
 
 struct VulkanOptions {
   bool validate = false;       // let Vulkan's own checker look at every call (needs the Khronos validation layer). Its complaints stop the run
+  void* library = nullptr;     // an open Vulkan library, to use this one and not the system's
   // For a window: the instance extension it needs, and a function that makes the VkSurfaceKHR (instance, address of vkGetInstanceProcAddr) -> surface, or 0.
   const char* windowExtension = nullptr;
   std::function<uint64_t(void*, void*)> makeWindow;

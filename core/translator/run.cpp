@@ -10,6 +10,9 @@ static uint32_t slowPath(State* s, uint32_t insn) {
   s->slowCount++;
   return uint32_t(step(*s, insn));
 }
+#if defined(__aarch64__)
+static Stop slowPath(State* s) { return Stop(slowPath(s, rd32(s->mem, s->pc))); }
+#endif
 
 Program::~Program() { if (code_) munmap(code_, size_); }
 
@@ -40,7 +43,15 @@ void Program::attach(State& s) const {
 Stop Program::run(State& s) const {
 #if defined(__aarch64__)
   HostRounding rounding(s);
-  return Stop(reinterpret_cast<uint32_t (*)(State*)>(code_)(&s));
+  for (int more = 0;; more++) {
+    const Stop r = Stop(reinterpret_cast<uint32_t (*)(State*)>(code_)(&s));
+    if (r != Stop::Jump) return r;
+    // Inside a block? Then the interpreter goes on until the next one.
+    const auto inside = [&] { const uint32_t at = s.pc - t_.textBase; return at < t_.textSize && !(at & 3) && !t_.jumpTable[at / 4]; };
+    if (!inside()) return r;
+    if (more == 100) return Stop::Limit;  // the others want a turn, too
+    while (inside()) if (const Stop x = slowPath(&s); x != Stop::None) return x;
+  }
 #else
   (void)s;
   return Stop::Unknown;  // this machine is not ARM64

@@ -27,7 +27,7 @@ bool systemHas(const Import& i) {
 }
 
 System::System(const Rpx& program, uint8_t* m, Runner run) : mem(m), program_(program), run_(std::move(run)), imports_(program.imports), start_(std::chrono::steady_clock::now()) {
-  for (const Import& i : imports_) functions_.push_back(findFunction(i));
+  for (const Import& i : imports_) { functions_.push_back(findFunction(i)); if (const Function* f = functions_.back(); f && f->quick && functions_.size() <= COUNTED) quick_[functions_.size() - 1] = f; }
   const time_t utc = time(nullptr);
   struct tm local{};
   localtime_r(&utc, &local);
@@ -111,6 +111,7 @@ Thread& System::create(uint32_t addr, uint32_t entry, uint32_t a, uint32_t b, ui
   Thread* t = find(addr);  // the same structure may be used again for a new thread
   if (!t) threads_.push_back(std::make_unique<Thread>()), t = threads_.back().get();
   for (Thread*& c : current_) if (c == t) c = nullptr;
+  if (t->tls) freeTls_.push_back(t->tls);
   *t = Thread{};
   State& s = t->s;
   s.mem = mem;
@@ -129,6 +130,11 @@ Thread& System::create(uint32_t addr, uint32_t entry, uint32_t a, uint32_t b, ui
   t->cores = attributes & 7 ? attributes & 7 : 7;
   t->detached = attributes & 8;
   t->order = ++order_;
+  if (program_.tlsSize) {  // it gets them here and not when it first asks, so that asking needs no lock
+    if (freeTls_.empty()) t->tls = reserve(program_.tlsSize, program_.tlsAlign);
+    else t->tls = freeTls_.back(), freeTls_.pop_back();
+    memcpy(mem + t->tls, mem + program_.tlsStart, program_.tlsSize);
+  }
   for (size_t k = 0; k < threads_.size(); k++) if (threads_[k].get() == t) t->number = k;
   memset(mem + addr, 0, 0x6A0);
   w32(addr, 0x4F53436F); w32(addr + 4, 0x6E747874);  // "OSContxt"
@@ -148,10 +154,11 @@ void System::show(Thread& t) {
 }
 void System::finish(Thread& t) {
   t.done = true;
+  if (t.tls) { freeTls_.push_back(t.tls); t.tls = 0; }
   w32(t.addr + 0x334, t.result);
   show(t);
   wakeAll(t.addr + 0x368);
-  turnOver_ = true;
+  news();
 }
 
 void System::wait(Thread& t, uint32_t on, const char* what, bool again, uint64_t until) {
@@ -174,9 +181,9 @@ Thread* System::wakeOne(uint32_t on, const std::function<bool(const Thread&)>& o
   if (!best) return nullptr;
   wake(*best, ++order_);
   // On a console the sound has a core that is free in time. Here the cores take turns, so what the sound wakes up must not wait for the rest of the game.
-  if (sound && running_ && (running_->addr == sound->thread || running_->urgent)) best->urgent = now() + TICKS_PER_SECOND / 500;
+  if (!atOnce && sound && running_ && (running_->addr == sound->thread || running_->urgent)) best->urgent = now() + TICKS_PER_SECOND / 500;
   show(*best);
-  turnOver_ = true;
+  news();
   return best;
 }
 void System::wakeAll(uint32_t on) { while (wakeOne(on)) {} }
@@ -194,7 +201,7 @@ void System::timers() {
   graphicsNews(false);
   const uint64_t time = now();
   for (auto& t : threads_)
-    if (t->waiting && t->wakeAt && t->wakeAt <= time) { wake(*t, ++order_); t->timedOut = true; show(*t); }
+    if (t->waiting && t->wakeAt && t->wakeAt <= time) { wake(*t, ++order_); t->timedOut = true; show(*t); news(); }
   while (true) {  // the earliest first, so they run in the right order
     auto next = alarms.end();
     for (auto a = alarms.begin(); a != alarms.end(); ++a) if (a->second.at <= time && (next == alarms.end() || a->second.at < next->second.at)) next = a;
@@ -212,7 +219,7 @@ bool System::nextCallback() {
     if (!c.function) continue;
     callbacks_->waiting = false;
     call(*callbacks_, c.function, c.alarm, callbacks_->addr, "rocsuCallbackDone");
-    turnOver_ = true;
+    news();
     return true;
   }
   return false;
@@ -230,7 +237,7 @@ Thread* System::pick(int core) {
     if (!best || t->priority < best->priority || (best != now && t->priority == best->priority && t->order < best->order)) best = t.get();
   }
   if (best != now) {
-    if (now) { now->core = -1; now->s.reserveValid = 0; }
+    if (now) { now->core = -1; now->s.reserveValid = 0; news(); }  // another core may take it
     if (best) { best->core = core; best->s.coreId = uint32_t(core); }
     current_[core] = best;
     if (best) show(*best);
@@ -238,8 +245,28 @@ Thread* System::pick(int core) {
   return best;
 }
 
+// Goes on with the program as long as it only calls quick functions, and there is no news.
+void System::runQuick(Thread& t, Stop& r, uint32_t seen) {
+  for (int k = 0; k < 64 && (r == Stop::None || r == Stop::Jump) && news_.load(std::memory_order_relaxed) == seen; k++) {
+    const uint32_t at = t.s.pc - IMPORT_BASE, n = at / IMPORT_STEP;
+    const Function* f = n < COUNTED && at % IMPORT_STEP == 0 ? quick_[n].load(std::memory_order_relaxed) : nullptr;
+    if (!f || !until_.empty()) return;
+    quickly_ = true;
+    f->run(*this, t);
+    quickly_ = false;
+    t.s.pc = t.s.lr;
+    calls_.fetch_add(1, std::memory_order_relaxed);
+    recent_[n].fetch_add(1, std::memory_order_relaxed);
+    quickCalls_[n].fetch_add(1, std::memory_order_relaxed);
+    // A function can end with a jump to a quick one. Then it returns to whoever called the function, and for the first function of a thread or a callback, that is the system.
+    if (t.s.pc >= IMPORT_BASE && t.s.pc < IMPORT_END) { r = Stop::None; continue; }
+    r = run_(t.s);
+  }
+}
+
 std::string System::turn(Thread& t) {
-  turnOver_ = false;
+  const int core = t.core;
+  turnOver_[core] = false;
   running_ = &t;
   struct Clock {
     Busy& b; const uint64_t from = Timing::ticks();
@@ -248,11 +275,16 @@ std::string System::turn(Thread& t) {
   clock.b.thread.store(t.addr, std::memory_order_relaxed); clock.b.core.store(uint32_t(t.core), std::memory_order_relaxed); clock.b.priority.store(t.priority, std::memory_order_relaxed);
   const int most = shuffle_ ? 1 + int(chance(8)) : 64;
   t.s.reserveValid = 0;  // others ran in between
-  for (int calls = 0; calls < most && !turnOver_ && t.ready() && error_.empty() && !exited_; calls++) {
+  for (int calls = 0; calls < most && !turnOver_[core] && t.ready() && error_.empty() && !exited_; calls++) {
     if (t.s.pc < IMPORT_BASE || t.s.pc >= IMPORT_END) {
+      const bool alone = !atOnce || shuffle_;
+      const uint32_t seen = news_;
+      if (!alone) leave();
       Timing::change(Work::Game);
-      const Stop r = run_(t.s);
+      Stop r = run_(t.s);
+      if (!alone) runQuick(t, r, seen);
       Timing::change(Work::System);
+      if (!alone) enter();
       if (r == Stop::Limit) return "";
       if (r != Stop::None && r != Stop::Jump) {
         char b[128];
@@ -313,7 +345,10 @@ std::string System::mostCalled(double pictures) {
 }
 std::string System::used() const {
   std::map<std::string, uint64_t> names;
-  for (size_t n = 0; n < count_.size(); n++) if (count_[n] && imports_[n].name.rfind("rocsu", 0) != 0) names[imports_[n].module + "." + imports_[n].name] += count_[n];
+  for (size_t n = 0; n < imports_.size(); n++) {
+    const uint64_t times = (n < count_.size() ? count_[n] : 0) + (n < COUNTED ? quickCalls_[n].load() : 0);
+    if (times && imports_[n].name.rfind("rocsu", 0) != 0) names[imports_[n].module + "." + imports_[n].name] += times;
+  }
   std::string s = "system functions called: " + std::to_string(names.size());
   for (auto& [name, times] : names) s += "\n  " + name + " x" + std::to_string(times);
   return s;
@@ -384,6 +419,19 @@ std::string System::play() {
     m.result = heaps;
     break;
   }
+  if (std::string e = atOnce && !shuffle_ ? runAtOnce() : takeTurns(); !e.empty()) return e;
+  if (error_.empty() && !until_.empty() && !reached_) return "the program ended with " + std::to_string(exitCode_) + " before it reached " + until_;
+  return error_;
+}
+
+uint64_t System::nextTime() const {
+  uint64_t next = 0;
+  for (auto& t : threads_) if (t->waiting && t->wakeAt && (!next || t->wakeAt < next)) next = t->wakeAt;
+  for (auto& [a, alarm] : alarms) if (!next || alarm.at < next) next = alarm.at;
+  return next;
+}
+
+std::string System::takeTurns() {
   while (error_.empty() && !exited_) {
     if (pause_) { rest(); continue; }
     timers();
@@ -404,16 +452,106 @@ std::string System::play() {
       if (t->core >= 0 && current_[core] != t) t->core = -1;  // it gave up its place
     }
     if (any || exited_) continue;
-    uint64_t next = 0;
-    for (auto& t : threads_) if (t->waiting && t->wakeAt && (!next || t->wakeAt < next)) next = t->wakeAt;
-    for (auto& [a, alarm] : alarms) if (!next || alarm.at < next) next = alarm.at;
+    uint64_t next = nextTime();
     if (!next) return "all threads wait for each other:" + threadList();
     if (!until_.empty()) next = std::min(next, now() + TICKS_PER_SECOND / 10);  // so that we notice when the time is up
     const Doing doing(Work::Idle);
     if (const uint64_t time = now(); next > time) std::this_thread::sleep_for(std::chrono::nanoseconds((next - time) * 1000000000 / TICKS_PER_SECOND + 1));
   }
-  if (error_.empty() && !until_.empty() && !reached_) return "the program ended with " + std::to_string(exitCode_) + " before it reached " + until_;
-  return error_;
+  return "";
+}
+
+// --- all cores at the same time --------------------------------------------------------------------
+
+static void relax() {
+#if defined(__aarch64__)
+  __asm__ volatile("yield");
+#elif defined(__x86_64__)
+  __builtin_ia32_pause();
+#endif
+}
+void System::enter() {
+  if (kernel_.try_lock()) return;
+  const Doing doing(Work::Turns);
+  for (int k = 0; k < 200; k++) { relax(); if (kernel_.try_lock()) return; }  // most system functions are done in less than a millionth of a second
+  kernel_.lock();
+}
+void System::leave() {
+  const bool tell = tellOthers_ && waiting_;
+  tellOthers_ = false;
+  kernel_.unlock();
+  if (tell) wakeUp_.notify_all();
+}
+void System::sleep(int core, uint64_t until) {
+  const Doing doing(Work::Idle);
+  asleep_[core] = true;
+  sleepsUntil_[core] = until ? until : ~0ull;
+  const uint32_t seen = news_;
+  leave();
+  // Cores often wait for each other for a moment only, and waking up a sleeping host thread takes longer than that.
+  for (const uint64_t from = Timing::ticks(); news_.load(std::memory_order_acquire) == seen && Timing::milliseconds(Timing::ticks() - from) < 0.03;) for (int k = 0; k < 20; k++) relax();
+  std::unique_lock hold(kernel_);
+  if (news_ == seen) {
+    waiting_++;
+    const auto told = [&] { return news_ != seen; };
+    if (!until) wakeUp_.wait(hold, told);
+    else if (const uint64_t time = now(); until > time) wakeUp_.wait_for(hold, std::chrono::nanoseconds((until - time) * 1000000000 / TICKS_PER_SECOND + 1), told);
+    waiting_--;
+  }
+  hold.release();  // it stays locked
+  asleep_[core] = false;
+}
+void System::settle(Thread& by, const Thread& t) {
+  if (!atOnce || shuffle_ || &by == &t) return;
+  by.settling = true;  // it runs no code of the program itself. So two threads that suspend each other do not wait for ever
+  while (t.suspended && t.core >= 0 && !t.settling && error_.empty() && !exited_) {
+    leave();
+    std::this_thread::yield();
+    enter();
+  }
+  by.settling = false;
+}
+
+void System::runCore(int core) {
+  const auto over = [this] { return exited_ || !error_.empty(); };
+  enter();
+  while (!over()) {
+    const bool othersSleep = asleep_[(core + 1) % 3] && asleep_[(core + 2) % 3];
+    if (pause_) {  // the last core that stops does the resting, and holds the lock for all that time
+      if (othersSleep) { rest(); news(); } else sleep(core, now() + TICKS_PER_SECOND / 100);
+      continue;
+    }
+    timers();
+    Timing::here();
+    if (tell_.exchange(false)) fprintf(stderr, "The threads:%s\n%s\n", threadList().c_str(), trail().c_str());
+    if (!until_.empty() && seconds() > mostSeconds_) { fail(until_ + " was not reached in " + std::to_string(mostSeconds_) + " seconds. The threads:" + threadList()); break; }
+    if (Thread* t = pick(core)) {
+      if (std::string e = turn(*t); !e.empty()) fail(e);
+      if (t->core >= 0 && current_[core] != t) t->core = -1;  // it gave up its place
+      continue;
+    }
+    uint64_t next = nextTime();
+    if (!next && othersSleep && std::none_of(threads_.begin(), threads_.end(), [](const auto& t) { return t->ready(); })) { fail("all threads wait for each other:" + threadList()); break; }
+    if (!until_.empty()) next = next ? std::min(next, now() + TICKS_PER_SECOND / 10) : now() + TICKS_PER_SECOND / 10;
+    // One core that wakes up for the next timer is enough. Cores that work look at the timers after every turn.
+    bool kept = false;
+    for (int k = 0; k < 3; k++) kept |= k != core && asleep_[k] && sleepsUntil_[k] <= next;
+    sleep(core, kept ? 0 : next);
+  }
+  news();
+  leave();
+}
+std::string System::runAtOnce() {
+  std::thread others[2];
+  for (int k = 0; k < 2; k++) others[k] = std::thread([this, k] {
+    Timing::lane = 3 + k;
+    if (Timing::begins) Timing::begins();
+    runCore(k ? 2 : 0);
+    Timing::change(Work::Idle);
+  });
+  runCore(1);  // programs start there
+  for (std::thread& t : others) t.join();
+  return "";
 }
 
 }  // namespace rocsu

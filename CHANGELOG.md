@@ -5,6 +5,83 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.14-h (build 37)
+
+**Your games in ES-DE, Daijisho, Cocoon and iisu, a sound when the rock gets its color, and a page for the Wii U's own controls.**
+
+**You do not need to build your games again** if you built them with 0.0.14-e or newer.
+
+- **Add to Frontend (settings):** shows your built games in another app that has all your games. Choose Cocoon, iisu, Daijisho or ES-DE, and follow the short guide. RocsU makes the needed files itself: you never have to edit one
+- For this, RocsU keeps a small file for every built game in the folder RocsU-Games. It holds no game data. New builds are added by themselves
+- A game that a frontend starts opens at once, and when you stop it you are back in the frontend
+- Before RocsU changes a file of ES-DE or iisu, it keeps a copy in Documents/RocsU Frontends/Before RocsU
+- **New sounds:** while a game is built or an update is downloaded, a gem rings a little higher for every part of the rock that gets its color. When the rock is finished, it shines with a sound of its own
+- **Wii U controls:** the menu of a running game (Back button) has a new page for what only a Wii U has: touch screen, turning the GamePad, microphone and vibration. Turn each on or off, or all of them with one press
+- **"Relocation type 68 is not supported yet"** is solved. Some games, like Minecraft: Story Mode, give every thread its own copy of some variables. RocsU can do that now. The next thing that such a game needs may still be missing: "Check game" shows it
+- **Repaired:** with "All at once", a game could stop with "stopped (reason 2) at 0100...". This happened when a part of the game ended with a certain kind of call to the system. It was wrong since 0.0.14-f, and the new test program found it
+
+**Tested:** in an Android emulator, with a small test game and made-up files of ES-DE and iisu: making the frontend files, starting a built game from outside in two ways (by file path and by address), coming back after stopping it, and the switches on the new page. Variables for each thread, on Linux and with an emulated ARM64 processor, with a new test program.
+**Not tested:** a real device, how the new sounds are to listen to, a real game with the Wii U controls switched off, and the four frontends themselves. Their guides come from their documents and from other apps that are added in the same way, so a step may look a little different. Minecraft: Story Mode was not tested either.
+
+## 0.0.14-g (build 36)
+
+**A crash now says where it happened, a log can be sent as a file, and there is a new, simpler app icon.**
+
+**You do not need to build your games again** if you built them with 0.0.14-e or newer.
+
+- **Crashes:** a user's added graphics driver (a Turnip build) crashed while Captain Toad started, and the log could not say why. Now RocsU writes down which part crashed and where. This is not a repair yet: it is how we find the reason
+- **After a crash the log is saved by itself**, in Documents/RocsU Logs
+- **"Share" on the log pages sends the log as a file.** As a message it was too long, and its end was cut off
+- **New app icon:** a cut stone in the shape of a U, in two flat colors. It also works with Android's themed icons
+- The prepared graphics of your device's own driver and of an added driver are now kept apart, so changing the driver no longer throws away the work of the other one
+
+**Tested:** in an Android emulator: programs that we made crash on purpose, sharing, and the icon. On Linux: our own programs with a real Turnip driver (Mesa 26.3.2) that acts as if it had an Adreno 740. It accepts all our programs and test shaders without a crash. Without a real chip nobody can see whether its pictures are right.
+**Not tested:** a real device. The crash of the added driver is not explained yet.
+
+## 0.0.14-f (build 35)
+
+**All three Wii U cores at the same time, and your own graphics driver.** Two big changes, each with its own switch in the settings, so you can compare.
+
+**You do not need to build your game again** if you built it with 0.0.14-e. If you come from an older version, build it once. Your saves stay.
+
+- **Processor cores (settings, on from the start):** a Wii U has three processor cores. Until now RocsU let them take turns on one core of your device. Now each gets a core of its own, as in Cemu. A game only gets faster by this if it really shares its work between the cores
+- If a game stops, stands still or behaves strangely, set "Processor cores" to "One at a time". That is the old, slower and well tested way
+- **Graphics driver (settings):** the driver is the part of the system that talks to the graphics chip. You can now add another one, like Turnip, as a .zip file. Only for Adreno chips (Snapdragon). RocsU brings none and downloads none: use only a file from someone you trust. It can be faster or slower, or not work at all
+- If a driver does not show pictures, RocsU goes back to the device's own by itself, and tells you
+- The log says which driver was used, and what each of the three cores did
+- The code that opens a driver is libadrenotools by Billy Laws. Thank you!
+
+**Tested:** on Linux, also with an emulated ARM64 processor: a new test program lets three cores fight over the same numbers, locks, messages and timers, and nothing gets lost. Three times the work takes the same time as before (with turns: three times as long). Our own programs also run in this way. In an Android emulator: adding, refusing and leaving a driver, and the graphics test with all cores at once.
+**Not tested:** a real device and a real game. No real driver was ever loaded: that needs a Snapdragon chip. We do not know yet how much faster a game gets.
+
+## 0.0.14-e (build 34)
+
+**The game's own code runs with much less work.** This is the first big speed step for games that are too slow.
+
+**You must build your game again once.** The app asks for it. Your saves stay.
+
+- **What was slow:** RocsU turned the Wii U's instructions into your device's instructions, but each of them read its numbers from memory and wrote the result back. That was right, but far from "native" speed. Now numbers stay inside the processor as long as possible, as in other fast translators
+- Calculations with floats, which games use for everything that moves, gain the most. Turning whole numbers into floats no longer needs the slow way
+- The log now also says how often the slow way is still needed
+
+**Tested:** on Linux with an emulated ARM64 processor: about 200,000 single instructions and 13,000 random programs give exactly the results of our slow, simple interpreter. A test with a lot of matrix maths takes 163 ms and not 542, whole numbers 61 and not 85, a list with small steps 126 and not 130. Your device will give other numbers.
+**Not tested:** a real device and a real game. We do not know yet how many more pictures a second this gives. The transparent coins are not fixed.
+
+## 0.0.14-d (build 33)
+
+**Repairs a mistake of 0.0.14-c: games got stuck at about 30 pictures a second.**
+
+**You do not need to build your games again** if you built them with 0.0.9-d or newer.
+
+- **What went wrong:** 0.0.14-c shows a late picture at once. But after that, a game that waits for the screen waited a whole extra refresh for every picture, and never got back to 60. That was our mistake: the test only tried one way of waiting, and games use three
+- **Now RocsU catches up,** as the Cemu project does it: after a slow picture, the next ones may come sooner, until the lost time is made up. Late pictures are still shown at once
+- **Two things of 0.0.14-c are taken back:** exact rounding in shaders, which was the try for the transparent coins, and a rule for endless numbers in shaders, which "What's new" did not mention and should have. Both cost the graphics chip time, and nobody has seen that they help. So the coins are not fixed yet
+- While you play, preparing new things now uses two threads and not four
+- From this version on, most updates keep the prepared graphics on your device. This one still starts a new list
+
+**Tested:** on Linux, with a program that waits in all three ways. With 20 ms for each picture it gets 49 a second. With quick pictures and a slow one now and then it gets 58, where 0.0.14-c fell to 32.
+**Not tested:** a real device. We found this mistake in our code, and it fits the 29 pictures a second that were seen on an AYN Thor Max, but only the device can show that nothing else is wrong.
+
 ## 0.0.14-c (build 32)
 
 **Heavy scenes: no more sudden fall from 60 to 30 pictures a second.**

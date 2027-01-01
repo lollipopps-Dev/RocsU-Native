@@ -4,13 +4,23 @@
 #include <android/native_window_jni.h>
 #include <android/performance_hint.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <sched.h>
 #include <sys/resource.h>
 #include <unistd.h>
 #define VK_USE_PLATFORM_ANDROID_KHR
+#include <dlfcn.h>
+#include <signal.h>
+#include <string.h>
+#include <ucontext.h>
+#include <unwind.h>
 #include <vulkan/vulkan.h>
+#if defined(__aarch64__)
+#include <adrenotools/driver.h>
+#endif
 #include <atomic>
 #include <functional>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -110,10 +120,57 @@ static void openSound() {  // with soundLock held
   if (r != AAUDIO_OK) fprintf(stderr, "NOTE: no sound: %s\n", AAudio_convertResultToText(r));
 }
 
-// A picture must be ready in 16.7 ms. Android saves battery with slow cores and low speeds, and does not know that three threads work on the same picture.
+// A picture must be ready in 16.7 ms. Android saves battery with slow cores and low speeds, and does not know that several threads work on the same picture.
 static std::mutex busyLock;
 static std::vector<int32_t> busyThreads;
+// A crash: writes into the log where it happened, and leaves the rest to Android. Only names and addresses, no memory of the program.
+static struct sigaction before[NSIG];
+struct Frames { int count = 0; };
+static void place(int n, uintptr_t pc) {
+  Dl_info i{};
+  if (pc && dladdr(reinterpret_cast<void*>(pc), &i) && i.dli_fname) {
+    const char* file = strrchr(i.dli_fname, '/');
+    dprintf(2, "  #%d %s +%zx", n, file ? file + 1 : i.dli_fname, size_t(pc - reinterpret_cast<uintptr_t>(i.dli_fbase)));
+    if (i.dli_sname) dprintf(2, " %s+%zu", i.dli_sname, size_t(pc - reinterpret_cast<uintptr_t>(i.dli_saddr)));
+    dprintf(2, "\n");
+  } else dprintf(2, "  #%d %zx, not in a library: the program's own code, or a wrong jump\n", n, size_t(pc));
+}
+static void crashed(int number, siginfo_t* info, void* context) {
+  static std::atomic<bool> once;
+  if (!once.exchange(true)) {
+    alarm(5);  // if this hangs, the process ends anyway
+    char name[16] = "";
+    pthread_getname_np(pthread_self(), name, sizeof name);
+    dprintf(2, "\nCRASH: signal %d (%s), code %d, address %zx, in the thread \"%s\"\n", number, strsignal(number), info->si_code, size_t(info->si_addr), name);
+#if defined(__aarch64__)
+    const auto& m = static_cast<ucontext_t*>(context)->uc_mcontext;
+    dprintf(2, "  here, and who called it:\n");
+    place(0, m.pc); place(1, m.regs[30]);
+#else
+    (void)context;
+#endif
+    dprintf(2, "  the way there (the first ones are this report itself):\n");
+    Frames all;
+    _Unwind_Backtrace([](_Unwind_Context* c, void* a) {
+      Frames& f = *static_cast<Frames*>(a);
+      if (const uintptr_t pc = _Unwind_GetIP(c)) place(f.count, pc);
+      return ++f.count < 28 ? _URC_NO_REASON : _URC_END_OF_STACK;
+    }, &all);
+    alarm(0);
+  }
+  sigaction(number, &before[number], nullptr);  // Android's own report comes next: the same fault again, or the same signal
+  if (info->si_code <= 0) raise(number);
+}
+static void watchCrashes() {
+  struct sigaction a{};
+  a.sa_sigaction = crashed;
+  a.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  for (int n : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP}) sigaction(n, &a, &before[n]);
+}
+
 static void busyThread() {  // called by each of them when it begins
+  static const char* const NAMES[] = {"game core 1", "reads drawings", "tells the chip", "game core 0", "game core 2"};  // for reports of a crash
+  if (rocsu::Timing::lane >= 0 && rocsu::Timing::lane < int(std::size(NAMES))) pthread_setname_np(pthread_self(), NAMES[rocsu::Timing::lane]);
   const int32_t id = gettid();
   unsigned speed[64] = {}, slowest = ~0u, fastest = 0;
   const int cores = std::min<int>(64, int(sysconf(_SC_NPROCESSORS_CONF)));
@@ -132,7 +189,7 @@ static void busyThread() {  // called by each of them when it begins
   busyThreads.push_back(id);
   if (busyThreads.size() == 1) fprintf(stderr, "cores: %d, up to %u MHz. The game uses the %d faster ones: %s. It goes before other work: %s\n", cores, fastest / 1000, good, chosen ? "yes" : "no", first ? "yes" : "no");
 }
-static void tellAndroid() {  // after every picture: how long the busiest of the three worked. Then Android chooses the speed of the cores for that
+static void tellAndroid() {  // after every picture: how long the busiest of them worked. Then Android chooses the speed of the cores for that
   static APerformanceHintSession* session;
   static size_t known;
   static uint64_t before[rocsu::Timing::LANES];
@@ -158,6 +215,26 @@ static void tellAndroid() {  // after every picture: how long the busiest of the
   if (session && ++pictures > 2 && ns > 0) APerformanceHint_reportActualWorkDuration(session, ns);
 }
 
+// Android's Vulkan with another driver than the device's. The file must be in our own folder: Android loads no code from the SD card.
+static void* openDriver(const std::string& file, std::string& why) {
+#if defined(__aarch64__)
+  Dl_info me{};
+  if (!dladdr(reinterpret_cast<void*>(openDriver), &me) || !me.dli_fname) { why = "our own folder was not found"; return nullptr; }
+  const std::string own = me.dli_fname, hooks = own.substr(0, own.rfind('/') + 1);  // where Android unpacked our libraries
+  const size_t name = file.rfind('/') + 1;
+  void* tools = dlopen((hooks + "libadrenotools.so").c_str(), RTLD_NOW);
+  const auto open = tools ? reinterpret_cast<decltype(&adrenotools_open_libvulkan)>(dlsym(tools, "adrenotools_open_libvulkan")) : nullptr;
+  if (!open) { const char* e = dlerror(); why = e ? e : "a part of RocsU is missing"; return nullptr; }
+  void* library = open(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, nullptr, hooks.c_str(), file.substr(0, name).c_str(), file.c_str() + name, nullptr, nullptr);
+  if (!library) { const char* e = dlerror(); why = e ? e : "Android does not let us load it"; }
+  return library;
+#else
+  (void)file;
+  why = "only for ARM64 devices with an Adreno graphics chip";
+  return nullptr;
+#endif
+}
+
 static uint64_t surfaceFor(void* instance, void* find) {
   VkInstance vk = static_cast<VkInstance>(instance);
   auto make = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(reinterpret_cast<PFN_vkGetInstanceProcAddr>(find)(vk, "vkCreateAndroidSurfaceKHR"));
@@ -176,6 +253,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* en
   if (int f = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0600); f >= 0) { dup2(f, 1); dup2(f, 2); close(f); }
   env->ReleaseStringUTFChars(text, path);
   setvbuf(stdout, nullptr, _IOLBF, 1024);
+  watchCrashes();
   std::vector<std::string> command{"rocsu"};
   for (jsize k = 0; k < env->GetArrayLength(words); k++) {
     auto word = static_cast<jstring>(env->GetObjectArrayElement(words, k));
@@ -194,6 +272,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* en
   { std::lock_guard hold(windowLock); if (!windowNumber++) window = ANativeWindow_fromSurface(env, surface); }
   rocsu::Host host;
   host.pad = &pad;
+  host.openDriver = openDriver;
   rocsu::Timing::begins = busyThread;
   host.pictureDone = tellAndroid;
   host.speaker = &speaker;

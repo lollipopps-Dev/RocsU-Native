@@ -34,7 +34,9 @@ static void singles(uint8_t* mem, uint32_t per, size_t part, size_t parts) {
     for (int j = 0; j < 8; j++) wr32(mem, TEXT + k * SLOT + 4 * j, w[j]);
   }
   Program p;
-  Translation t = translate(mem, TEXT, n * SLOT);
+  std::vector<uint32_t> entries;
+  for (const Case& c : all) entries.push_back(c.addr);
+  Translation t = translate(mem, TEXT, n * SLOT, {}, REACH, entries);
   CHECK(t.unknown.empty());
   if (std::string e = p.load(std::move(t)); !e.empty()) { printf("%s\n", e.c_str()); exit(1); }
   std::map<Op, int> bad;
@@ -91,7 +93,7 @@ static void programs(uint8_t* mem, uint32_t count, size_t reach) {
         if (rnd.pick(12) == 0) text.push_back(info(Op::B).match | 5);  // call the next instruction
       }
     };
-    body(4 + rnd.pick(8));
+    body(4 + rnd.pick(rnd.pick(4) ? 8 : 60));  // long ones need more registers than this machine has
     text.push_back(info(Op::ADDI).match | 6 << 21 | (1 + rnd.pick(5)));  // li r6, n
     text.push_back(0x7CC903A6);                                          // mtctr r6
     uint32_t loop = uint32_t(text.size());
@@ -103,7 +105,7 @@ static void programs(uint8_t* mem, uint32_t count, size_t reach) {
   }
   for (size_t k = 0; k < text.size(); k++) wr32(mem, TEXT + uint32_t(k) * 4, text[k]);
   Program p;
-  Translation t = translate(mem, TEXT, uint32_t(text.size()) * 4, {}, reach);
+  Translation t = translate(mem, TEXT, uint32_t(text.size()) * 4, {}, reach, reach == REACH ? entry : std::vector<uint32_t>());  // without them, the interpreter must find the way
   CHECK_EQ(t.relays > 100, reach != REACH);
   // Also prove that saving and loading changes nothing.
   uint8_t id[32] = {1, 2, 3};

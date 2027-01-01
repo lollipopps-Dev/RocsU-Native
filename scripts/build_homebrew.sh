@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds tests/homebrew into <out>: hello.rpx, hello.expected (the same program's output on QEMU), cancel.rpx, cancel-large.rpx, gaps.rpx, system.rpx, sound.rpx, late.rpx, stream.rpx, mix.rpx, triangle.rpx, cube.rpx, textured.rpx, states.rpx, pad.rpx, boot.rpx.
+# Builds tests/homebrew into <out>: hello.rpx, hello.expected (the same program's output on QEMU), cancel.rpx, cancel-large.rpx, gaps.rpx, system.rpx, sound.rpx, late.rpx, stream.rpx, mix.rpx, triangle.rpx, cube.rpx, textured.rpx, states.rpx, pad.rpx, cores.rpx, tls.rpx, boot.rpx.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd); out=$1; hb=$root/tests/homebrew
 mkdir -p "$out"; cd "$out"
@@ -46,8 +46,21 @@ program triangle.c triangle; program triangle.c triangle-wrong -DWRONG; program 
 program cube.c cube; program cube.c cube-wrong -DWRONG; program cube.c cube-later -DLATER
 program textured.c textured; program textured.c textured-wrong -DWRONG; program textured.c heavy -DHEAVY
 program states.c states; program states.c states-wrong -DWRONG; program states.c states-leaveout -DLEAVEOUT
-program sound.c sound; program late.c late; program stream.c stream; program mix.c mix; program pad.c pad
+program cores.c cores; program tls.c tls; program sound.c sound; program late.c late; program stream.c stream; program mix.c mix; program pad.c pad
 program boot.c boot; program boot.c boot-stuck -DSTUCK; program boot.c boot-early -DEARLY; program boot.c boot-busy -DBUSY
+# elf2rpl drops the mark on the sections with thread-local variables, which the games' own tools set.
+python3 -I - tls.rpx <<'END'
+import struct, sys
+f = open(sys.argv[1], "r+b"); d = bytearray(f.read())
+at, = struct.unpack_from(">I", d, 32); size, count = struct.unpack_from(">HH", d, 46)
+heads = [struct.unpack_from(">10I", d, at + n * size) for n in range(count)]
+marked = 0
+for n, h in enumerate(heads):
+    if h[2] & 2 and h[8] == 64 and h[1] == 1 and 0x10000000 < h[3] < 0xC0000000 or h[1] == 8 and h[5] == 40:
+        struct.pack_into(">I", d, at + n * size + 8, h[2] | 0x04000000); marked += 1
+assert marked == 2, marked
+f.seek(0); f.write(d)
+END
 "$root/build/wut-tools/readrpl" -a hello.rpx > hello.readrpl
 powerpc-linux-gnu-gcc $flags -DON_QEMU -static -no-pie "$hb/hello.c" -o hello.linux
 qemu-ppc -cpu 750cl_v2.0 hello.linux > hello.expected

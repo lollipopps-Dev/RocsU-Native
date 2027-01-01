@@ -110,7 +110,8 @@ void setFrom(System& o, Thread& t, uint32_t first, uint32_t at, uint32_t count) 
 
 uint64_t vsync(uint64_t n) { return n * TICKS_PER_SECOND * 1001 / 60000; }  // 59.94 pictures in a second
 // A console shows a picture that comes a little too late only at the next 60th of a second, so a game that needs 18 ms falls to 30 pictures. Our screen
-// shows it at once and counts on from there, as screens with a changing speed do. So 18 ms are 55 pictures. In time, everything is as on a console.
+// shows it at once. The beat moves by the time that was lost, but at most one picture stays owed: the next ones may come sooner until that is made up.
+// So one slow picture does not make the program slower for good. In time, everything is as on a console.
 uint64_t vsyncAfter(System& o, uint64_t time) {
   const uint64_t beat = o.gx2 ? o.gx2->beat : 0, past = time > beat ? time - beat : 0;
   uint64_t n = past * 60000 / 1001 / TICKS_PER_SECOND;
@@ -144,16 +145,23 @@ void swap(System& o, Thread& t) {
   if (!g.display[t.core].at) flush(o);
   g.swaps++;
   if (!g.swapInterval) return g.pending.push_back({o.now(), g.submitted()});
-  const uint64_t now = o.now(), before = g.pending.empty() ? g.lastFlip : g.pending.back().at;
+  const uint64_t now = o.now(), length = vsync(g.swapInterval), due = g.due + length;  // when it should be there
   uint64_t at;
-  if (before && now > before + vsync(g.swapInterval)) at = g.beat = now, g.lateFlips++;
-  else {
+  if (g.due && now > due) {
+    at = now;
+    g.due = g.beat = std::max(due, now - vsync(1));
+    g.lateFlips++;
+  } else {
     at = vsyncAfter(o, now);
-    if (before) while (at < before + vsync(g.swapInterval) - 2) at = vsyncAfter(o, at);
+    if (g.due) while (at < due - 2) at = vsyncAfter(o, at);
+    g.due = at;
   }
   g.pending.push_back({at, g.submitted()});
 }
-void waitForVsync(System& o, Thread& t) { o.wait(t, 0, "the screen", false, vsyncAfter(o, o.now())); }
+void waitForVsync(System& o, Thread& t) {
+  if (o.gx2) if (uint32_t& seen = o.gx2->lateSeen[t.addr]; seen != o.gx2->lateFlips) { seen = o.gx2->lateFlips; return; }  // the screen has just shown a late picture: that is what it waits for
+  o.wait(t, 0, "the screen", false, vsyncAfter(o, o.now()));
+}
 void waitForFlip(System& o, Thread& t) {
   if (!ready(o)) return;
   Graphics& g = *o.gx2;

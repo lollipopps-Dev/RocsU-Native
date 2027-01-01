@@ -48,9 +48,14 @@ It has two jobs: a **reference** to compare translated code against, and a **saf
 could not find ahead of time (for example, a jump whose target is only known while playing). Every use is
 logged, so we can measure how much the "once" in "translate once" really covers.
 
-Today the translator covers *every* instruction in the program's code, and a jump may land on any of them. So we do
-not need to find functions or jump tables first (compilers store some tables as distances, which are hard to spot).
-The price is speed: nothing can stay in a register between instructions. Faster code will need to know more.
+The translator covers *every* instruction in the program's code. The code falls into blocks. A block starts where a jump may land: a direct jump's target,
+the place after a call or an unconditional jump, and everything that the program's relocations point to. Within a block, the program's registers stay in
+registers of the device, floats in single precision if they fit exactly. They go back to memory (`State`) before the block can be left, so the system
+functions and the interpreter always find them there. If a jump lands inside a block after all (compilers store some jump tables as distances, which are hard to
+spot), the interpreter goes on to the next block, and the log counts it. Until 0.0.14-d, every register went to memory after every instruction.
+
+**Thread-local variables:** some games have variables of which every thread gets its own copy. The program says where they are with two numbers (relocations 68 and 78),
+and asks `__tls_get_addr` for the address. Every thread gets its copy when it is created (`System::create`), so that asking needs no lock. Cemu makes it at the first question. Only the program's own variables work, not those of another library.
 
 ### 3. Memory
 Wii U addresses are 32-bit. We reserve a 4 GB range of address space (reserved, not used RAM) and add each
@@ -95,16 +100,28 @@ own libraries, but needs a system dump and decrypted firmware. We will not requi
 The Wii U has three CPU cores with its own thread rules. We start with strict, predictable scheduling and loosen
 it only when measured.
 
-How it works now: one host thread plays all three cores. The cores take turns. A turn ends at a system function, or after
+There are two ways (`System` in `core/os/system.cpp`):
+
+**In turns** (the tests, and a setting in the app): one host thread plays all three cores. A turn ends at a system function, or after
 10,000 jumps back in the translated code: a loop may wait for another thread without calling the system. The jumps are counted in a host register
 (one more instruction for each jump back), not with a clock, so a run can be repeated exactly. Tests pass `shuffle=<number>` to get another order. The program's files are two places, `/vol/content` (read only) and
 `/vol/save`; paths cannot leave them. Timer functions of the program run on a thread of their own.
+
+**At once** (`at-once`, on in the app): one host thread for each core. The translated code runs freely. System functions run one at a time, under one lock (`enter` and `leave`); the few
+that touch nothing shared, such as `memcpy` and `OSGetTime`, are marked `quick` and need no lock. A core without work sleeps until `news()` tells it that a thread became ready or a time was
+moved. `OSSuspendThread` waits until the other core has really stopped (`settle`). Such a run cannot be repeated exactly, so a rare fault is looked for with turns and `shuffle` first.
+Ordinary reads and writes get no extra waits for the other cores, as in Cemu's ARM64 translator; the program's own `sync` and `lwarx`/`stwcx.` are translated exactly.
 
 ### 7. Graphics
 - **Late pictures:** the console's screen refreshes 59.94 times a second, and a late picture waits for the next time. Ours is shown at once, and the beat starts again from it (`vsyncAfter` in `core/os/gx2.cpp`). Pictures in time keep the console's beat
 - `core/os/gx2.cpp`: GX2 functions write the same kind of command packets as the console into a list. `runtime/gfx/gpu.cpp` reads that
   list, keeps the chip's registers and describes each draw; `runtime/gfx/vulkan.cpp` draws it. So display lists work by themselves, and a
   second "renderer" that only writes down the draws lets ARM64 and PC be compared without a graphics chip.
+- **Another graphics driver:** the user can add a `.zip` with one (`Drivers.java`). It is unpacked into the app's private files; only names without folders, `.so` files and `meta.json` are taken.
+  `third_party/libadrenotools` then opens Android's Vulkan with it, and `VulkanOptions::library` hands that to the renderer. That library is only loaded when a driver was chosen, because it changes the
+  rules of Android's program loader. If the driver cannot be opened or started, the device's own is used, with a NOTE. A file (`driver-tried`) stays until pictures were shown; if it is still there, the app goes back to the device's own.
+  Turnip can be tried on a PC without the chip: build Mesa with `-Dvulkan-drivers=freedreno -Dtools=drm-shim`, then run with its `libfreedreno_noop_drm_shim.so` preloaded and `FD_GPU_ID=740`. It prepares shaders and commands, but draws nothing.
+- **Crashes:** `app.cpp` (`crashed`) writes the signal, the thread's name and the places in the libraries into the log, then leaves the rest to Android. `Crash.java` adds what Android knows. Neither writes memory or registers: those can be parts of a game.
 - The program and the graphics run at the same time. The program's thread only writes commands and hands them over as numbered lists (`Graphics::submit`); the graphics thread carries them out in order.
   A finished picture counts as shown only when its list is done, and `GX2DrawDone` waits for its list, so a program never sees memory change too early. News about changed memory (`System::touched`) waits in the same lists.
   A program can be at most two pictures ahead.
@@ -160,6 +177,10 @@ Keys are never needed or read.
 stands still (`System::pause`). While it rests, or runs, the window may go away and come back (`VulkanRenderer::newWindow`): that is how the screens change places, and how the user can leave the app for a moment.
 Filters and the speed display are Android layers on top of the picture. They are not part of the game's picture.
 
+**Frontends** (`Frontends.java`, `Launch.java`): a frontend lists files, so every built game gets a small text file in the folder RocsU-Games: our name, and the game's SHA-256. ES-DE and iisu
+get an entry in their own lists, after a copy was kept; Daijisho and Cocoon import one JSON file. All of them start the activity `Launch` with a file's path or address. It has no intent filter, because
+Android 15 compares a request with the filter and refuses what does not match. It passes the game on to the lobby, which can only start what is on its shelf and built.
+
 The app asks GitHub for the newest release when it opens (at most once an hour) and compares build numbers. The release notes
 must therefore contain "(build N)"; `scripts/release.py` writes it. The download must match the size and SHA-256 that GitHub gives,
 and be this app with a higher build number. Android then asks the user, and only accepts our signature. This is the only use of the internet.
@@ -195,6 +216,7 @@ So we measure Cemu first (step 0.0.0) and choose the second game from the first 
 | [rpxrecomp](https://github.com/sunryze-git/rpxrecomp) | GPL-2.0-or-later | **Closest to us**: a Wii U recompiler for Linux PCs. It lists 3 of 7 games reaching gameplay; Captain Toad is not listed | Yes (used under version 3), with notices |
 | [WatermelonU](https://github.com/SapphireRhodonite/Cemu) | MPL-2.0 (Cemu fork) | Cemu on Android with dual screen; ARM64 fixes | Yes, as for Cemu |
 | [wut](https://github.com/devkitPro/wut) | zlib | Community-made headers naming Cafe OS functions; toolkit for homebrew | Yes |
+| [libadrenotools](https://github.com/bylaws/libadrenotools), with [linkernsbypass](https://github.com/bylaws/liblinkernsbypass) | BSD-2-Clause; its `kgsl.h` has another license | Opens a graphics driver that the user picked | Yes (approved by the user on 2026-12-31), without `kgsl.h` |
 | [CafeRecomp](https://github.com/hardkiller2565123123/CafeRecomp) | Mixed: MPL-2.0 and GPL-3.0 parts | Another PC Wii U recompiler | Reference only for now |
 | [nWiiURecomp](https://github.com/BlackLineInteractive/nWiiURecomp) | **None usable**: its LICENSE file only says "404: Not Found" | Another PC Wii U recompiler | **No** |
 

@@ -3,6 +3,7 @@
 #include <atomic>
 #include <bit>
 #include <dlfcn.h>
+#include <pthread.h>
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -155,7 +156,7 @@ class Vulkan final : public VulkanRenderer {
   void remember();
   std::string prepare(const Draw& d, Way& p);
   void prepareNow(const Draw& d, Way& p);
-  void prepareLater();
+  void prepareLater(bool always);
   bool comesAgain(const Draw& d);
   void openKept();
   std::string setLayout(uint32_t stage, const Shader& s, VkDescriptorSetLayout& out);
@@ -197,7 +198,6 @@ class Vulkan final : public VulkanRenderer {
   bool packed_ = false, mirrorsOnce_ = false;       // BC formats, and one way of reading outside of a texture
   bool clampsDepth_ = false, limitsOffset_ = false, largePoints_ = false, separateMixing_ = false;
   uint32_t mostColors_ = 4;
-  bool keepsEndless_ = false;                       // numbers that are endless or not a number stay so, as on the console
   std::map<uint64_t, Image> textures_;              // by Texture::id
   std::map<std::string, VkSampler> samplers_;
   std::vector<VkDescriptorImageInfo> looks_;        // of the draw that is being recorded
@@ -224,7 +224,7 @@ class Vulkan final : public VulkanRenderer {
   std::multimap<std::pair<uint32_t, VkDeviceSize>, Memory> spare_;  // by kind and size. Asking the driver for memory can take milliseconds
   VkDeviceSize spareSize_ = 0;
   void release(Memory& m);
-  std::string keep_;                                // see VulkanOptions
+  std::string keep_, keptData_;                     // see VulkanOptions; and the file with the driver's own data
   VkPipelineCache kept_ = VK_NULL_HANDLE;
   std::atomic<uint32_t> newWays_{0};                // made since the start
   uint32_t seenWays_ = 0, savedWays_ = 0, quiet_ = 0;  // only for save()
@@ -265,6 +265,7 @@ std::string Vulkan::check(VkResult r, const char* what) {
 #define TRY(x) do { if (std::string e_ = (x); !e_.empty()) return e_; } while (0)
 
 std::string Vulkan::start(const VulkanOptions& options) {
+  library_ = options.library;
   for (const char* n : {"libvulkan.so.1", "libvulkan.so"}) if (!library_) library_ = dlopen(n, RTLD_NOW | RTLD_LOCAL);
   if (library_) vk.GetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(library_, "vkGetInstanceProcAddr"));
   if (!vk.GetInstanceProcAddr) return "this device has no Vulkan graphics";
@@ -337,8 +338,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
     VkPhysicalDeviceVulkan12Properties p12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
     VkPhysicalDeviceProperties2 more{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p12, {}};
     vk.GetPhysicalDeviceProperties2(c, &more);
-    about_ = std::string(p.deviceName) + ", Vulkan " + version + ", driver " + std::to_string(p.driverVersion) + (p12.shaderSignedZeroInfNanPreserveFloat32 ? ", can keep endless numbers" : ", cannot keep endless numbers") + ", " + std::to_string(2 * movingLimit_) + " moving blocks" + (packed_ ? "" : ", no packed textures (BC)");
-    keepsEndless_ = p12.shaderSignedZeroInfNanPreserveFloat32;
+    about_ = std::string(p.deviceName) + ", Vulkan " + version + ", driver " + p12.driverName + " " + p12.driverInfo + " (" + std::to_string(p.driverVersion) + ")" + (p12.shaderSignedZeroInfNanPreserveFloat32 ? ", can keep endless numbers" : ", cannot keep endless numbers") + ", " + std::to_string(2 * movingLimit_) + " moving blocks" + (packed_ ? "" : ", no packed textures (BC)");
     break;
   }
   if (!chip_) return "graphics: " + why;
@@ -381,10 +381,11 @@ std::string Vulkan::start(const VulkanOptions& options) {
     TRY(check(vk.CreateSemaphore(device_, &s, nullptr, &f.acquired), "making a semaphore"));
   }
   keep_ = options.keep;
+  if (!keep_.empty()) keptData_ = keep_ + (options.library ? ".driver" : "");  // so that the device's own driver finds its data again
   openKept();
   later_ = options.later; slowly_ = options.slowly;
   if (later_ && !keep_.empty()) remember();
-  if (later_) for (int k = 0; k < 4; k++) helpers_.emplace_back([this] { prepareLater(); });
+  if (later_) for (int k = 0; k < 4; k++) helpers_.emplace_back([this, k] { prepareLater(k < 2); });  // two of them only before the program starts: then it needs the cores
   return "";
 }
 
@@ -393,7 +394,7 @@ struct KeptHeader { char name[8]; uint64_t size, print; };
 static uint64_t printOf(const std::vector<uint8_t>& all) { uint64_t h = 0xCBF29CE484222325ull; for (uint8_t b : all) h = (h ^ b) * 0x100000001B3ull; return h; }
 void Vulkan::openKept() {
   std::vector<uint8_t> all;
-  if (std::unique_ptr<FILE, int (*)(FILE*)> f(keep_.empty() ? nullptr : fopen(keep_.c_str(), "rb"), fclose); f) {
+  if (std::unique_ptr<FILE, int (*)(FILE*)> f(keptData_.empty() ? nullptr : fopen(keptData_.c_str(), "rb"), fclose); f) {
     KeptHeader h;
     if (fread(&h, sizeof h, 1, f.get()) == 1 && !memcmp(h.name, "ROCSUGP1", 8) && h.size < 512u << 20) {
       all.resize(size_t(h.size));
@@ -420,7 +421,7 @@ void Vulkan::save(bool end) {
   FILE* f = fopen(part.c_str(), "wb");
   if (!f) return;
   const bool good = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(all.data(), 1, all.size(), f) == all.size();
-  if (fclose(f) || !good || rename(part.c_str(), keep_.c_str())) remove(part.c_str());
+  if (fclose(f) || !good || rename(part.c_str(), keptData_.c_str())) remove(part.c_str());
 }
 
 Vulkan::~Vulkan() {
@@ -925,28 +926,6 @@ void Vulkan::forget(uint64_t texture) {
   textures_.erase(i);
 }
 
-// Asks the chip to keep endless numbers and "not a number". Without that, it may calculate as if they never came, and a shader that counts on them goes wrong.
-std::vector<uint32_t> keepEndless(const std::vector<uint32_t>& code) {
-  std::vector<uint32_t> o(code.begin(), code.begin() + 5);
-  enum { Capability = 17, Extension = 10, EntryPoint = 15, ExecutionMode = 16, SignedZeroInfNanPreserve = 4466, MODE = 4461 };
-  uint32_t main = 0;
-  bool asked = false, told = false;
-  for (size_t at = 5; at < code.size(); at += code[at] >> 16) {
-    const uint32_t op = code[at] & 0xFFFF;
-    if (!asked && op != Capability) {
-      asked = true;
-      o.insert(o.end(), {2 << 16 | Capability, SignedZeroInfNanPreserve});
-      uint32_t name[7]{};
-      memcpy(name, "SPV_KHR_float_controls", 22);
-      o.push_back(7 << 16 | Extension); o.insert(o.end(), name, name + 6);
-    }
-    if (op == EntryPoint) main = code[at + 2];
-    else if (main && !told) { told = true; o.insert(o.end(), {4 << 16 | ExecutionMode, main, MODE, 32}); }
-    o.insert(o.end(), code.begin() + at, code.begin() + at + (code[at] >> 16));
-  }
-  return o;
-}
-
 VkFormat vertexFormat(const Attribute& a) {
   static constexpr VkFormat ALL[3][3][5] = {  // 8, 16, 32 bits; 1, 2, 4 parts; Unorm, Snorm, Uint, Sint, Float
     {{VK_FORMAT_R8_UNORM, VK_FORMAT_R8_SNORM, VK_FORMAT_R8_UINT, VK_FORMAT_R8_SINT, VK_FORMAT_UNDEFINED},
@@ -962,6 +941,7 @@ VkFormat vertexFormat(const Attribute& a) {
   return ALL[a.bits / 16][a.parts / 2][a.kind];
 }
 
+// REMEMBERED: CMake looks for this word and the next one. If something between them changes, what older versions remembered is not used.
 // What belongs to a way of drawing, and nothing else.
 template <class Do, class D> void eachPart(Do& with, D& d) {
   with(d.primitive); with(d.attributes); with(d.stride); with(d.instanceStride); with(d.depth.pixels);
@@ -1030,6 +1010,7 @@ void Vulkan::remember() {
   untried_ = made.remembered = uint32_t(orders_.size());
   if (!untried_) notes_.trust();
 }
+// REMEMBERED
 std::string Vulkan::keyOf(const Draw& d) {
   std::string key;
   auto add = [&](const auto& v) { key.append(reinterpret_cast<const char*>(&v), sizeof v); };
@@ -1081,11 +1062,15 @@ void Vulkan::prepareNow(const Draw& d, Way& p) {
   if (p.remembered) { made.early++; if (!--untried_) notes_.trust(); }
 }
 // A thread of its own. Only prepare() and what it uses may be touched here.
-void Vulkan::prepareLater() {
+void Vulkan::prepareLater(bool always) {
+#if defined(__linux__)
+  pthread_setname_np(pthread_self(), "preparing");  // for reports of a crash
+#endif
   for (;;) {
     std::unique_lock hold(ordering_);
     ordered_.wait(hold, [this] { return stop_ || !orders_.empty(); });
     if (stop_) return;
+    if (!always && started) return hold.unlock(), ordered_.notify_one();
     Order o = std::move(orders_.front());
     orders_.pop_front();
     hold.unlock();
@@ -1111,9 +1096,8 @@ std::string Vulkan::prepare(const Draw& d, Way& p) {
   for (int k = 0; k < 2; k++) {
     VkShaderModuleCreateInfo m{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     const std::vector<uint32_t>& code = (k ? d.pixelShader : d.vertexShader)->code;
-    const std::vector<uint32_t> strict = keepsEndless_ ? keepEndless(code) : code;
-    m.codeSize = 4 * strict.size();
-    m.pCode = strict.data();
+    m.codeSize = 4 * code.size();
+    m.pCode = code.data();
     TRY(check(vk.CreateShaderModule(device_, &m, nullptr, &modules[k]), "loading a shader"));
     stages[k] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, k ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT, modules[k], "main", nullptr};
   }
