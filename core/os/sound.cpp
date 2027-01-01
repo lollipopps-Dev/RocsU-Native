@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 #include "system.h"
 
 namespace rocsu {
@@ -241,6 +242,7 @@ void startPiece(System& o) {
     if (!s.bus[d][b]) continue;
     s.calls.push_back({s.bus[d][b], s.pointers, s.busValue[d][b], s.busInfo[d > 0], d < 2 ? effect(s, d, 1 - s.turn, b) : s.silence});
   }
+  if (s.firstOfPiece) s.calls.push_back({s.firstOfPiece, 0, 0, 0});
   for (uint32_t f : s.everyPiece) s.calls.push_back({f, 0, 0, 0});
   s.calls.push_back({0, MERGE, 0, 0});
   for (uint32_t d = 0; d < 2; d++) if (s.lastMix[d]) s.calls.push_back({s.lastMix[d], s.finalMix[d], 0, 0, s.ready + 4 * LOUD * 6 * d});
@@ -322,7 +324,7 @@ void quit(System& o, Thread&) {
   if (!o.sound || !o.sound->on) return;
   Sound& s = *o.sound;
   s.on = false;
-  s.free.clear(); s.users.clear(); s.everyPiece.clear();
+  s.free.clear(); s.users.clear(); s.everyPiece.clear(); s.firstOfPiece = 0;
   for (auto& u : s.used) u.clear();
   for (auto& f : s.lastMix) f = 0;
   for (auto& d : s.bus) for (uint32_t& f : d) f = 0;
@@ -330,11 +332,11 @@ void quit(System& o, Thread&) {
 
 // --- voices ----------------------------------------------------------------------------------------
 
-void give(System& o, uint32_t n, uint32_t priority, uint32_t function, uint32_t value) {
+void give(System& o, uint32_t n, uint32_t priority, uint32_t function, uint32_t value, bool simple) {  // simple: its function does not want to know the value or the reason
   Sound& s = *o.sound;
   clean(o, n);
   const uint32_t at = s.at + VOICE_SIZE * n;
-  o.w32(at + PRIORITY, priority); o.w32(at + CALLBACK_EX, function); o.w32(at + VALUE, value);
+  o.w32(at + PRIORITY, priority); o.w32(at + (simple ? CALLBACK : CALLBACK_EX), function); o.w32(at + VALUE, value);
   s.used[priority].push_front(n);
 }
 // The program hears that a sound loses its voice, then another one gets it.
@@ -349,12 +351,12 @@ void nextDrop(System& o, Thread& t) {
   }
   std::erase(s.free, d.voice);
   for (auto& u : s.used) std::erase(u, d.voice);
-  give(o, d.voice, d.priority, d.function, d.value);
+  give(o, d.voice, d.priority, d.function, d.value, d.simple);
   answer(t, s.at + VOICE_SIZE * d.voice);
   t.s.pc = d.back;
   s.drops.erase(t.addr);
 }
-void acquire(System& o, Thread& t) {
+template <bool SIMPLE> void acquire(System& o, Thread& t) {
   Sound* s = sound(o);
   if (!s) return;
   const uint32_t priority = arg(t, 0);
@@ -362,14 +364,14 @@ void acquire(System& o, Thread& t) {
   if (!s->free.empty()) {
     const uint32_t n = s->free.back();
     s->free.pop_back();
-    give(o, n, priority, arg(t, 1), arg(t, 2));
+    give(o, n, priority, arg(t, 1), arg(t, 2), SIMPLE);
     return answer(t, s->at + VOICE_SIZE * n);
   }
   uint32_t lower = 1;
   while (lower < priority && s->used[lower].empty()) lower++;
   if (lower >= priority) return answer(t, 0);  // all of them are more important
   const uint32_t n = s->used[lower].back(), at = s->at + VOICE_SIZE * n;
-  Sound::Drop& d = s->drops[t.addr] = {n, t.s.lr, priority, arg(t, 1), arg(t, 2), {}};
+  Sound::Drop& d = s->drops[t.addr] = {n, t.s.lr, priority, arg(t, 1), arg(t, 2), SIMPLE, {}};
   if (o.r32(at + STATE)) o.w32(at + DEPOP, 1);
   o.w32(at + REASON, 0);
   if (const uint32_t f = o.r32(at + CALLBACK)) d.left.push_back({f, at, 0, 0});
@@ -424,6 +426,20 @@ template <uint32_t Sound::Play::*WHICH, uint32_t NAME> void setOffset(System& o,
   rebase(v->asked, arg(t, 2));
   v->asked.*WHICH = arg(t, 1);
   placeChanged(o, t, *v, NAME);
+}
+// The same without another start.
+template <uint32_t Sound::Play::*WHICH, uint32_t NAME> void setOffsetHere(System& o, Thread& t) {
+  Sound::Voice* v = voice(o, arg(t, 0));
+  if (!v) return;
+  v->asked.*WHICH = arg(t, 1);
+  placeChanged(o, t, *v, NAME);
+}
+// Only counts from another start. The sound itself stays where it is.
+void setStart(System& o, Thread& t) { if (Sound::Voice* v = voice(o, arg(t, 0))) { rebase(v->asked, arg(t, 1)); writePlace(o, arg(t, 0) + PLACE, v->asked); } }
+void checkOffsets(System& o, Thread& t) {  // the sound chip cannot cross these borders in memory
+  const uint32_t at = arg(t, 0), format = rd16(o.mem, at);
+  auto part = [&](uint32_t which) { const uint32_t n = o.r32(at + which); return (o.r32(at + 16) + (format == PCM16 ? 2 * n : format == ADPCM ? n / 2 : n)) >> 29; };
+  answer(t, part(4) == part(8) && part(4) == part(12));
 }
 void currentOffset(System& o, Thread& t) { if (Sound::Voice* v = voice(o, arg(t, 0))) { Sound::Play p = v->asked; rebase(p, arg(t, 1)); answer(t, p.at); } }
 void loopCount(System& o, Thread& t) {
@@ -506,6 +522,25 @@ void onlyHeard(System& o, Thread& t) { voice(o, arg(t, 0)); }  // for Wii Remote
 // --- several changes together ----------------------------------------------------------------------
 
 bool inPiece(System& o, Thread& t) { return o.sound->working && t.addr == o.sound->thread; }
+// The same as AXUserBegin and AXUserEnd, for a single voice.
+void voiceBegin(System& o, Thread& t) {
+  Sound::Voice* v = arg(t, 0) ? voice(o, arg(t, 0)) : nullptr;
+  if (!v) return answer(t, uint32_t(-1));
+  if (inPiece(o, t)) return answer(t, uint32_t(-2));
+  if (v->protectedBy && v->protectedBy != t.addr) return answer(t, uint32_t(-1));
+  v->protectedBy = t.addr;
+  answer(t, ++v->holds);
+}
+void voiceEnd(System& o, Thread& t) {
+  Sound::Voice* v = arg(t, 0) ? voice(o, arg(t, 0)) : nullptr;
+  if (!v) return answer(t, uint32_t(-1));
+  if (inPiece(o, t)) return answer(t, uint32_t(-2));
+  if (v->protectedBy != t.addr) return answer(t, uint32_t(v->protectedBy ? -1 : -3));
+  if (v->holds) v->holds--;
+  if (!v->holds && !o.sound->users.count(t.addr)) v->protectedBy = 0;
+  answer(t, v->holds);
+}
+void voiceProtected(System& o, Thread& t) { if (Sound::Voice* v = voice(o, arg(t, 0))) answer(t, v->protectedBy && (inPiece(o, t) || v->protectedBy != t.addr)); }
 void userBegin(System& o, Thread& t) { if (sound(o)) answer(t, inPiece(o, t) ? uint32_t(-2) : ++o.sound->users[t.addr]); }
 void userEnd(System& o, Thread& t) {
   if (!sound(o)) return;
@@ -516,7 +551,7 @@ void userEnd(System& o, Thread& t) {
   const uint32_t left = --u->second;
   if (!left) {
     s.users.erase(u);
-    for (Sound::Voice& v : s.voices) if (v.protectedBy == t.addr) v.protectedBy = 0;
+    for (Sound::Voice& v : s.voices) if (v.protectedBy == t.addr && !v.holds) v.protectedBy = 0;
   }
   answer(t, left);
 }
@@ -536,6 +571,15 @@ void deviceMix(System& o, Thread& t) {
   const uint32_t from = arg(t, 3);
   if (Sound::Tone* n = tone(o, t, device ? Sound::PAD : Sound::TV)) for (uint32_t c = 0; c < CHANNELS[device]; c++) for (uint32_t b = 0; b < 4; b++)
     (device ? n->pad : n->tv)[c][b] = Sound::Level{rd16(o.mem, from + 16 * c + 4 * b), small(o, from + 16 * c + 4 * b + 2)};
+  answer(t, 0);
+}
+// The older functions for two channels: for each effect, left and right.
+template <bool GAMEPAD, uint32_t BUSES> void twoMix(System& o, Thread& t) {
+  Sound::Tone* n = tone(o, t, GAMEPAD ? Sound::PAD : Sound::TV);
+  if (!n) return;
+  const uint32_t from = arg(t, 1);
+  if (GAMEPAD) std::fill(&n->pad[0][0], &n->pad[0][0] + 16, Sound::Level{}); else std::fill(&n->tv[0][0], &n->tv[0][0] + 24, Sound::Level{});
+  for (uint32_t b = 0; b < BUSES; b++) for (uint32_t c = 0; c < 2; c++) (GAMEPAD ? n->pad : n->tv)[c][b] = Sound::Level{rd16(o.mem, from + 8 * b + 4 * c), small(o, from + 8 * b + 4 * c + 2)};
   answer(t, 0);
 }
 void deviceMode(System& o, Thread& t) { if (const uint32_t e = badDevice(arg(t, 0), 0)) return answer(t, e); o.w32(arg(t, 1), 0); answer(t, 0); }  // two channels
@@ -562,6 +606,7 @@ void deviceVolume(System& o, Thread& t) {  // how loud the whole TV or GamePad i
   if (!bad && arg(t, 0) < 2) o.sound->deviceLevel[arg(t, 0) + arg(t, 1)] = arg(t, 2) & 0xFFFF;
   answer(t, bad);
 }
+void setFirst(System& o, Thread& t) { if (sound(o)) answer(t, std::exchange(o.sound->firstOfPiece, arg(t, 0))); }
 void addFunction(System& o, Thread& t) {
   if (!sound(o)) return;
   if (!arg(t, 0)) return answer(t, uint32_t(-17));
@@ -615,8 +660,13 @@ void unpack(System& o, Thread& t) {
 
 const System::Function SOUND_FUNCTIONS[] = {
   {"AXInit", init}, {"AXQuit", quit},
-  {"AXAcquireVoiceEx", acquire}, {"AXFreeVoice", release}, {"AXSetVoicePriority", setPriority}, {"AXSetVoiceState", setState},
+  {"AXIsInit", [](System& o, Thread& t) { answer(t, o.sound && o.sound->on); }}, {"AXAcquireVoice", acquire<true>}, {"AXAcquireVoiceEx", acquire<false>}, {"AXFreeVoice", release}, {"AXSetVoicePriority", setPriority}, {"AXSetVoiceState", setState},
   {"AXSetVoiceOffsets", setOffsets}, {"AXGetVoiceOffsets", getOffsets}, {"AXSetVoiceLoop", setLoop}, {"AXSetVoiceLoopOffsetEx", setOffset<&Sound::Play::loop, Sound::LOOP>}, {"AXSetVoiceEndOffsetEx", setOffset<&Sound::Play::end, Sound::END>},
+  {"AXSetVoiceLoopOffset", setOffsetHere<&Sound::Play::loop, Sound::LOOP>}, {"AXSetVoiceEndOffset", setOffsetHere<&Sound::Play::end, Sound::END>}, {"AXSetVoiceSamplesAddr", setStart}, {"AXCheckVoiceOffsets", checkOffsets},
+  {"AXVoiceBegin", voiceBegin}, {"AXVoiceEnd", voiceEnd}, {"AXVoiceIsProtected", voiceProtected}, {"AXSetVoiceMix", twoMix<false, 4>}, {"AXSetVoiceDRCMix", twoMix<true, 2>},
+  {"AXRegisterFrameCallback", setFirst}, {"AXSetAuxAReturnVolume", [](System& o, Thread& t) { if (sound(o)) o.sound->busLevel[0][0] = arg(t, 0) & 0xFFFF; }},
+  {"AXPrepareEfxData", [](System& o, Thread& t) { o.touched(arg(t, 0), arg(t, 1)); }},
+  {"AXRegisterExceedCallback", nothing, true},  // it would hear that a piece of sound took too long
   {"AXGetVoiceCurrentOffsetEx", currentOffset}, {"AXGetVoiceLoopCount", loopCount}, {"AXSetVoiceSrc", setSource}, {"AXSetVoiceSrcType", setSourceType}, {"AXSetVoiceSrcRatio", setRatio},
   {"AXSetVoiceMixerSelect", setMixer}, {"AXSetVoiceVe", setVolume}, {"AXSetVoiceType", setKind}, {"AXSetVoiceAdpcm", setPacked}, {"AXSetVoiceAdpcmLoop", setPackedLoop}, {"AXSetVoiceDeviceMix", deviceMix},
   {"AXSetVoiceBiquad", setFilter}, {"AXSetVoiceBiquadCoefs", setFilterNumbers}, {"AXSetVoiceLpf", setLow}, {"AXSetVoiceLpfCoefs", setLowNumbers}, {"AXSetVoiceRmtOn", onlyHeard}, {"AXSetVoiceRmtIIR", onlyHeard}, {"AXSetVoiceRmtIIRCoefs", onlyHeard},
@@ -626,7 +676,7 @@ const System::Function SOUND_FUNCTIONS[] = {
   {"AXSetDefaultMixerSelect", [](System& o, Thread& t) { if (!sound(o)) return; o.sound->mixer = arg(t, 0); answer(t, 0); }},
   {"AXComputeLpfCoefs", lowPass}, {"AXDecodeAdpcmData", unpack},
   // They only change how it sounds, or measure the console's sound chip.
-  {"AXSetDeviceCompressor", always<0>, true}, {"AXSetDeviceLinearUpsampler", always<0>, true}, {"AXSetPpcLoadLimit", nothing, true}, {"AXInitProfile", nothing, true}, {"AXGetSwapProfile", always<0>, true},
+  {"AXSetDeviceCompressor", always<0>, true}, {"AXSetDeviceLinearUpsampler", always<0>, true}, {"AXSetDeviceUpsampleStage", always<0>, true}, {"AXSetPpcLoadLimit", nothing, true}, {"AXInitProfile", nothing, true}, {"AXGetSwapProfile", always<0>, true},
   {"AXSetDRCVSMode", always<0>, true}, {"AXSetDRCVSDownmixBalance", always<0>, true}, {"AXSetDRCVSLC", always<0>, true}, {"AXSetDRCVSOutputGain", always<0>, true}, {"AXSetDRCVSSpeakerPosition", always<0>, true}, {"AXSetDRCVSSurroundDepth", always<0>, true},
   {"AXSetDRCVSSurroundLevelGain", always<0>, true}, {"DRCVS_Process", always<0>, true}, {"DRCVS_SetOutputMode", always<0>, true},
   // Sound for Wii Remotes: there are none.
@@ -646,6 +696,12 @@ const System::Function EFFECT_FUNCTIONS[] = {
   }},
   // The chorus leaves the sound as it is.
   {"AXFXChorusExpGetMemSize", always<0x1000>, true}, {"AXFXChorusExpInit", always<1>, true}, {"AXFXChorusExpSettingsUpdate", always<1>, true}, {"AXFXChorusExpShutdown", nothing, true}, {"AXFXChorusExpCallback", nothing, true},
+  // No echo yet. The program mixes its echo to the sound without echo, so the echo alone must be silent.
+  {"AXFXMultiChReverbInit", always<1>, true}, {"AXFXMultiChReverbParametersPreset", always<1>, true}, {"AXFXMultiChReverbSettingsUpdate", always<1>, true}, {"AXFXMultiChReverbShutdown", nothing, true},
+  {"AXFXMultiChReverbCallback", [](System& o, Thread& t) {  // channels, settings, {how many channels, how many samples}
+    const uint32_t channels = std::min(o.r32(arg(t, 2)), 6u), samples = std::min(o.r32(arg(t, 2) + 4), 144u);
+    for (uint32_t c = 0; c < channels; c++) if (const uint32_t at = o.r32(arg(t, 0) + 4 * c); at && o.range(at, 4 * samples)) memset(o.mem + at, 0, 4 * samples);
+  }, true},
   {nullptr, nullptr}};
 
 const System::Function SOUND_HELPERS[] = {{"rocsuNextSound", nextPiece}, {"rocsuNextDrop", nextDrop}, {nullptr, nullptr}};

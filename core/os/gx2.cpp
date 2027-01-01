@@ -666,6 +666,149 @@ void drawDone(System& o, Thread& t) {
   answer(t, 1);
 }
 
+// --- news for the program ---------------------------------------------------------------------------
+
+void onEvent(System& o, Thread& t) {
+  if (!ready(o)) return;
+  if (arg(t, 0) > 4) return o.fail("graphics news that do not exist");
+  Graphics& g = *o.gx2;
+  countFlips(o);
+  if (arg(t, 0) == 2) g.nextBeat = vsyncAfter(o, o.now());
+  if (arg(t, 0) == 3) g.toldFlips = g.flips;
+  g.events[arg(t, 0)] = {arg(t, 1), arg(t, 2)};
+}
+void userTime(System& o, Thread& t) {  // writes a number when the chip has come this far
+  if (arg(t, 4) > 2) return o.fail("a place in the graphics chip that does not exist");
+  put(o, t, {header(OUR_TIME, 4), arg(t, 0), arg(t, 2), arg(t, 3), !arg(t, 5) ? 0 : arg(t, 4) ? 2u : 1u});
+  if (o.gx2 && arg(t, 5)) o.gx2->expects = true;
+}
+
+// How many points of some drawings can be seen? Games use it to leave out what is hidden behind a wall, and for the glow of the sun.
+// The answer is in memory: 8 numbers with 64 bits, little end first. Behind them is a mark while the processor waits for it.
+constexpr uint32_t WAITS = 0x4F435055;  // "OCPU"
+void countPoints(System& o, Thread& t, bool start) {
+  const uint32_t kind = arg(t, 0), to = arg(t, 1);
+  if (kind != 0 && kind != 2) return o.fail("counting something that is not points that can be seen: " + std::to_string(kind));  // 0: for the processor, 2: for the chip
+  if (!o.range(to, 0x40)) return;
+  if (!start) return put(o, t, {header(OUR_COUNTED, 1), to});
+  if (!kind) { memset(o.mem + to, 0, 16); o.w32(to + 32, 0); o.w32(to + 36, WAITS); }
+  put(o, t, {header(OUR_COUNT, 2), to, kind ? 1u : 0u});
+}
+void countedPoints(System& o, Thread& t) {
+  const uint32_t from = arg(t, 0);
+  auto number = [&](uint32_t at) { uint64_t v; memcpy(&v, o.mem + from + at, 8); return v; };
+  answer(t, 0);
+  if ((o.r32(from + 36) == WAITS && !o.r32(from + 32)) || number(0) >> 63 || number(8) >> 63) {
+    if (!o.gx2) return;
+    Graphics& g = *o.gx2;
+    if (g.done(g.asked)) { g.list.insert(g.list.end(), {header(OUR_COUNTS, 1), 0}); flush(o); g.asked = g.submitted(); }  // it may stand still until it has the answer
+    return;
+  }
+  std::atomic_thread_fence(std::memory_order_acquire);
+  wr64(o.mem, arg(t, 1), number(8) - number(0));
+  answer(t, 1);
+}
+
+// --- pictures and buffers that find their own memory -----------------------------------------------
+
+// "GX2R": the library asks a function of the program for memory, or the usual heap. Their flags also say who owns the memory, and if it is in use ("locked").
+constexpr uint32_t OPTIONS = 31u << 19, READ_ONLY = 1u << 22, KEEP_IT = 1u << 23, OURS = 1u << 29, LOCKED = 1u << 30;
+constexpr uint32_t BUFFER_PART = 4, BUFFER_PARTS = 8, BUFFER_AT = 12;
+uint32_t bufferSize(System& o, uint32_t b) { return o.r32(b + BUFFER_PART) * o.r32(b + BUFFER_PARTS); }
+// Calls the program's function. What must be done afterwards is on the thread's stack, as in every program.
+void askForMemory(System& o, Thread& t, uint32_t flags, uint32_t size, uint32_t align, const char* then) {
+  const uint32_t stack = t.s.gpr[1] - 32;
+  o.w32(stack, t.s.gpr[1]); o.w32(stack + 8, t.s.lr); o.w32(stack + 12, arg(t, 0));
+  t.s.gpr[1] = stack;
+  const bool own = o.graphicsMemory[0];
+  t.s.gpr[5] = align;
+  if (own) o.call(t, o.graphicsMemory[0], flags, size, then); else o.call(t, o.functionAddress("coreinit", "rocsuDefaultAllocEx"), size, align, then);
+}
+uint32_t backFromMemory(System& o, Thread& t) {  // returns what it was for. The answer, the memory, is still in its place
+  const uint32_t stack = t.s.gpr[1], what = o.r32(stack + 12);
+  t.s.lr = o.r32(stack + 8);
+  t.s.gpr[1] = stack + 32;
+  return what;
+}
+void giveBack(System& o, Thread& t, uint32_t flags, uint32_t memory) {  // it goes on at the program's function, which then returns to the caller
+  const uint32_t own = o.graphicsMemory[1];
+  t.s.gpr[3] = own ? flags : memory; t.s.gpr[4] = memory;
+  t.s.pc = own ? own : o.functionAddress("coreinit", "rocsuDefaultFree");
+}
+void makeSurface(System& o, Thread& t) {
+  const uint32_t s = arg(t, 0), flags = (arg(t, 1) & ~LOCKED) | OURS;
+  o.w32(s + USE, flags);
+  surfaceSize(o, t);
+  askForMemory(o, t, flags, o.r32(s + IMAGE_SIZE) + o.r32(s + MIP_SIZE), o.r32(s + ALIGNMENT), "rocsuSurfaceMemory");
+}
+void surfaceMemory(System& o, Thread& t) {
+  const uint32_t memory = arg(t, 0), s = backFromMemory(o, t);
+  o.w32(s + IMAGE, memory);
+  o.w32(s + SMALLER, memory && o.r32(s + MIP_SIZE) ? memory + o.r32(s + IMAGE_SIZE) : 0);
+  answer(t, memory ? 1 : 0);
+}
+void makeSurfaceHere(System& o, Thread& t) {
+  const uint32_t s = arg(t, 0);
+  o.w32(s + USE, arg(t, 3) & ~(LOCKED | OURS));
+  surfaceSize(o, t);
+  o.w32(s + IMAGE, arg(t, 1)); o.w32(s + SMALLER, arg(t, 2));
+  answer(t, 1);
+}
+template <uint32_t FLAGS, uint32_t MEMORY> void dropMemory(System& o, Thread& t) {
+  const uint32_t x = arg(t, 0), memory = x ? o.r32(x + MEMORY) : 0;
+  if (!memory) return;
+  const uint32_t flags = o.r32(x + FLAGS) | (arg(t, 1) & OPTIONS);
+  o.w32(x + MEMORY, 0);
+  if (flags & OURS && !(flags & KEEP_IT)) giveBack(o, t, flags, memory);
+}
+void surfaceChanged(System& o, Thread& t) {  // one size of it. -1: all the smaller ones
+  const uint32_t s = arg(t, 0);
+  const int32_t level = int32_t(arg(t, 1));
+  if (level == 0) o.touched(o.r32(s + IMAGE), o.r32(s + IMAGE_SIZE)); else if (o.r32(s + SMALLER)) o.touched(o.r32(s + SMALLER), o.r32(s + MIP_SIZE));
+}
+void lockSurface(System& o, Thread& t) { const uint32_t s = arg(t, 0); o.w32(s + USE, o.r32(s + USE) | LOCKED | (arg(t, 2) & READ_ONLY)); answer(t, o.r32(s + IMAGE)); }
+void unlockSurface(System& o, Thread& t) { surfaceChanged(o, t); const uint32_t s = arg(t, 0); o.w32(s + USE, o.r32(s + USE) & ~(LOCKED | READ_ONLY)); }
+uint32_t bufferAlign(uint32_t flags) { return flags & 0x5C0 || !(flags & 0x230) ? 0x100 : 0x40; }
+void makeBuffer(System& o, Thread& t) {
+  const uint32_t b = arg(t, 0), flags = (o.r32(b) & ~LOCKED) | OURS;
+  o.w32(b, flags);
+  askForMemory(o, t, flags, (bufferSize(o, b) + 0x3F) & ~0x3Fu, bufferAlign(flags), "rocsuBufferMemory");
+}
+void bufferMemory(System& o, Thread& t) {
+  const uint32_t memory = arg(t, 0);
+  o.w32(backFromMemory(o, t) + BUFFER_AT, memory);
+  answer(t, memory ? 1 : 0);
+}
+void makeBufferHere(System& o, Thread& t) { const uint32_t b = arg(t, 0); o.w32(b, o.r32(b) & ~(LOCKED | OURS)); o.w32(b + BUFFER_AT, arg(t, 1)); answer(t, 1); }
+void lockBuffer(System& o, Thread& t) { const uint32_t b = arg(t, 0); o.w32(b, o.r32(b) | LOCKED | (arg(t, 1) & READ_ONLY)); answer(t, o.r32(b + BUFFER_AT)); }
+void bufferChanged(System& o, Thread& t) { const uint32_t b = arg(t, 0); o.touched(o.r32(b + BUFFER_AT), bufferSize(o, b)); }
+void unlockBuffer(System& o, Thread& t) { bufferChanged(o, t); const uint32_t b = arg(t, 0); o.w32(b, o.r32(b) & ~(LOCKED | READ_ONLY)); }
+void attributeBuffer(System& o, Thread& t) {
+  const uint32_t b = arg(t, 0), index = arg(t, 1), stride = arg(t, 2), offset = arg(t, 3), size = bufferSize(o, b);
+  if (offset > size) return o.fail("vertices that start behind the end of their buffer");
+  t.s.gpr[3] = index; t.s.gpr[4] = size - offset; t.s.gpr[5] = stride; t.s.gpr[6] = o.r32(b + BUFFER_AT) + offset;
+  vertexBuffer(o, t);
+}
+template <uint32_t FIRST> void bufferAsBlock(System& o, Thread& t) {
+  const uint32_t b = arg(t, 0), offset = arg(t, 2), size = bufferSize(o, b);
+  if (offset >= size) return o.fail("a uniform block that starts behind the end of its buffer");
+  t.s.gpr[3] = arg(t, 1); t.s.gpr[4] = size - offset; t.s.gpr[5] = o.r32(b + BUFFER_AT) + offset;
+  uniformBlock<FIRST>(o, t);
+}
+void drawFromBuffer(System& o, Thread& t) {
+  const uint32_t b = arg(t, 1), type = arg(t, 2), count = arg(t, 3), first = arg(t, 4), base = arg(t, 5), instances = arg(t, 6);
+  t.s.gpr[4] = count; t.s.gpr[5] = type; t.s.gpr[6] = o.r32(b + BUFFER_AT) + first * o.r32(b + BUFFER_PART); t.s.gpr[7] = base; t.s.gpr[8] = instances;
+  drawIndexed(o, t);
+}
+
+void samplerWork(System& o, Thread& t) { const uint32_t at = arg(t, 0) + 8; change(o, at, 14, 1, arg(t, 1) ? 1 : 0); change(o, at, 15, 3, arg(t, 2)); change(o, at, 18, 2, arg(t, 3)); }
+void specialState(System& o, Thread& t) {  // the console clears pictures with a drawing of its own, and programs may do the same
+  if (arg(t, 0) > 1) return o.fail("a special state of the graphics chip: " + std::to_string(arg(t, 0)));
+  if (arg(t, 0) == 1) return;  // only makes it faster
+  if (arg(t, 1)) { set(o, t, PA_CL_VTE_CNTL, {0x300}); set(o, t, PA_CL_CLIP_CNTL, {0x490000}); }
+  else { set(o, t, PA_CL_VTE_CNTL, {0x43F}); clipControl(o, t, true, true, false); }
+}
+
 // --- states ----------------------------------------------------------------------------------------
 
 // A state is a place in memory where the chip keeps all settings. A program has several, and changes from one to the other. While one is in use,
@@ -754,6 +897,20 @@ const System::Function GX2_FUNCTIONS[] = {
   {"GX2SetComputeShader", setCompute}, {"GX2SetStreamOutEnable", [](System& o, Thread& t) { set(o, t, VGT_STRMOUT_EN, {arg(t, 0) & 1}); }}, {"GX2SetStreamOutBuffer", streamBuffer}, {"GX2SetStreamOutContext", nothing, true}, {"GX2SaveStreamOutContext", nothing, true},
   // Tessellation cuts triangles into smaller ones. Draws that use it have their own primitive types, and those are refused.
   {"GX2SetTessellation", [](System& o, Thread& t) { set(o, t, VGT_HOS_CNTL, {arg(t, 0) & 3}); }}, {"GX2SetMaxTessellationLevel", [](System& o, Thread& t) { set(o, t, VGT_HOS_MAX_TESS_LEVEL, {bits(real(t, 0))}); }}, {"GX2SetMinTessellationLevel", [](System& o, Thread& t) { set(o, t, VGT_HOS_MIN_TESS_LEVEL, {bits(real(t, 0))}); }},
+  {"GX2SetEventCallback", onEvent}, {"GX2SubmitUserTimeStamp", userTime},
+  {"GX2QueryBegin", [](System& o, Thread& t) { countPoints(o, t, true); }}, {"GX2QueryEnd", [](System& o, Thread& t) { countPoints(o, t, false); }}, {"GX2QueryGetOcclusionResult", countedPoints},
+  {"GX2RSetAllocator", [](System& o, Thread& t) { o.graphicsMemory = {arg(t, 0), arg(t, 1)}; }}, {"GX2RGetDebugOptions", always<0>},
+  {"GX2RCreateSurface", makeSurface}, {"GX2RCreateSurfaceUserMemory", makeSurfaceHere}, {"GX2RDestroySurfaceEx", dropMemory<USE, IMAGE>}, {"GX2RSurfaceExists", [](System& o, Thread& t) { const uint32_t s = arg(t, 0); answer(t, s && o.r32(s + IMAGE) && o.r32(s + USE) & 0x7800 ? 1 : 0); }},
+  {"GX2RLockSurfaceEx", lockSurface}, {"GX2RUnlockSurfaceEx", unlockSurface}, {"GX2RInvalidateSurface", surfaceChanged},
+  {"GX2RGetBufferAllocationSize", [](System& o, Thread& t) { answer(t, (bufferSize(o, arg(t, 0)) + 0x3F) & ~0x3Fu); }}, {"GX2RGetBufferAlignment", [](System&, Thread& t) { answer(t, bufferAlign(arg(t, 0))); }},
+  {"GX2RCreateBuffer", makeBuffer}, {"GX2RCreateBufferUserMemory", makeBufferHere}, {"GX2RDestroyBufferEx", dropMemory<0, BUFFER_AT>}, {"GX2RBufferExists", [](System& o, Thread& t) { answer(t, arg(t, 0) && o.r32(arg(t, 0) + BUFFER_AT) ? 1 : 0); }},
+  {"GX2RLockBufferEx", lockBuffer}, {"GX2RUnlockBufferEx", unlockBuffer}, {"GX2RInvalidateBuffer", bufferChanged}, {"GX2RSetBufferName", nothing},
+  {"GX2RSetAttributeBuffer", attributeBuffer}, {"GX2RSetVertexUniformBlock", bufferAsBlock<VERTEX_BLOCKS>}, {"GX2RSetPixelUniformBlock", bufferAsBlock<PIXEL_BLOCKS>}, {"GX2RDrawIndexed", drawFromBuffer},
+  {"GX2InitSamplerFilterAdjust", samplerWork}, {"GX2SetSpecialState", specialState}, {"GX2GetGPUTimeout", always<1000>},
+  {"GX2SetClearDepth", [](System& o, Thread& t) { o.w32(arg(t, 0) + DEPTH_CLEAR, bits(real(t, 0))); set(o, t, DB_STENCIL_CLEAR + 1, {bits(real(t, 0))}); }},
+  {"GX2SetClearStencil", [](System& o, Thread& t) { o.w32(arg(t, 0) + STENCIL_CLEAR, arg(t, 1) & 0xFF); set(o, t, DB_STENCIL_CLEAR, {arg(t, 1) & 0xFF}); }},
+  {"GX2SetTVGamma", nothing, true}, {"GX2SetAAMode", nothing, true}, {"GX2SetMiscParam", always<0>, true}, {"GX2SetHiStencilInfo", nothing},
+  {"GX2DebugTagUserString", nothing}, {"GX2DebugTagUserStringVA", nothing}, {"GX2DebugCaptureStart", nothing}, {"GX2DebugCaptureEnd", nothing}, {"GX2TempDumpResources", nothing}, {"GX2TempGetResourceCount", always<0>},
   {"GX2GetDisplayListWriteStatus", [](System& o, Thread& t) { if (ready(o)) answer(t, o.gx2->display[t.core].at ? 1 : 0); }},
   {nullptr, nullptr}};
 
@@ -762,8 +919,29 @@ void System::touched(uint32_t address, uint64_t bytes) {  // it takes its turn b
   gx2->list.insert(gx2->list.end(), {header(OUR_TOUCH, 2), address, uint32_t(std::min<uint64_t>(bytes, 0xFFFFFFFF))});
   if (gx2->list.size() > 1 << 16) flush(*this);
 }
+const System::Function GRAPHICS_HELPERS[] = {{"rocsuSurfaceMemory", surfaceMemory}, {"rocsuBufferMemory", bufferMemory}, {nullptr, nullptr}};
+
+uint64_t System::graphicsTime() const {
+  if (!gx2) return 0;
+  const Graphics& g = *gx2;
+  uint64_t next = 0;
+  auto sooner = [&](uint64_t at) { if (!next || at < next) next = at; };
+  if (g.events[2].function) sooner(g.nextBeat);
+  if (g.events[3].function && !g.pending.empty()) sooner(std::max(g.pending.front().at, now() + SOON));
+  if (g.expects) sooner(now() + SOON);
+  return next;
+}
 void System::graphicsNews(bool all) {
   if (!gx2) return;
+  Graphics& g = *gx2;
+  auto tell = [&](uint32_t what) { if (g.events[what].function) callLater(g.events[what].function, {what, g.events[what].with, 0, 0}); };
+  if (g.expects || g.events[0].function || g.events[1].function) {  // a display list may ask, too
+    const bool done = g.done(g.submitted()) && g.list.empty();  // before we look
+    for (uint32_t k = 0; k < 2; k++) for (const uint32_t n = k ? g.gpu.bottoms : g.gpu.tops; g.told[k] != n; g.told[k]++) tell(k);
+    if (done) g.expects = false;
+  }
+  if (g.events[2].function && now() >= g.nextBeat) { g.nextBeat = vsyncAfter(*this, now()); tell(2); }
+  if (g.events[3].function) { countFlips(*this); for (; g.toldFlips != g.flips; g.toldFlips++) tell(3); }
   if (all) gx2->waitForAll();
   if (gx2->failed()) fail(gx2->error());
 }

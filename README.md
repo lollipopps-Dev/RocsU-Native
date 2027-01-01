@@ -47,7 +47,7 @@ The project is inspired by Peanuts Native, which takes a similar approach to Nin
 | Game | Status |
 | --- | --- |
 | Captain Toad: Treasure Tracker | Playable on one device, an AYN Thor Max: the first levels, with sound, at 60 pictures a second most of the time. Not finished: moments with new textures still stutter |
-| LEGO City Undercover | Next. Not started |
+| LEGO City Undercover | Can be built. Its missing system functions were added in 0.0.14-i. Not tested yet |
 
 Development focuses on one game at a time. Other games may start or stop early: "Check game" in the app says what is missing.
 

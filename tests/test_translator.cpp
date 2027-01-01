@@ -235,13 +235,38 @@ static void fastPath(uint8_t* mem) {
   printf("fast path: %d instructions\n", tested);
 }
 
-// Split in parts so they can run at the same time:  singles <part> <parts>  |  programs  |  relays  |  fast
+// Calculations whose code for rare cases is larger than their own code: it must still be in reach.
+static void far(uint8_t* mem) {
+  CaseMaker rnd(77);
+  const uint32_t count = 6000;
+  for (uint32_t k = 0; k < count; k++) wr32(mem, TEXT + 4 * k, info(Op::FMADDS).match | rnd.pick(32) << 21 | rnd.pick(32) << 16 | rnd.pick(32) << 11 | rnd.pick(32) << 6);
+  wr32(mem, TEXT + 4 * count, 0x4E800020);
+  Translation t = translate(mem, TEXT, 4 * count + 4);
+  printf("%s%zu bytes\n", t.error.c_str(), t.code.size());
+  CHECK(t.error.empty()); CHECK(t.code.size() > 1 << 20);
+  Program p;
+  CHECK(p.load(std::move(t)).empty());
+  const Case c = rnd.make(Op::ADD, 0);
+  State a{}, b{};
+  a.mem = b.mem = mem;
+  toState(c, a); toState(c, b);
+  for (State* s : {&a, &b}) for (int f = 0; f < 32; f++) for (int h = 0; h < 2; h++) { const double v = f % 7 == 6 ? NAN : (f - 15) * 0.0625; memcpy(&s->fpr[f][h], &v, 8); }  // small numbers, and some that need the interpreter
+  a.pc = b.pc = TEXT; a.lr = b.lr = 0xFFFFFF00;
+  p.attach(a);
+  CHECK(p.run(a) == Stop::Jump);
+  { HostRounding hr(b); for (uint32_t k = 0; k <= count; k++) CHECK(step(b, rd32(mem, b.pc)) == Stop::None); }
+  std::string why;
+  CHECK(same(a, b, why)); printf("%s", why.c_str());
+}
+
+// Split in parts so they can run at the same time:  singles <part> <parts>  |  programs  |  relays  |  fast  |  far
 int main(int argc, char** argv) {
   uint8_t* mem = guestMemory();
   if (argc == 4 && !strcmp(argv[1], "singles")) singles(mem, 1000, size_t(atoi(argv[2])), size_t(atoi(argv[3])));
   else if (argc == 2 && !strcmp(argv[1], "programs")) programs(mem, 10000, REACH);
   else if (argc == 2 && !strcmp(argv[1], "relays")) programs(mem, 3000, 256);  // as if jumps reached only 256 bytes
   else if (argc == 2 && !strcmp(argv[1], "fast")) fastPath(mem), turns(mem);
+  else if (argc == 2 && !strcmp(argv[1], "far")) far(mem);
   else return 2;
   return done("test_translator");
 }

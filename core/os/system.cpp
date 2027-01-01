@@ -18,7 +18,7 @@ static const System::Function* findFunction(const Import& i) {
 }
 // Variables. All start as zero, except the ones that prepareMemory() fills in.
 static const char* const VARIABLES[] = {"MEMAllocFromDefaultHeap", "MEMAllocFromDefaultHeapEx", "MEMFreeToDefaultHeap", "_iob", "__gh_FOPEN_MAX",
-                                        "__atexit_cleanup", "__cpp_exception_init_ptr", "__cpp_exception_cleanup_ptr"};
+                                        "__atexit_cleanup", "__stdio_cleanup", "environ", "__cpp_exception_init_ptr", "__cpp_exception_cleanup_ptr"};
 bool systemHas(const Import& i) {
   if (!i.isData) return i.name.rfind("rocsu", 0) != 0 && findFunction(i);
   if (i.module != "coreinit") return false;
@@ -218,7 +218,8 @@ bool System::nextCallback() {
     due_.pop_front();
     if (!c.function) continue;
     callbacks_->waiting = false;
-    call(*callbacks_, c.function, c.alarm, callbacks_->addr, "rocsuCallbackDone");
+    call(*callbacks_, c.function, c.alarm ? c.alarm : c.with[0], c.alarm ? callbacks_->addr : c.with[1], "rocsuCallbackDone");
+    if (!c.alarm) callbacks_->s.gpr[5] = c.with[2], callbacks_->s.gpr[6] = c.with[3];
     news();
     return true;
   }
@@ -428,6 +429,7 @@ uint64_t System::nextTime() const {
   uint64_t next = 0;
   for (auto& t : threads_) if (t->waiting && t->wakeAt && (!next || t->wakeAt < next)) next = t->wakeAt;
   for (auto& [a, alarm] : alarms) if (!next || alarm.at < next) next = alarm.at;
+  if (const uint64_t g = graphicsTime(); g && (!next || g < next)) next = g;
   return next;
 }
 

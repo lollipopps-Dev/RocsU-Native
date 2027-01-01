@@ -147,6 +147,7 @@ std::string readRpx(const std::vector<uint8_t>& file, Rpx& out) {
       Import im;
       if (out.sections[table].link >= shnum || !view(out.sections[table].link).str(v.u32(o), im.name)) return "damaged import name";
       if (!view(sec).str(8, im.module)) return "damaged import module name";
+      if (im.module.size() > 4 && im.module.ends_with(".rpl")) im.module.resize(im.module.size() - 4);  // some games write the library's file name
       im.isData = !(out.sections[sec].flags & SHF_EXEC);
       const uint32_t datas = uint32_t(std::count_if(out.imports.begin(), out.imports.end(), [](const Import& x) { return x.isData; }));
       im.addr = im.isData ? IMPORT_DATA_BASE + datas * IMPORT_DATA_STEP : IMPORT_BASE + uint32_t(out.imports.size()) * IMPORT_STEP;

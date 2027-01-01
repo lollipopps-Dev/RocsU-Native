@@ -101,6 +101,10 @@ class Renderer {  // every function returns an error text, or ""
   virtual void forgetMesh(uint64_t) {}
   virtual std::string swap() = 0;    // the copied pictures become visible
   virtual std::string finish() = 0;  // gives everything so far to the graphics chip
+  // How many points of the drawings between these two can be seen, because nothing is in front of them? The answer comes later, from inside of any call.
+  virtual std::string startCount() { return "this way of drawing cannot count points"; }
+  virtual std::string endCount(std::function<void(uint64_t)>) { return startCount(); }
+  virtual std::string counts(bool) { return ""; }  // the program waits for the answers: pass on those that are there. true: all of them, so wait for the chip
   virtual std::string settle() { return ""; }  // waits until all of this has been carried out. After it, other threads may use what is behind this renderer
   std::function<bool(std::string&, bool)> leftOut;  // for errors that come later: may this be left out? true: it was a draw
   std::function<void()> pictureDone;  // after every swap that worked
@@ -109,6 +113,7 @@ class Renderer {  // every function returns an error text, or ""
 class Gpu {
  public:
   Gpu(uint8_t* mem, Renderer& r) : mem_(mem), renderer_(r), regs_(0x10000), kept_(0x10000) {
+    answers_->memory = mem;
     renderer_.rougher = [this](const std::string& what) { return rougher(what); };
     renderer_.leftOut = [this](std::string& e, bool draw) { if (!leaveOut(e)) return false; if (draw) draws--; return true; };
   }
@@ -125,6 +130,7 @@ class Gpu {
   std::atomic<uint32_t> shadersRemembered{0};  // of the last runs
   void remember(const std::string& file);  // keep translated shaders in this file, and use those that are in it. Before the first draw
   void save() { notes_.write(); }          // any thread
+  std::atomic<uint32_t> tops{0}, bottoms{0};  // places in the commands that the program wants to hear about: reached, and done
   std::atomic<uint64_t> looked{0};  // bytes read to find changes
 
   // What we cannot draw yet stops the program. With `skips`, it is left out and written down: a game then shows what works, and the list says what is missing.
@@ -136,6 +142,8 @@ class Gpu {
   std::atomic<uint64_t> draws{0}, leftOut{0};
 
  private:
+  struct Answers { uint8_t* memory; std::atomic<uint32_t> missing{0}; };  // for counted points
+  std::shared_ptr<Answers> answers_ = std::make_shared<Answers>();  // gone when the program is: an answer that comes later must not write there
   bool leaveOut(std::string& error);
   bool rougher(const std::string& what);
   std::string draw(uint32_t count, bool indexed, uint32_t indices);

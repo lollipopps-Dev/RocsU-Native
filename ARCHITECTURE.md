@@ -114,6 +114,8 @@ Ordinary reads and writes get no extra waits for the other cores, as in Cemu's A
 
 ### 7. Graphics
 - **Late pictures:** the console's screen refreshes 59.94 times a second, and a late picture waits for the next time. Ours is shown at once, and the beat starts again from it (`vsyncAfter` in `core/os/gx2.cpp`). Pictures in time keep the console's beat
+- **Counted points:** a program asks how many points of some drawings can be seen (`GX2QueryBegin`). The chip counts only within one rendering, so `vulkan.cpp` adds up several counters (`Count`). The answer is
+  written into the program's memory when its list is done: looked at after every picture, and when the program asks for an answer that is not there yet
 - `core/os/gx2.cpp`: GX2 functions write the same kind of command packets as the console into a list. `runtime/gfx/gpu.cpp` reads that
   list, keeps the chip's registers and describes each draw; `runtime/gfx/vulkan.cpp` draws it. So display lists work by themselves, and a
   second "renderer" that only writes down the draws lets ARM64 and PC be compared without a graphics chip.

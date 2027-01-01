@@ -30,7 +30,8 @@ void unlockMutex(System& o, Thread& t, uint32_t m) {
 }
 static void lock(System& o, Thread& t) { lockMutex(o, t, arg(t, 0)); }
 static void unlock(System& o, Thread& t) { unlockMutex(o, t, arg(t, 0)); }
-static void tryIt(System& o, Thread& t) { answer(t, tryLock(o, t, arg(t, 0))); }
+void tryMutex(System& o, Thread& t, uint32_t m) { answer(t, tryLock(o, t, m)); }
+static void tryIt(System& o, Thread& t) { tryMutex(o, t, arg(t, 0)); }
 
 // Events
 constexpr uint32_t VALUE = 0x0C, MODE = 0x20;

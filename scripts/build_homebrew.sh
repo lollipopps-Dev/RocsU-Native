@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds tests/homebrew into <out>: hello.rpx, hello.expected (the same program's output on QEMU), cancel.rpx, cancel-large.rpx, gaps.rpx, system.rpx, sound.rpx, late.rpx, stream.rpx, mix.rpx, triangle.rpx, cube.rpx, textured.rpx, states.rpx, pad.rpx, cores.rpx, tls.rpx, boot.rpx.
+# Builds tests/homebrew into <out>: hello.rpx, hello.expected (the same program's output on QEMU), cancel.rpx, cancel-large.rpx, gaps.rpx, system.rpx, more.rpx, counts.rpx, news.rpx, sound.rpx, late.rpx, stream.rpx, mix.rpx, triangle.rpx, cube.rpx, textured.rpx, states.rpx, pad.rpx, cores.rpx, tls.rpx, boot.rpx.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd); out=$1; hb=$root/tests/homebrew
 mkdir -p "$out"; cd "$out"
@@ -21,27 +21,27 @@ for name in "gaps" "gaps-function -DNO_DATA"; do
   "$root/build/wut-tools/elf2rpl" $1.elf $1.rpx
 done
 # The other programs use many system functions. Everything they do not define themselves becomes an import, from the library that has it.
-data=" MEMAllocFromDefaultHeap MEMAllocFromDefaultHeapEx MEMFreeToDefaultHeap _iob __gh_FOPEN_MAX __atexit_cleanup __cpp_exception_init_ptr __cpp_exception_cleanup_ptr "
+data=" MEMAllocFromDefaultHeap MEMAllocFromDefaultHeapEx MEMFreeToDefaultHeap _iob __gh_FOPEN_MAX __atexit_cleanup __cpp_exception_init_ptr __cpp_exception_cleanup_ptr __stdio_cleanup "
 section() { # library, letter, flags, kind, names...
   local library=$1 letter=$2 fl=$3 kind=$4; shift 4
   [ $# != 0 ] || return 0
   printf '.section .%simport_%s, "%s", @0x80000002\n.align 4\n.long %d, 0\n.string "%s"\n.align 3\n' $letter $library $fl $# $library
   for n in "$@"; do printf '.global %s\n.type %s, @%s\n%s: .long 0, 0\n' $n $n $kind $n; done
 }
-library() { case $1 in ProcUI*) echo proc_ui ;; *Q2_2nn3act*) echo nn_act ;; SAVE*) echo nn_save ;; VPADBASE*) echo vpadbase ;; VPAD*) echo vpad ;; [KW]PAD*) echo padscore ;; MIC*) echo mic ;; GX2*) echo gx2 ;; AXFX*) echo snd_user ;; AX*|DRCVS*) echo snd_core ;; WENC*) echo padscore ;; *) echo coreinit ;; esac; }
+library() { case $1 in ProcUI*) echo proc_ui ;; *Q2_2nn3act*) echo nn_act ;; *Q2_2nn2acF*) echo nn_ac ;; *nn3olv*) echo nn_olv ;; TEMP*) echo nn_temp.rpl ;; SAVE*) echo nn_save ;; VPADBASE*) echo vpadbase ;; VPAD*) echo vpad ;; [KW]PAD*) echo padscore ;; MIC*) echo mic ;; GX2*) echo gx2 ;; AXFX*) echo snd_user ;; AX*|DRCVS*) echo snd_core ;; WENC*) echo padscore ;; *) echo coreinit ;; esac; }
 program() { # source, name, options...
   local source=$1 name=$2 n l; shift 2
   powerpc-linux-gnu-gcc $flags -ffreestanding -mno-relocatable -G0 "$@" -c "$hb/$source" -o $name.o
   local all; all=$(powerpc-linux-gnu-nm -u $name.o | awk '{print $2}')
-  for l in coreinit proc_ui nn_act nn_save vpad vpadbase padscore mic gx2 snd_core snd_user; do
+  for l in coreinit proc_ui nn_act nn_save nn_ac nn_olv nn_temp.rpl vpad vpadbase padscore mic gx2 snd_core snd_user; do
     section $l f ax function $(for n in $all; do case "$data" in *" $n "*) ;; *) [ $(library $n) != $l ] || echo $n ;; esac; done)
   done > ${name}_imports.s
-  [ $source != system.c ] || section coreinit d a object $data >> ${name}_imports.s
+  case $source in system.c|more.c) section coreinit d a object $data >> ${name}_imports.s ;; esac
   powerpc-linux-gnu-gcc -c ${name}_imports.s -o ${name}_imports.o
   powerpc-linux-gnu-ld -q -static --no-warn-rwx-segments -T "$hb/rpx.ld" $name.o ${name}_imports.o -o $name.elf
   "$root/build/wut-tools/elf2rpl" $name.elf $name.rpx
 }
-program system.c system
+program system.c system; program more.c more; program counts.c counts; program counts.c news -DNEWS
 program triangle.c triangle; program triangle.c triangle-wrong -DWRONG; program triangle.c triangle-shader -DSHADER; program triangle.c triangle-srgb -DSRGB; program triangle.c triangle-again -DAGAIN; program triangle.c triangle-often -DOFTEN; program triangle.c triangle-late -DLATE
 program cube.c cube; program cube.c cube-wrong -DWRONG; program cube.c cube-later -DLATER
 program textured.c textured; program textured.c textured-wrong -DWRONG; program textured.c heavy -DHEAVY

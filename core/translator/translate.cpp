@@ -55,8 +55,8 @@ class Emitter : public CodeGenerator {
       i_ = Insn{word_};
       op_ = decode(word_);
       one();
-      // Rare-case code goes out of the way, but near enough for a conditional jump (1 MB) to reach.
-      if (!rare_.empty() && getSize() - rareSince_ > 256 * 1024) flushRare(true);
+      // Rare-case code goes out of the way, but near enough for a conditional jump (1 MB) to reach. It can be larger than the code that it belongs to.
+      if (!rare_.empty() && (getSize() - rareSince_ > 256 * 1024 || getSize() - rareSince_ + rareSize_ > 960 * 1024)) flushRare(true);
       if (getSize() - relayAt_ > reach_ / 2) { Label over; b(over); shared(); L(over); t_.relays++; }
     }
     // Running past the end of the code.
@@ -299,7 +299,10 @@ class Emitter : public CodeGenerator {
     if (rare_.empty()) rareSince_ = getSize();
     if (rare_.empty() || rare_.back().pc != pc_) { rare_.emplace_back(); rare_.back().back = std::make_unique<Label>(); rare_.back().pc = pc_; rare_.back().word = word_; }
     Rare& r = rare_.back();
-    if (r.from.empty() || r.from.back().version != version_) r.from.push_back({std::make_unique<Label>(), version_, now_});
+    if (r.from.empty() || r.from.back().version != version_) {
+      r.from.push_back({std::make_unique<Label>(), version_, now_});
+      rareSize_ += 4 + 12 * size_t(std::count_if(std::begin(now_.words), std::end(now_.words), [](const Word& w) { return w.dirty; }) + std::count_if(std::begin(now_.reals), std::end(now_.reals), [](const Real& x) { return x.dirty; }));
+    }
     return *r.from.back().label;
   }
   void endRare() {
@@ -308,6 +311,7 @@ class Emitter : public CodeGenerator {
     L(*r.back);
     for (size_t k = 0; k < std::size(WORDS); k++) if (now_.words[k].field != NONE && now_.words[k].isNew == instruction_) r.words.push_back({WORDS[k], now_.words[k]});
     for (size_t k = 0; k < std::size(REALS); k++) if (now_.reals[k].half != NONE && now_.reals[k].isNew == instruction_) r.reals.push_back({REALS[k], now_.reals[k]});
+    rareSize_ += 64 + 4 * r.words.size() + 48 * r.reals.size();
     flags_.pc = 1;  // the interpreter's way here has other flags
   }
   void flushRare(bool jumpOver) {
@@ -339,6 +343,7 @@ class Emitter : public CodeGenerator {
     }
     L(over);
     rare_.clear();
+    rareSize_ = 0;
   }
 
   // --- whole numbers --------------------------------------------------------------------------
@@ -615,7 +620,7 @@ class Emitter : public CodeGenerator {
   size_t relayAt_ = 0;
   std::map<uint32_t, std::unique_ptr<Label>> labels_;
   std::vector<Rare> rare_;
-  size_t rareSince_ = 0;
+  size_t rareSince_ = 0, rareSize_ = 0;  // rareSize_: at most so much code will flushRare() write
   const std::vector<uint32_t>& entries_;
   std::vector<bool> leader_;
   std::unique_ptr<Label> jump_, leaveJump_, leaveTime_, leave_, careful_;  // the nearest copy
@@ -898,12 +903,14 @@ void Emitter::one() {
 }  // namespace
 
 Translation translate(const uint8_t* mem, uint32_t textBase, uint32_t textSize, const std::function<void(int)>& progress, size_t reach, const std::vector<uint32_t>& entries) {
-  Translation t;
-  t.textBase = textBase;
-  t.textSize = textSize & ~3u;
-  try { Emitter(mem, t.textBase, t.textSize, t, reach, entries).all(progress); }
-  catch (const std::exception& e) { t.error = std::string("translating failed: ") + e.what(); }
-  return t;
+  for (;; reach /= 8) {
+    Translation t;
+    t.textBase = textBase;
+    t.textSize = textSize & ~3u;
+    try { Emitter(mem, t.textBase, t.textSize, t, reach, entries).all(progress); return t; }
+    catch (const Error& e) { if (int(e) == ERR_LABEL_IS_TOO_FAR && reach > 1 << 20) continue; t.error = std::string("translating failed: ") + e.what(); return t; }  // the guess in near() was wrong: guess more carefully
+    catch (const std::exception& e) { t.error = std::string("translating failed: ") + e.what(); return t; }
+  }
 }
 
 }  // namespace rocsu
