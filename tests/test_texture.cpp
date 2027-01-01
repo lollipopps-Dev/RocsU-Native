@@ -697,6 +697,24 @@ static int targets(bool strict) {
     d.row(NAMES[form], from, all, [&](Asm& b) { b.look(READ, 0, 0, 0, {0, 1, 2, 3}, 3); b.lookClause(); return R(3, 0); });
   }
 
+  // Shadows for near and far things: three depth pictures one below the other, later read as one tall texture, with and without comparing. The fourth quarter is in memory.
+  for (int compares = 0; compares < 2; compares++) for (int time = 0; time < 2; time++) {
+    static Picture p;
+    if (!time) { p = makePicture(Shape::Flat, 128, 512, 1, 1, 0x80E, 4, 0, true); d.put(p); }
+    for (uint32_t n = 0; n < 3; n++) if (!time || n == 1) for (uint32_t x : {header(OUR_CLEAR, 17), 2u, 0u, 0u, 0u, 0u, p.address + n * 128 * 128 * 4, 128u, 128u, uint32_t(Pixels::Depth32), 0u, 0u, 0u, 0u, B(.25f * float(n + 1 - time)), 0u, 0u, 0u}) s.list.push_back(x);
+    s.run(); usual(); d.texture(p);
+    Way w; if (compares) w.compare = 1;  // less
+    d.sampler(w);
+    std::vector<Drawer::In8> in; std::vector<Check> right;
+    for (int k = 0; k < 256; k++) {
+      const uint32_t x = pick(128), y = pick(compares ? 384 : 512), n = y / 128;
+      const double there = n == 3 ? pointAt(p, 0, 0, x, y).v[0] : .25 * (n + 1 - (time && n == 1)), ask = pick(1000) / 1000.;
+      if (std::fabs(there - ask) < .01) { k--; continue; }
+      in.push_back({(float(x) + .5f) / 128, (float(y) + .5f) / 512, 0, float(ask)}); right.push_back({0, compares ? ask < there : there, 1e-6, false});
+    }
+    d.row(std::string("three depth pictures in one tall texture") + (compares ? ", compared" : "") + (time ? ", later" : ""), in, right, [&](Asm& a) { a.look(compares ? READ_C_LZ : READ_LZ, 0, 0, 0, {0, 1, 2, 3}, 3); a.lookClause(); return R(3, 0); });
+  }
+
   // Some sizes and layers of a picture are drawn, the others are in memory. Then more of them, and then the program writes over all of it.
   for (int k = 0; k < 36; k++) {
     static const Shape SHAPES[] = {Shape::Flat, Shape::Flats, Shape::Solid};

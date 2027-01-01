@@ -79,7 +79,7 @@ const System::Function RUNTIME_FUNCTIONS[] = {
   {"rocsuExit", cleanUp},
   {"_Exit", leave},
 
-  {"OSGetSystemInfo", [](System& o, Thread& t) { answer(t, o.systemInfo); }},
+  {"OSGetSystemInfo", [](System& o, Thread& t) { answer(t, o.systemInfo); }, false, true},
   {"OSIsDebuggerPresent", [](System&, Thread& t) { answer(t, 0); }},
   {"OSIsDebuggerInitialized", [](System&, Thread& t) { answer(t, 0); }},
   {"OSEnableHomeButtonMenu", [](System&, Thread& t) { answer(t, 1); }, true},

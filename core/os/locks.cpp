@@ -12,21 +12,35 @@ void initMutex(System& o, uint32_t m, uint32_t name) {
   o.w32(m, 0x6D557458);
   o.w32(m + 4, name);
 }
+// Programs take and give back locks millions of times in a second, and nearly always nobody else wants the same one. So this works without our own lock: the
+// owner changes in one step. Who has to wait says so first and then looks once more; who gives a lock back does that first and then looks if somebody waits.
+static uint32_t* ownerOf(System& o, uint32_t m) { return reinterpret_cast<uint32_t*>(o.mem + m + OWNER); }
+static uint32_t owner(System& o, uint32_t m) { return __builtin_bswap32(__atomic_load_n(ownerOf(o, m), __ATOMIC_SEQ_CST)); }
+static bool aligned(System& o, uint32_t m) { if (!(m & 3)) return true; o.fail("a lock at an address that is not a multiple of 4"); return false; }
 static bool tryLock(System& o, Thread& t, uint32_t m) {
-  const uint32_t owner = o.r32(m + OWNER);
-  if (owner && owner != t.addr) return false;
-  o.w32(m + OWNER, t.addr);
-  o.w32(m + COUNT, owner ? o.r32(m + COUNT) + 1 : 1);
+  if (!aligned(o, m)) return false;
+  if (owner(o, m) == t.addr) { o.w32(m + COUNT, o.r32(m + COUNT) + 1); return true; }
+  uint32_t nobody = 0;
+  if (!__atomic_compare_exchange_n(ownerOf(o, m), &nobody, __builtin_bswap32(t.addr), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return false;
+  o.w32(m + COUNT, 1);
   return true;
 }
-void lockMutex(System& o, Thread& t, uint32_t m) { if (!tryLock(o, t, m)) o.wait(t, m, "waits for a lock", true); }
+static bool lockOrWait(System& o, Thread& t, uint32_t m) {  // false: not now, and the call will run again
+  if (tryLock(o, t, m)) return true;
+  if (o.quickly()) { o.later(); return false; }
+  o.wait(t, m, "waits for a lock", true);
+  if (!tryLock(o, t, m)) return false;  // whoever has it will see that we wait
+  o.stopWaiting(t);
+  return true;
+}
+void lockMutex(System& o, Thread& t, uint32_t m) { lockOrWait(o, t, m); }
 void unlockMutex(System& o, Thread& t, uint32_t m) {
-  if (o.r32(m + OWNER) != t.addr) return;  // not ours: the console ignores that too
+  if (!aligned(o, m) || owner(o, m) != t.addr) return;  // not ours: the console ignores that too
   const uint32_t count = o.r32(m + COUNT) - 1;
   o.w32(m + COUNT, count);
   if (count) return;
-  o.w32(m + OWNER, 0);
-  o.wakeOne(m);
+  __atomic_store_n(ownerOf(o, m), 0, __ATOMIC_SEQ_CST);
+  if (o.mayWait(m)) o.wakeOneQuickly(m);
 }
 static void lock(System& o, Thread& t) { lockMutex(o, t, arg(t, 0)); }
 static void unlock(System& o, Thread& t) { unlockMutex(o, t, arg(t, 0)); }
@@ -60,13 +74,13 @@ static void copyMessage(System& o, uint32_t to, uint32_t from) { for (uint32_t k
 const System::Function LOCK_FUNCTIONS[] = {
   {"OSInitMutex", [](System& o, Thread& t) { initMutex(o, arg(t, 0), 0); }},
   {"OSInitMutexEx", [](System& o, Thread& t) { initMutex(o, arg(t, 0), arg(t, 1)); }},
-  {"OSLockMutex", lock},
-  {"OSTryLockMutex", tryIt},
-  {"OSUnlockMutex", unlock},
+  {"OSLockMutex", lock, false, true},
+  {"OSTryLockMutex", tryIt, false, true},
+  {"OSUnlockMutex", unlock, false, true},
   {"OSFastMutex_Init", [](System& o, Thread& t) { initMutex(o, arg(t, 0), arg(t, 1)); o.w32(arg(t, 0), 0x664D7458); }},
-  {"OSFastMutex_Lock", lock},
-  {"OSFastMutex_TryLock", tryIt},
-  {"OSFastMutex_Unlock", unlock},
+  {"OSFastMutex_Lock", lock, false, true},
+  {"OSFastMutex_TryLock", tryIt, false, true},
+  {"OSFastMutex_Unlock", unlock, false, true},
 
   {"OSInitCond", [](System& o, Thread& t) { for (uint32_t k = 0; k < 0x1C; k += 4) o.w32(arg(t, 0) + k, 0); o.w32(arg(t, 0), 0x634E6456); }},
   {"OSWaitCond", [](System& o, Thread& t) {  // gives the lock back, sleeps, and takes the lock again as often as before
@@ -80,7 +94,7 @@ const System::Function LOCK_FUNCTIONS[] = {
     t.s.pc = o.functionAddress("coreinit", "rocsuCondLock");
   }},
   {"rocsuCondLock", [](System& o, Thread& t) {
-    if (!tryLock(o, t, arg(t, 0))) return o.wait(t, arg(t, 0), "waits for a lock", true);
+    if (!lockOrWait(o, t, arg(t, 0))) return;
     o.w32(arg(t, 0) + COUNT, t.result);
   }},
   {"OSSignalCond", [](System& o, Thread& t) { o.wakeAll(arg(t, 0)); }},

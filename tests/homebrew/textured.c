@@ -95,9 +95,21 @@ static void draw(f32 c, f32 s) {
   GX2SetFetchShader(fetchShader); GX2SetShaderModeEx(0, 48, 64, 0, 0, 200, 192); GX2SetVertexShader(vertexShader); GX2SetPixelShader(pixelShader);
   GX2SetPixelSampler(samplers[0], 0);
   /* the picture for the small screen */
+#ifdef TALL  /* as two pictures, one below the other. Games do that with shadows */
+  for (int n = 0; n < 2; n++) {
+    static u32 half[0x9C / 4];
+    for (int k = 0; k < 0x9C / 4; k++) half[k] = small[k];
+    half[2] = 128; half[9] = small[9] + n * small[8] / 2; GX2InitColorBufferRegs(half);
+    start3d(half, smallDepth, 256, 128, .4f, .2f, .1f);
+    GX2SetViewport(0, n * -128.f, 256, 256, 0, 1);
+    view(.3125f, -.3125f, 0, -.15625f, .3515625f, -.15625f, 0, -.05f, 10 / 64.f, .5f, c, -s);
+    GX2SetPixelTexture(textures[COLORS], 0); GX2DrawEx(4, 36, 0, 1);
+  }
+#else
   start3d(small, smallDepth, 256, 256, .4f, .2f, .1f);
   view(.3125f, -.3125f, 0, -.15625f, .3515625f, -.15625f, 0, -.05f, 10 / 64.f, .5f, c, -s);
   GX2SetPixelTexture(textures[COLORS], 0); GX2DrawEx(4, 36, 0, 1);
+#endif
   GX2Invalidate(0x40, (void*)small[9], small[8]);
   /* everything */
   start3d(color, depth, W, H, .02f, .07f, .16f);
@@ -139,6 +151,10 @@ int start(void) {
   for (u32 k = 0; k < sizeof pixelRegisters / 4; k++) code[1][k] = LE(pixelRegisters[k]);
   v[0] = 8; v[2] = 0 << 1; v[3] = 1; v[4] = 0; v[0x10] = 2; v[0x11] = 0; v[0x12] = 1; v[0xD0 / 4] = sizeof vertexRegisters; v[0xD4 / 4] = (u32)code[0];
   p[0] = 8; p[1] = 2; p[2] = 1; p[4] = 1; p[5] = 0; p[0x94 / 4] = 15; p[0xA4 / 4] = sizeof pixelRegisters; p[0xA8 / 4] = (u32)code[1];
+#ifdef TALL  /* and the shaders are in buffers that the library made: nothing says where the code is, except the buffer's description at the end */
+  v[0x128 / 4] = 4; v[0x12C / 4] = v[0xD0 / 4] / 4; v[0x130 / 4] = v[0xD4 / 4]; v[0xD0 / 4] = v[0xD4 / 4] = 0;
+  p[0xDC / 4] = 4; p[0xE0 / 4] = p[0xA4 / 4] / 4; p[0xE4 / 4] = p[0xA8 / 4]; p[0xA4 / 4] = p[0xA8 / 4] = 0;
+#endif
   makeCube();
 
   /* the pictures */

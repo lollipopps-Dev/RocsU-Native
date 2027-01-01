@@ -47,7 +47,9 @@ The project is inspired by Peanuts Native, which takes a similar approach to Nin
 | Game | Status |
 | --- | --- |
 | Captain Toad: Treasure Tracker | Playable on one device, an AYN Thor Max: the first levels, with sound, at 60 pictures a second most of the time. Not finished: moments with new textures still stutter |
-| LEGO City Undercover | Can be built. Its missing system functions were added in 0.0.14-i. Not tested yet |
+| LEGO City Undercover | Runs on the AYN Thor Max with picture and sound (0.0.14-i), but it is not smooth yet: mostly 43 to 60 pictures per second, with short stops |
+| Minecraft: Story Mode | Can be built and starts, then stopped at its first shader in 0.0.14-i. Repaired in 0.0.14-j, not tested yet |
+| Mario Tennis: Ultra Smash | Can be built since 0.0.14-i. It cannot start yet: 190 system functions are missing |
 
 Development focuses on one game at a time. Other games may start or stop early: "Check game" in the app says what is missing.
 
