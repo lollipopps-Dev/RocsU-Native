@@ -4,5 +4,7 @@ plain rows: ok
 alarms, and alone on a core: ok
 folders: ok
 no internet: ok
+keyboard: ok
+large files: ok
 small settings: ok
 end: ok

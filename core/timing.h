@@ -33,6 +33,7 @@ class Timing {
   }
   // Returns what this thread did before.
   static Work change(Work to) {
+    if (lane < 0) return current_;
     const uint64_t now = ticks();
     if (std::atomic<uint64_t>& s = spent[lane][int(current_)]; last_) s.store(s.load(std::memory_order_relaxed) + now - last_, std::memory_order_relaxed);
     last_ = now;
@@ -40,7 +41,7 @@ class Timing {
     current_ = to;
     return before;
   }
-  static inline thread_local int lane = 0;                                   // 0: the program, 1: graphics, 2: the graphics chip's, 3 and 4: the program's other cores. Other threads must not count
+  static inline thread_local int lane = 0;                                   // 0: the program, 1: graphics, 2: the graphics chip's, 3 and 4: the program's other cores. Other threads must not count: less than 0
   static constexpr int LANES = 5;
   static void here() { core[lane].store(sched_getcpu(), std::memory_order_relaxed); }  // remembers which core of this device the thread is on
   static inline std::atomic<int> core[LANES]{};

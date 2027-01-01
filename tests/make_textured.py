@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""make_textured.py out.ppm: the still picture of tests/homebrew/textured.c, calculated without a graphics chip, without the shaders and without RocsU's code.
+"""make_textured.py out.ppm [floats]: the still picture of tests/homebrew/textured.c, calculated without a graphics chip, without the shaders and without RocsU's code.
+floats: the points of the third texture are mixed.
 All edges, also those between the points of a texture, run between the centers of the points on the screen."""
 import sys
 from math import floor
@@ -11,6 +12,12 @@ def packed(x, y):
     a, b = x // 4, y // 4
     return (a / 31, 20 / 63, (31 - b) / 31) if (x ^ y) & 2 else ((31 - a) / 31, b * 4 / 63, 8 / 31)
 def rings(x, y): return ((255 - ((x - 32) ** 2 + (y - 32) ** 2) // 8) / 255,) * 3
+
+def look(texture, x, y):
+    if not (texture is rings and "floats" in sys.argv): return texture(floor(x), floor(y))
+    i, j = floor(x - .5), floor(y - .5)
+    p, q = x - .5 - i, y - .5 - j
+    return tuple((a * (1 - p) + b * p) * (1 - q) + (c * (1 - p) + d * p) * q for a, b, c, d in zip(texture(i, j), texture(i + 1, j), texture(i, j + 1), texture(i + 1, j + 1)))
 
 def cube(picture, near, center, size, texture, seen):
     """size: half a side to the right, half a side down, half a side up. seen: how many of the 64 points are on one side"""
@@ -30,7 +37,7 @@ def cube(picture, near, center, size, texture, seen):
                 z = .5 - .05 * sum(at(a, b))
                 if z >= near[y][x]: continue
                 near[y][x] = z
-                c = texture(floor(32 + a * seen / 2), floor(32 + b * seen / 2))
+                c = look(texture, 32 + a * seen / 2, 32 + b * seen / 2)
                 picture[y][x] = tuple(v * LIGHT[axis] for v in c)
 
 picture = [[(.02, .07, .16)] * W for _ in range(H)]

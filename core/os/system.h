@@ -16,10 +16,12 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 #include "../loader/rpx.h"
 #include "../ppc/state.h"
 #include "files.h"
+#include "keyboard.h"
 #include "pad.h"
 
 namespace rocsu {
@@ -41,6 +43,7 @@ struct Thread {
   bool detached = false, waiting = false, done = false, timedOut = false, settling = false;
   uint32_t waitsOn = 0;         // the address of the lock, event, ... it waits for
   const char* waitsFor = "";
+  uint32_t errand = 0;          // somebody else does this work for it now, see System::besides
   uint64_t wakeAt = 0;          // or after this time. 0: never
   uint64_t order = 0;           // who became ready first
   uint64_t urgent = 0;          // it belongs to the sound: until this time, it goes on before the others get a turn
@@ -65,9 +68,11 @@ class System {
   using Runner = std::function<Stop(State&)>;
 
   System(const Rpx& program, uint8_t* mem, Runner run);
+  ~System();
   void setRunner(Runner run) { run_ = std::move(run); }
   Files* files = nullptr;       // what /vol/content and /vol/save are
   gfx::Renderer* renderer = nullptr;  // makes the pictures. Without one, a program that draws stops at GX2Init
+  Keyboard* keyboard = nullptr; // where the user types. Without it, every text that a program asks for is "RocsU"
   Pad* pad = nullptr;           // the user's hands. Without them, nobody touches the GamePad
   bool atOnce = false;          // the three cores run at the same time. Not with shuffle()
   bool skipDraws = false;       // leave out what we cannot draw yet, and write it down, instead of stopping
@@ -117,6 +122,10 @@ class System {
   bool quickly() const { return quickly_; }
   void later() { declined_ = true; }
   void aside(const std::function<void()>& work);  // for longer work of a system function that only needs the program's memory: the other cores go on
+  // For work that can take longer than a picture: another thread of ours does it, and the program's other threads go on, also those on the same core. `t` waits for
+  // it, if there is one. Then `then` runs, with the lock. Works with the same key are done one after the other.
+  void besides(Thread* t, uint32_t key, std::function<void()> work, std::function<void()> then);
+  std::string errands() const;  // for the log: how many, and how long
   // May a thread wait for this address? "No" is certain if the caller has changed what they wait for before, both with seq_cst.
   bool mayWait(uint32_t on) const { return waitingAt_[waitingAt(on)].load(std::memory_order_seq_cst); }
   void wakeOneQuickly(uint32_t on) { if (!quickly_) { wakeOne(on); return; } enter(); wakeOne(on); leave(); }
@@ -190,6 +199,15 @@ class System {
   uint32_t savePath = 0, twoPaths = 0;
   uint32_t reserveOnce(uint32_t& at, uint32_t size) { return at ? at : at = reserve(size); }
   uint64_t nextPad = 0;
+  struct Typing {  // the keyboard on the screen (keyboard.cpp)
+    bool active = false, hidden = false, okAllowed = true;
+    uint32_t number = 0;                                 // of the question that the user has not answered yet
+    bool waits = false, decided = false, ok = false;     // the answer: not told yet, told, and which button
+    uint64_t until = 0;
+    std::u16string text, hint;
+    uint32_t most = 0, receiver = 0, buffer = 0, bufferSize = 0, string = 0, change = 0, fontWork = 0, wordWork = 0;
+    int32_t mostForReceiver = -1;
+  } typing;
   uint32_t lastButtons = 0;     // what the program saw at its last look
   struct Mic { bool ready = false, open = false; uint32_t samples = 0, size = 0, read = 0, write = 0, state[9] = {}, random = 1; float low = 0; uint64_t since = 0; } mic;
   std::shared_ptr<Graphics> gx2;                         // after GX2Init
@@ -268,6 +286,17 @@ class System {
   unsigned messageCount_ = 0;
   std::string error_;
   std::atomic<bool> tell_{false};
+  struct Errand { uint32_t number, key; Thread* thread; std::function<void()> work, then; };
+  std::deque<Errand> errands_;
+  std::vector<uint32_t> errandKeys_;           // that somebody is working on
+  std::vector<std::thread> helpers_;
+  std::mutex errandLock_;
+  std::condition_variable errandNews_;
+  bool errandsEnd_ = false;
+  uint32_t lastErrand_ = 0;
+  int openErrands_ = 0;                        // with the kernel's lock
+  std::atomic<uint32_t> errandsDone_{0}, longestErrand_{0};  // microseconds
+  void runErrands();
   uint32_t reserved_ = SYSTEM_AREA;
   std::vector<uint32_t> freeTls_;  // thread-local variables of threads that have ended
   uint64_t startOfTime_ = 0;
@@ -288,7 +317,7 @@ bool systemHas(const Import& i);
 
 // The lists, by subject. Each ends with an empty name.
 extern const System::Function THREAD_FUNCTIONS[], LOCK_FUNCTIONS[], MEMORY_FUNCTIONS[], FILE_FUNCTIONS[], RUNTIME_FUNCTIONS[], GX2_FUNCTIONS[], SOUND_FUNCTIONS[], EFFECT_FUNCTIONS[], SOUND_HELPERS[], GRAPHICS_HELPERS[],
-  ZIP_FUNCTIONS[], NN_ACT[], NN_AC[], NN_FP[], NN_OLV[], NN_BOSS[], NN_NDM[], NSYSNET[], CURL[];
+  ZIP_FUNCTIONS[], KEYBOARD_FUNCTIONS[], NN_ACT[], NN_AC[], NN_FP[], NN_OLV[], NN_BOSS[], NN_NDM[], NSYSNET[], CURL[];
 extern const System::Library LIBRARIES[];
 
 // What a handler reads and answers.

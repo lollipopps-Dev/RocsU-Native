@@ -20,6 +20,7 @@ struct VulkanOptions {
   // Prepare new ways of drawing in other threads. Until one is ready, a drawing that comes again in the next picture anyway may be missing, so that
   // nothing stands still. Tests that compare single pictures leave this off.
   bool later = false;
+  bool fewMixes = false;       // for tests: as if this chip could not mix the points of 32 bit textures. Many phone chips cannot
   uint32_t slowly = 0;         // for tests: every preparation takes so many milliseconds longer
 };
 

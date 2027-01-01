@@ -534,6 +534,55 @@ void System::aside(const std::function<void()>& work) {
   work();
   if (gives) enter();
 }
+// Only when the cores run at the same time. Otherwise the order of everything must stay the same.
+void System::besides(Thread* t, uint32_t key, std::function<void()> work, std::function<void()> then) {
+  if (!atOnce || shuffle_) { work(); then(); return; }
+  if (t) { wait(*t, 0, "waits for a file", false); t->errand = ++lastErrand_; } else ++lastErrand_;
+  openErrands_++;
+  {
+    std::lock_guard hold(errandLock_);
+    errands_.push_back({lastErrand_, key, t, std::move(work), std::move(then)});
+    if (helpers_.size() < 3) helpers_.emplace_back([this] { runErrands(); });
+  }
+  errandNews_.notify_one();
+}
+void System::runErrands() {
+  Timing::lane = -1;
+  for (;;) {
+    Errand e;
+    {
+      std::unique_lock hold(errandLock_);
+      const auto next = [this] { return std::find_if(errands_.begin(), errands_.end(), [this](const Errand& x) { return std::find(errandKeys_.begin(), errandKeys_.end(), x.key) == errandKeys_.end(); }); };
+      errandNews_.wait(hold, [&] { return errandsEnd_ || next() != errands_.end(); });
+      if (errandsEnd_) return;
+      const auto n = next();
+      e = std::move(*n);
+      errands_.erase(n);
+      errandKeys_.push_back(e.key);
+    }
+    const uint64_t began = Timing::ticks();
+    e.work();
+    const uint32_t took = uint32_t(Timing::milliseconds(Timing::ticks() - began) * 1000);
+    errandsDone_++;
+    if (took > longestErrand_) longestErrand_ = took;  // almost: two at the same time may forget one
+    kernel_.lock();
+    openErrands_--;
+    if (!e.thread || (e.thread->errand == e.number && e.thread->waiting)) {  // or the program has ended that thread meanwhile
+      if (e.thread) { stopWaiting(*e.thread); e.thread->errand = 0; e.thread->order = ++order_; show(*e.thread); }
+      e.then();
+    }
+    news();
+    leave();
+    { std::lock_guard hold(errandLock_); errandKeys_.erase(std::find(errandKeys_.begin(), errandKeys_.end(), e.key)); }
+    errandNews_.notify_all();
+  }
+}
+std::string System::errands() const { return std::to_string(errandsDone_) + " larger pieces of files read or written beside the game, the longest in " + std::to_string((longestErrand_ + 500) / 1000) + " ms"; }
+System::~System() {
+  { std::lock_guard hold(errandLock_); errandsEnd_ = true; }
+  errandNews_.notify_all();
+  for (std::thread& t : helpers_) t.join();
+}
 void System::settle(Thread& by, const Thread& t) {
   if (!atOnce || shuffle_ || &by == &t) return;
   by.settling = true;  // it runs no code of the program itself. So two threads that suspend each other do not wait for ever
@@ -564,7 +613,7 @@ void System::runCore(int core) {
       continue;
     }
     uint64_t next = nextTime();
-    if (!next && othersSleep && std::none_of(threads_.begin(), threads_.end(), [](const auto& t) { return t->ready(); })) { fail("all threads wait for each other:" + threadList()); break; }
+    if (!next && othersSleep && !openErrands_ && std::none_of(threads_.begin(), threads_.end(), [](const auto& t) { return t->ready(); })) { fail("all threads wait for each other:" + threadList()); break; }
     if (!until_.empty()) next = next ? std::min(next, now() + TICKS_PER_SECOND / 10) : now() + TICKS_PER_SECOND / 10;
     // One core that wakes up for the next timer is enough. Cores that work look at the timers after every turn.
     bool kept = false;

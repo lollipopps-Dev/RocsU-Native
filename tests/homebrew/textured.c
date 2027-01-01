@@ -6,7 +6,7 @@
 extern void GX2InitTextureRegs(void*), GX2SetPixelTexture(void*, u32), GX2InitSampler(void*, int, int), GX2InitSamplerZMFilter(void*, int, int), GX2InitSamplerLOD(void*, f32, f32, f32), GX2SetPixelSampler(void*, u32), GX2SetSurfaceSwizzle(void*, u32);
 extern u32 GX2GetSurfaceSwizzle(void*), GX2GetSurfaceMipPitch(void*, u32), GX2GetSurfaceFormatBits(u32), GX2SurfaceIsCompressed(u32);
 
-static u32 fetchShader[8], vertexShader[0x134 / 4], pixelShader[0xE8 / 4], samplers[2][3];
+static u32 fetchShader[8], vertexShader[0x134 / 4], pixelShader[0xE8 / 4], samplers[3][3];
 static u8 fetchCode[256] __attribute__((aligned(256)));
 static u32 code[2][256] __attribute__((aligned(256)));
 typedef struct { f32 place[4], at[4]; } Vertex;
@@ -70,6 +70,7 @@ static void packed(u8* p, u32 x, u32 y) {  /* 4x4 points: two colors, and which 
   p[0] = a; p[1] = a >> 8; p[2] = b; p[3] = b >> 8; p[4] = p[5] = 0x50; p[6] = p[7] = 0x05;
 }
 static void rings(u8* p, u32 x, u32 y) { const int a = x - 32, b = y - 32; p[0] = 255 - (a * a + b * b) / 8; }
+static void floats(u8* p, u32 x, u32 y) { union { f32 f; u32 u; } v; rings(p, x, y); v.f = p[0] / 255.f; for (int k = 0; k < 4; k++) p[k] = v.u >> 8 * k; }
 static void largest(u8* p, u32 x, u32 y) { p[0] = 255; p[1] = p[2] = 0; p[3] = 255; }
 static void half(u8* p, u32 x, u32 y) { p[0] = x * 2; p[1] = y * 2; p[2] = 128; p[3] = 255; }
 static void quarter(u8* p, u32 x, u32 y) { p[0] = x * 4; p[1] = 255 - y * 4; p[2] = 0; p[3] = 255; }
@@ -130,6 +131,9 @@ static void draw(f32 c, f32 s) {
 #endif
   for (int k = 0; k < 3; k++) {
     view(.125f, -.125f, places[k][0], -1 / 9.f, .25f, -1 / 9.f, places[k][1], -.05f, 20 / 64.f, .5f, c, s);
+#ifdef FLOATS  /* and its points are mixed */
+    if (k == 2) GX2SetPixelSampler(samplers[2], 0);
+#endif
     GX2SetPixelTexture(textures[k], 0); GX2DrawEx(4, 36, 0, 1);
   }
   GX2SetCullOnlyControl(0, 0, 0); GX2SetDepthOnlyControl(0, 0, 7);
@@ -160,7 +164,11 @@ int start(void) {
   /* the pictures */
   fill(make(COLORS, 64, 1, 0x1A, 0x00010203, 3), 0, colors);
   fill(make(PACKED, 64, 1, 0x31, 0x00010203, 6), 0, packed);
+#ifdef FLOATS  /* the same numbers with 32 bits */
+  fill(make(GREY, 64, 1, 0x80E, 0x00000005, 0), 0, floats);
+#else
   fill(make(GREY, 64, 1, 1, 0x00000005, 0), 0, rings);
+#endif
   u32* sizes = make(SIZES, 256, 3, 0x1A, 0x00010203, 5);
   fill(sizes, 0, largest); fill(sizes, 1, half); fill(sizes, 2, quarter);
   /* a picture to draw on, and a texture that looks at it */
@@ -173,7 +181,7 @@ int start(void) {
   u32* t = textures[DRAWN];
   for (int k = 0; k < 0x74 / 4; k++) t[k] = small[k];
   t[0x78 / 4] = t[0x80 / 4] = 1; t[0x84 / 4] = 0x00010203; GX2InitTextureRegs(t);
-  GX2InitSampler(samplers[0], 0, 0); GX2InitSampler(samplers[1], 2, 0); GX2InitSamplerZMFilter(samplers[1], 1, 1); GX2InitSamplerLOD(samplers[1], 0, 13, 0);
+  GX2InitSampler(samplers[0], 0, 0); GX2InitSampler(samplers[1], 2, 0); GX2InitSampler(samplers[2], 0, 1); GX2InitSamplerZMFilter(samplers[1], 1, 1); GX2InitSamplerLOD(samplers[1], 0, 13, 0);
 
   GX2Invalidate(0x42, fetchCode, sizeof fetchCode); GX2Invalidate(0x42, code, sizeof code); GX2Invalidate(0x40, cube, sizeof cube); GX2Invalidate(0x40, square, sizeof square);
   for (int n = 0; n < 180; n++) { const f32 t = n / 120.f; if (n < 120) draw(wave(t + .25f), wave(t)); else draw(1, 0); }
