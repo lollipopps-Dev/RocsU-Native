@@ -141,6 +141,7 @@ class Library {
         }
         return out;
     }
+    boolean isBuilt(String hash) { return build(hash).exists(); }
     private File build(String hash) { return new File(home, "builds/" + hash + ".rocsu"); }
     private void setGem(String hash, Gem g) { notes.edit().putString("gem:" + hash, g.name()).apply(); }
 

@@ -39,6 +39,7 @@ struct Thread {
   uint64_t wakeAt = 0;          // or after this time. 0: never
   uint64_t order = 0;           // who became ready first
   uint64_t urgent = 0;          // it belongs to the sound: until this time, it goes on before the others get a turn
+  uint32_t tls = 0;             // its own copy of the thread-local variables, if the program has any
   size_t number = 0;            // of its place in System::busy
   bool ready() const { return !waiting && !done && suspended == 0; }
 };
@@ -235,6 +236,7 @@ class System {
   std::string error_;
   std::atomic<bool> tell_{false};
   uint32_t reserved_ = SYSTEM_AREA;
+  std::vector<uint32_t> freeTls_;  // thread-local variables of threads that have ended
   uint64_t startOfTime_ = 0;
   std::chrono::steady_clock::time_point start_;
   std::atomic<bool> pause_{false};

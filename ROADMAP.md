@@ -187,6 +187,10 @@ sound effects and lobby music in the app. Tested on Linux only. The steps after 
 - **0.0.14-f, all cores at once, and a choice of graphics driver:** both can be switched off. Tests: `at_once_*` (every test program again with the three cores at the same time, on both processors), with `cores.c`, where the cores fight over numbers, locks, messages and timers. The driver page was tried in an Android emulator, with files that are damaged, empty or not a real driver. Not tested on a device, and no real driver was loaded. The user says that the transparent coins were their own mistake: closed. **Next:** the log of level 1 and of the heavy scene, with each switch on and off, and a comparison with Cemu in the same performance mode.
   **Tested on the Thor Max:** two runs of about a minute stay at 60 pictures a second, one in each way; in turns it fell to 56 for moments. The two extra cores do less than 2 ms of work for each picture. A Turnip build ("T31 v2", which calls itself PurpleVK 27.0.0-devel) was loaded and crashed before the first picture, while remembered ways of drawing were prepared.
 - **0.0.14-g, reports of crashes:** the place of a crash in the log, the log as a file, a simpler icon. Mesa's own Turnip 26.3.2 does not crash with our programs on Linux without a chip, so the reason must come from the device. **Next:** that report. Then the textures: one picture of 75 to 82 ms, most of it for 12 new textures.
+- **0.0.14-h, frontends, sounds, a page for the Wii U's controls, thread-local variables:** the user says that Captain Toad now stays at 60 almost all the time, also with the added driver. Tests: `thread_variables` and `rpx_damaged` for the variables; the rest in an Android emulator with made-up files. **Next:** the four frontends on the Thor Max
+
+**Decided by the user (2026-12-31):** the next game is **LEGO City Undercover**. It takes the place of "the slow game" in 0.0.17. First step: its "Check game" report, which names every system function that is still missing.
+Minecraft: Story Mode is a second candidate; it stopped at thread-local variables until 0.0.14-h.
 
 **Decided by the user (2026-12-30):** 0.0.9-f is the last small version of 0.0.9. If the first frame is not there by then, all the rest goes into 0.0.10, and 0.0.10 is only
 released when the game can be seen and moves with the controls.
@@ -213,7 +217,7 @@ released when the game can be seen and moves with the controls.
 
 | Step | Build | Pass if | Fail if |
 | --- | --- | --- | --- |
-| **0.0.17** 📱 | The slow game chosen in 0.0.0, taken to the same scene | Compared with Cemu in that scene: higher average frame rate, fewer slow frames **and** less battery used, in 3 runs out of 3 | Any of the three is not better. We publish the numbers either way |
+| **0.0.17** 📱 | LEGO City Undercover, taken to the same scene | Compared with Cemu in that scene: higher average frame rate, fewer slow frames **and** less battery used, in 3 runs out of 3 | Any of the three is not better. We publish the numbers either way |
 
 0.0.17 is really a repeat of 0.0.3 to 0.0.16 for a harder game, and gets split into steps when we reach it.
 After 0.0.16 we also decide whether a public alpha is ready.

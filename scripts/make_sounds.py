@@ -135,6 +135,14 @@ def music():
     x = echo(dry, room(1.6, 3), 0.22, True) + echo(far, room(3.6, 4, 4000), 0.7, True)
     save("lobby", np.tanh(x * 1.2 / np.abs(x).max()), 0.7, 4)
 
+def color():  # the grey rock gets its color. After the music, so that the chance numbers of the older sounds stay the same
+    n = hz
+    effect("grow", 0.4, (0, pebble(n("D6"), 0.5)), (0.01, gem(n("D6"), 0.6)))
+    shine = [(0.30 + k * 0.045, gem(n(p), 0.45)) for k, p in enumerate(["D5", "A5", "D6", "E6", "F#6", "A6", "B6"])]
+    effect("color", 0.65, (0, grind(0.42, 300, 5000)), (0.30, thud(n("D2"))), (0.30, slate(n("D4"))), (0.30, slate(n("A4"), 0.8)), (0.30, slate(n("F#5"), 0.6)), *shine,
+           (0.95, gem(n("D6"), 0.3)), (1.1, gem(n("A6"), 0.22)), wet=0.8)
+
 os.makedirs(OUT, exist_ok=True)
 effects()
 music()
+color()

@@ -111,6 +111,7 @@ Thread& System::create(uint32_t addr, uint32_t entry, uint32_t a, uint32_t b, ui
   Thread* t = find(addr);  // the same structure may be used again for a new thread
   if (!t) threads_.push_back(std::make_unique<Thread>()), t = threads_.back().get();
   for (Thread*& c : current_) if (c == t) c = nullptr;
+  if (t->tls) freeTls_.push_back(t->tls);
   *t = Thread{};
   State& s = t->s;
   s.mem = mem;
@@ -129,6 +130,11 @@ Thread& System::create(uint32_t addr, uint32_t entry, uint32_t a, uint32_t b, ui
   t->cores = attributes & 7 ? attributes & 7 : 7;
   t->detached = attributes & 8;
   t->order = ++order_;
+  if (program_.tlsSize) {  // it gets them here and not when it first asks, so that asking needs no lock
+    if (freeTls_.empty()) t->tls = reserve(program_.tlsSize, program_.tlsAlign);
+    else t->tls = freeTls_.back(), freeTls_.pop_back();
+    memcpy(mem + t->tls, mem + program_.tlsStart, program_.tlsSize);
+  }
   for (size_t k = 0; k < threads_.size(); k++) if (threads_[k].get() == t) t->number = k;
   memset(mem + addr, 0, 0x6A0);
   w32(addr, 0x4F53436F); w32(addr + 4, 0x6E747874);  // "OSContxt"
@@ -148,6 +154,7 @@ void System::show(Thread& t) {
 }
 void System::finish(Thread& t) {
   t.done = true;
+  if (t.tls) { freeTls_.push_back(t.tls); t.tls = 0; }
   w32(t.addr + 0x334, t.result);
   show(t);
   wakeAll(t.addr + 0x368);
@@ -251,6 +258,8 @@ void System::runQuick(Thread& t, Stop& r, uint32_t seen) {
     calls_.fetch_add(1, std::memory_order_relaxed);
     recent_[n].fetch_add(1, std::memory_order_relaxed);
     quickCalls_[n].fetch_add(1, std::memory_order_relaxed);
+    // A function can end with a jump to a quick one. Then it returns to whoever called the function, and for the first function of a thread or a callback, that is the system.
+    if (t.s.pc >= IMPORT_BASE && t.s.pc < IMPORT_END) { r = Stop::None; continue; }
     r = run_(t.s);
   }
 }

@@ -575,7 +575,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
             blows |= w == Buttons.Wii.BLOW;
         }
         press(all);
-        blow(blows);
+        blow(blows && settings.get(PlaySettings.Choice.BLOWING) == 0);
         if ((all & PLUS_AND_MINUS) != PLUS_AND_MINUS) clock.removeCallbacks(held);
         else if (!clock.hasCallbacks(held)) clock.postDelayed(held, 1000);
     }

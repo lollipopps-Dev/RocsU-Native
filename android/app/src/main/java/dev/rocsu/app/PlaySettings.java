@@ -16,6 +16,7 @@ class PlaySettings {
         TOUCH("On", "Off"),
         MOTION("On", "Off"),
         VIBRATION("On", "Off"),
+        BLOWING("On", "Off"),
         CAMERA_X("Normal", "Reversed"),
         CAMERA_Y("Normal", "Reversed"),
         PAUSES("The game pauses", "The game goes on"),
@@ -29,5 +30,6 @@ class PlaySettings {
     PlaySettings(Context c) { notes = c.getSharedPreferences("play", Context.MODE_PRIVATE); buttons = new Buttons(notes, this); }
     int get(Choice c) { return Math.floorMod(notes.getInt(c.name(), 0), c.texts.length); }
     String text(Choice c) { return c.texts[get(c)]; }
+    void set(Choice c, int to) { notes.edit().putInt(c.name(), to).apply(); }
     void next(Choice c) { notes.edit().putInt(c.name(), (get(c) + 1) % c.texts.length).apply(); }
 }

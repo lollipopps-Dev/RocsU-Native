@@ -71,7 +71,7 @@ public class MainActivity extends Activity {
     static native String selfTest();  // "" means it passed
 
     private interface Job { void run() throws Exception; }
-    private enum Page { HOME, GAME, PROBLEM, CHECK, FOLDERS, ALLOW, BROWSE, OUTPUT, LOG, MORE, UPDATE, FILES, ABOUT, DRIVERS }
+    private enum Page { HOME, GAME, PROBLEM, CHECK, FOLDERS, ALLOW, BROWSE, OUTPUT, LOG, MORE, UPDATE, FILES, ABOUT, DRIVERS, FRONTENDS, FRONTEND }
 
     // The screen
     private Page page = Page.HOME;
@@ -174,7 +174,9 @@ public class MainActivity extends Activity {
         String last = notes.getString("path", null);
         if (last != null && !notes.contains("folders") && new File(last).getParent() != null) addFolder(new File(last).getParentFile());  // from 0.0.2-e or older
         show(Page.HOME);
+        if (state == null) fromFrontend(getIntent());
     }
+    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); fromFrontend(i); }
 
     /** On a wide screen the stone is on the left, in front of the page, so it can sit on a cover. On a tall one it is on top. */
     private void arrange() {
@@ -364,8 +366,10 @@ public class MainActivity extends Activity {
                     if (mine != scans) return;
                     note(e.title + "\nFile: " + e.source.getName() + (e.problem.isEmpty() ? "\nProgram: " + e.game.program.getName() + ", " + e.game.program.length() + " bytes\nSHA-256: " + e.hash + "\n" + e.state() + (e.told.isEmpty() ? "" : "\n" + e.told.trim()) : "\n" + e.problem));
                     home.refresh();
+                    startWanted(false);
                 });
             }
+            runOnUiThread(() -> { if (mine == scans) { startWanted(true); tellFrontends(); } });
             try { if (mine == scans) library.tidy(todo); } catch (Exception e) { /* only space, next time again */ }
         }).start();
         if (then != null) then.run();
@@ -440,6 +444,8 @@ public class MainActivity extends Activity {
             case FILES: filesPage(); break;
             case ABOUT: aboutPage(); break;
             case DRIVERS: driversPage(); break;
+            case FRONTENDS: frontendsPage(); break;
+            case FRONTEND: frontendPage(); break;
         }
         hints();
         if (!wide) {  // the stone sits on top: buttons come first, and the stone gets the room that is left
@@ -463,7 +469,7 @@ public class MainActivity extends Activity {
     /** Going deeper, pages come from the right; going back, from the left. The same page again just changes. */
     private void change(LinearLayout old) {
         String place = page + (page == Page.BROWSE ? String.valueOf(browsing) : page == Page.GAME ? fingerprint : "");
-        int depth = page == Page.HOME ? 0 : page == Page.BROWSE ? 2 + (browsing == null ? 0 : browsing.getPath().length()) : page == Page.OUTPUT || page == Page.LOG || page == Page.CHECK || page == Page.FOLDERS || page == Page.FILES || page == Page.ABOUT || page == Page.DRIVERS ? 2 : 1;
+        int depth = page == Page.HOME ? 0 : page == Page.BROWSE ? 2 + (browsing == null ? 0 : browsing.getPath().length()) : page == Page.OUTPUT || page == Page.LOG || page == Page.CHECK || page == Page.FOLDERS || page == Page.FILES || page == Page.ABOUT || page == Page.DRIVERS || page == Page.FRONTENDS ? 2 : page == Page.FRONTEND ? 3 : 1;
         int side = depth < shownDepth ? -1 : 1;
         boolean same = place.equals(shownPlace);
         shownPlace = place;
@@ -779,6 +785,89 @@ public class MainActivity extends Activity {
         row("Add games", (Runnable) this::pickFolder, "Back", (Runnable) () -> show(Page.MORE));
     }
 
+    // --- frontends ------------------------------------------------------------------------------------
+
+    static final String START = "rocsuStart";
+    private String starting;      // the game that a frontend wants, until it is found
+    private boolean forFrontend;  // when this game ends, the frontend comes back
+    private Frontends.Kind frontend = Frontends.Kind.ESDE;
+    private Frontends frontends() { return new Frontends(this, library); }
+
+    /** The games are read again when we come to the front, and startWanted() hears about each of them. */
+    private void fromFrontend(Intent i) {
+        String wanted = i.getStringExtra(START);
+        if (wanted == null || (i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+        i.removeExtra(START);
+        note("A frontend asks for " + (wanted.startsWith("hash:") ? "the game " + wanted.substring(5, 17) : new File(wanted).getName()));
+        if (busy) { android.widget.Toast.makeText(this, "RocsU is busy. Try again when it has finished.", android.widget.Toast.LENGTH_LONG).show(); return; }
+        if (popup != null) closePopup();
+        starting = wanted;
+        say("Starting your game", false);
+        show(Page.HOME);
+    }
+    /** last: every game has been read. */
+    private void startWanted(boolean last) {
+        if (starting == null || busy) return;
+        for (Library.Entry e : games) {
+            if (!e.loaded || !isWanted(e)) continue;
+            starting = null;
+            open(e);
+            if (page != Page.GAME) return;  // it has a problem, and the page says which
+            if (!built) { say("Build this game first. After that, it starts from your frontend.", false); show(Page.GAME); return; }
+            if (!e.supported()) return;
+            forFrontend = true;
+            play();
+            return;
+        }
+        if (!last) return;
+        starting = null;
+        say("The game that your frontend asked for is not on your shelf. Press \"Add games\" and pick the folder that it is in.", true);
+        show(Page.HOME);
+    }
+    private boolean isWanted(Library.Entry e) {
+        if (starting.startsWith("hash:")) return starting.equals("hash:" + e.hash);
+        try {
+            String wanted = new File(starting).getCanonicalPath(), here = e.source.getCanonicalPath();
+            return wanted.equals(here) || wanted.startsWith(here + "/");  // a frontend may know a folder's program and not the folder
+        } catch (IOException x) { return false; }
+    }
+    /** Once a frontend was added, its list follows the builds. */
+    private void tellFrontends() {
+        if (!getPreferences(MODE_PRIVATE).getBoolean("frontends", false) || !Environment.isExternalStorageManager()) return;
+        try { frontends().refresh(games); } catch (IOException e) { note("The list for frontends is not up to date: " + e.getMessage()); }
+    }
+    private Runnable to(Frontends.Kind k) { return () -> { frontend = k; say("", false); show(Page.FRONTEND); }; }
+    private void frontendsPage() {
+        title("Add to Frontend");
+        line("A frontend is an app that shows the games of all your emulators in one place. Which one do you use?", Look.HAZE);
+        row("ES-DE", to(Frontends.Kind.ESDE), "Daijisho", to(Frontends.Kind.DAIJISHO));
+        row("Cocoon", to(Frontends.Kind.COCOON), "iisu", to(Frontends.Kind.IISU));
+        row("Back", (Runnable) this::back);
+    }
+    private void frontendPage() {
+        title("Add to " + frontend.title);
+        if (!notice.isEmpty()) line(notice, noticeIsBad ? Look.GARNET : Look.TURQUOISE);
+        StringBuilder s = new StringBuilder();
+        for (int k = 0; k < frontend.steps.length; k++) s.append(k == 0 ? "" : "\n").append(k + 1).append(". ").append(frontend.steps[k]);
+        s.append("\n\nOnly games that you have built are shown. New ones are added by themselves.");
+        textPanel(s);
+        output.setTypeface(Look.font(this, 400));
+        output.setTextSize(16);
+        Runnable add = () -> {
+            if (!Environment.isExternalStorageManager()) { say("RocsU needs access to your files first. Add your games, then come back.", true); show(Page.FRONTEND); return; }
+            try {
+                int n = frontends().refresh(games);
+                String done = frontends().add(frontend);
+                getPreferences(MODE_PRIVATE).edit().putBoolean("frontends", true).apply();
+                note(frontend.title + ": added, with " + n + (n == 1 ? " game" : " games"));
+                say(done + (n == 0 ? " You have no built game yet." : ""), false);
+                sounds.play(Sounds.Sound.SAVED);
+            } catch (IOException e) { note(frontend.title + ": " + e.getMessage()); say("That did not work: " + e.getMessage() + ".", true); sounds.play(Sounds.Sound.WRONG); }
+            show(Page.FRONTEND);
+        };
+        row(frontend.button, add, "Back", (Runnable) this::back);
+    }
+
     // --- graphics drivers ----------------------------------------------------------------------------
 
     private boolean allCores() { return getPreferences(MODE_PRIVATE).getBoolean("cores", true); }
@@ -873,6 +962,7 @@ public class MainActivity extends Activity {
         int folders = folders().size();
         List<Card> cards = new ArrayList<>();
         cards.add(new Card(this, Sign.Kind.FOLDERS, "Game folders", folders == 0 ? "None yet" : folders == 1 ? "1 folder" : folders + " folders", "The folders RocsU looks in for games. Add more, or take one off the shelf. Your files stay where they are.", () -> show(Page.FOLDERS), "Games found", "" + games.size()));
+        cards.add(new Card(this, Sign.Kind.SHELF, "Add to Frontend", "Cocoon, iisu, Daijisho, ES-DE", "Shows your built games in another app that has all your games. With a short guide for each.", () -> show(Page.FRONTENDS)));
         cards.add(new Card(this, Sign.Kind.UPDATE, "Updates", !notice.isEmpty() ? notice : asking ? "Looking for an update" : newer != null ? newer.version + " is out" : "Look for an update",
                 "Asks GitHub for a newer version, and updates from inside the app. It sends nothing about you, your device or your games.", this::updatePageOrAsk, "You have", version()));
         cards.add(new Card(this, Sign.Kind.CLOCK, "Automatic checks", looksForUpdates() ? "On" : "Off", "Looks for an update when you open the app, and shows it to you.", () -> {
@@ -1041,7 +1131,8 @@ public class MainActivity extends Activity {
         sounds.play(Sounds.Sound.BACK);
         say("", false);
         if (page == Page.BROWSE) { endBrowsing(); return; }
-        show((page == Page.OUTPUT || page == Page.LOG || page == Page.CHECK || page == Page.FILES) && game != null ? Page.GAME : page == Page.FOLDERS || page == Page.ABOUT || page == Page.DRIVERS || page == Page.LOG || page == Page.OUTPUT ? Page.MORE : Page.HOME);
+        if (page == Page.FRONTEND) { show(Page.FRONTENDS); return; }
+        show((page == Page.OUTPUT || page == Page.LOG || page == Page.CHECK || page == Page.FILES) && game != null ? Page.GAME : page == Page.FOLDERS || page == Page.ABOUT || page == Page.DRIVERS || page == Page.FRONTENDS || page == Page.LOG || page == Page.OUTPUT ? Page.MORE : Page.HOME);
     }
     @Override protected void onDestroy() { cancel(); unregisterReceiver(installing); sounds.close(); super.onDestroy(); }
 
@@ -1085,7 +1176,7 @@ public class MainActivity extends Activity {
 
     /** Opens the news about an update by itself, once. */
     private void offer() {
-        if (offered || newer == null || busy || popup != null || page != Page.HOME || isDestroyed()) return;
+        if (starting != null || offered || newer == null || busy || popup != null || page != Page.HOME || isDestroyed()) return;
         offered = true;
         sounds.play(Sounds.Sound.NEWS);
         popupAt = SystemClock.uptimeMillis();
@@ -1211,6 +1302,7 @@ public class MainActivity extends Activity {
                 updater.download(r, file, percent -> runOnUiThread(() -> {
                     if (!busy) return;
                     if (popupStone != null) popupStone.cutTo(percent / 100f);
+                    sounds.grow(percent / 100f);
                     motion.wake();
                     if (popupProgress != null) popupProgress.setText(percent < 100 ? percent + "% of " + (r.size + 999_999) / 1_000_000 + " MB" : "Checking");
                 }));
@@ -1224,7 +1316,8 @@ public class MainActivity extends Activity {
         }, () -> {
             updater = null;
             if (stopped[0]) say("Update cancelled.", false);
-            else if (done[0]) say("Android asks you now. The app closes when the update is in: open it again.", false);
+            else if (done[0]) sounds.play(Sounds.Sound.COLOR);
+            if (done[0]) say("Android asks you now. The app closes when the update is in: open it again.", false);
             show(Page.UPDATE);
         });
     }
@@ -1356,11 +1449,12 @@ public class MainActivity extends Activity {
             building = false;
             built = entry.built = code[0] == 0 && saved.exists();
             home.refresh();
+            tellFrontends();
             if (built) note("Build finished");
             else if (!noticeIsBad) { say(ended("Build", code[0]), code[0] != Tool.CANCELLED); note(notice); }
             if (built || code[0] == Tool.CANCELLED) show(Page.GAME);
             else { outputTitle = notice; show(Page.OUTPUT); }
-            if (built) { motion.celebrate(); sounds.play(Sounds.Sound.DONE); }
+            if (built) { motion.celebrate(); sounds.play(Sounds.Sound.COLOR); }
             else if (code[0] != Tool.CANCELLED) sounds.play(Sounds.Sound.WRONG);
         });
     }
@@ -1377,6 +1471,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (!busy) return;
                     stone.cutTo(percent / 100f);
+                    sounds.grow(percent / 100f);
                     motion.wake();
                     if (progressText != null) progressText.setText(percent < 100 ? percent + "% translated" : "Saving the build");
                     tellLower();
@@ -1607,6 +1702,8 @@ public class MainActivity extends Activity {
         if (result == GameActivity.ENDED) Drivers.trying(getFilesDir()).delete();  // it ran to its end
         driverFailed(text);
         show(Page.OUTPUT);
+        if (forFrontend && result >= RESULT_FIRST_USER && (result == GameActivity.LEFT || result == GameActivity.ENDED)) moveTaskToBack(true);  // the frontend is behind us
+        forFrontend = false;
         if (result == RESULT_CANCELED) whyCrashed(getPreferences(MODE_PRIVATE).getLong("screenSince", 0));
     }
     /** Android needs a moment to write down what happened. */

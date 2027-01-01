@@ -85,6 +85,11 @@ const System::Function RUNTIME_FUNCTIONS[] = {
 
   // Libraries loaded while running. A function we do not have gets an address too, and stops the run with its name when used.
   {"OSDynLoad_SetAllocator", [](System&, Thread& t) { answer(t, 0); }},
+  {"OSDynLoad_SetTLSAllocator", [](System&, Thread& t) { answer(t, 0); }, true},  // the copies are in the system's own memory
+  {"__tls_get_addr", [](System& o, Thread& t) {  // which program, how far from the beginning
+    if (!t.tls || o.r32(arg(t, 0)) != TLS_MODULE) return o.fail("a thread-local variable was looked up that this program does not have");
+    answer(t, t.tls + o.r32(arg(t, 0) + 4));
+  }, false, true},
   {"OSDynLoad_Acquire", [](System& o, Thread& t) {
     std::string name = o.text(arg(t, 0), 256);
     if (const size_t slash = name.rfind('/'); slash != std::string::npos) name.erase(0, slash + 1);

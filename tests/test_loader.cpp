@@ -1,4 +1,4 @@
-// 10,000 damaged copies of a good RPX: each must be read, or refused with a message. Never a crash or a hang.
+// 20,000 damaged copies of two good RPX files, one of them with thread-local variables: each must be read, or refused with a message. Never a crash or a hang.
 #include <cstring>
 #include <random>
 #include <vector>
@@ -8,13 +8,18 @@
 #include "check.h"
 using namespace rocsu;
 
-int main(int argc, char** argv) {
-  if (argc != 2) return 2;
-  FILE* f = fopen(argv[1], "rb");
-  if (!f) return 2;
-  std::vector<uint8_t> good(1 << 20);
-  good.resize(fread(good.data(), 1, good.size(), f));
+static std::vector<uint8_t> file(const char* name) {
+  std::vector<uint8_t> b(1 << 20);
+  FILE* f = fopen(name, "rb");
+  if (!f) exit(2);
+  b.resize(fread(b.data(), 1, b.size(), f));
   fclose(f);
+  return b;
+}
+
+int main(int argc, char** argv) {
+  if (argc != 3) return 2;
+  std::vector<uint8_t> good = file(argv[1]);
   uint8_t* mem = guestMemory();
   Rpx r;
   CHECK(readRpx(good, r).empty()); CHECK(r.load(mem).empty()); CHECK_EQ(r.imports.size(), 1u);
@@ -48,10 +53,16 @@ int main(int argc, char** argv) {
     CHECK(!big.load(mem).empty());  // out of reach for both kinds: refused, never wrong
   }
   CHECK(!readRpx({}, r).empty());
+  // Thread-local variables: which program, and how far from the beginning. See tests/homebrew/tls.c.
+  const std::vector<uint8_t> other = file(argv[2]);
+  CHECK(readRpx(other, r).empty()); CHECK(r.load(mem).empty()); CHECK_EQ(r.tlsSize, 56u); CHECK_EQ(r.tlsAlign, 32u); CHECK_EQ(rd32(mem, r.tlsStart), 0x12345678u);
+  std::vector<uint32_t> found;
+  for (auto& x : r.relocs) if (x.type == R_DTPMOD32 || x.type == R_DTPREL32) found.push_back(rd32(mem, x.offset));
+  CHECK((found == std::vector<uint32_t>{TLS_MODULE, 0, TLS_MODULE, 12, TLS_MODULE, 52}));
   std::mt19937 rng(7);
   int refused = 0, accepted = 0;
-  for (int k = 0; k < 10000; k++) {
-    std::vector<uint8_t> bad = good;
+  for (int k = 0; k < 20000; k++) {
+    std::vector<uint8_t> bad = k % 4 < 2 ? good : other;
     if (k % 5 == 0) bad.resize(rng() % bad.size());                    // cut short
     int hits = 1 + rng() % 4;
     for (int h = 0; h < hits && !bad.empty(); h++) {
@@ -66,6 +77,6 @@ int main(int argc, char** argv) {
     if (total < (16u << 20)) { if (r.load(mem).empty()) inspect(r, mem, [](const Import&) { return false; }).text(); madvise(mem, (1ull << 32) + 65536, MADV_DONTNEED); }
   }
   printf("%d refused, %d read\n", refused, accepted);
-  CHECK_EQ(refused + accepted, 10000); CHECK(refused > 1000);
+  CHECK_EQ(refused + accepted, 20000); CHECK(refused > 1000);
   return done("test_loader");
 }

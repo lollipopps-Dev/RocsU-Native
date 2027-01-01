@@ -19,7 +19,7 @@ endforeach()
 
 add_custom_command(OUTPUT ${HB}/hello.rpx ${HB}/hello.readrpl ${HB}/hello.expected
   COMMAND ${ROOT}/scripts/build_homebrew.sh ${HB}
-  DEPENDS tests/homebrew/hello.c tests/homebrew/cancel.S tests/homebrew/gaps.S tests/homebrew/system.c tests/homebrew/boot.c tests/homebrew/triangle.c tests/homebrew/cube.c tests/homebrew/textured.c tests/homebrew/states.c tests/homebrew/sound.c tests/homebrew/late.c tests/homebrew/stream.c tests/homebrew/mix.c tests/homebrew/pad.c tests/homebrew/cores.c tests/homebrew/stage.h tests/shaders/cube.inc tests/shaders/textured.inc tests/homebrew/imports.s tests/homebrew/rpx.ld scripts/build_homebrew.sh)
+  DEPENDS tests/homebrew/hello.c tests/homebrew/cancel.S tests/homebrew/gaps.S tests/homebrew/system.c tests/homebrew/boot.c tests/homebrew/triangle.c tests/homebrew/cube.c tests/homebrew/textured.c tests/homebrew/states.c tests/homebrew/sound.c tests/homebrew/late.c tests/homebrew/stream.c tests/homebrew/mix.c tests/homebrew/pad.c tests/homebrew/cores.c tests/homebrew/tls.c tests/homebrew/stage.h tests/shaders/cube.inc tests/shaders/textured.inc tests/homebrew/imports.s tests/homebrew/rpx.ld scripts/build_homebrew.sh)
 add_custom_command(OUTPUT ${HB}/ppc_runner
   COMMAND ${CMAKE_COMMAND} -E make_directory ${HB}
   COMMAND powerpc-linux-gnu-gcc -O1 -static -no-pie -mcpu=750 -mno-altivec -Wl,--no-warnings ${ROOT}/tests/ppc_runner.c -o ${HB}/ppc_runner
@@ -29,7 +29,7 @@ add_custom_target(homebrew ALL DEPENDS ${HB}/hello.rpx ${HB}/ppc_runner)
 add_test(NAME ppc_rules COMMAND test_ppc)
 add_test(NAME ppc_against_qemu COMMAND ${ROOT}/tests/run_qemu_compare.sh ${HB}/ppc_runner 1000 ${EMU} $<TARGET_FILE:test_qemu>)
 add_test(NAME ppc_fingerprints COMMAND ${ROOT}/tests/run_qemu_digest.sh ${HB}/ppc_runner 1000 ${EMU} $<TARGET_FILE:test_qemu>)
-add_test(NAME rpx_damaged COMMAND test_loader ${HB}/hello.rpx)
+add_test(NAME rpx_damaged COMMAND test_loader ${HB}/hello.rpx ${HB}/tls.rpx)
 add_test(NAME rpx_against_readrpl COMMAND ${ROOT}/tests/run_homebrew.sh readrpl ${HB} ${EMU} $<TARGET_FILE:rocsu-cli>)
 add_test(NAME savefile COMMAND test_savefile)
 add_test(NAME texture_layouts COMMAND test_texture layouts)
@@ -89,6 +89,7 @@ else()
   set(HOW slow)
 endif()
 add_test(NAME at_once_system COMMAND ${CMAKE_COMMAND} -E env AT_ONCE=1 ${ROOT}/tests/run_system.sh ${HOW} ${HB} ${BOTH})
+add_test(NAME thread_variables COMMAND ${ROOT}/tests/run_tls.sh ${HOW} ${HB} ${BOTH})
 add_test(NAME at_once_cores COMMAND ${ROOT}/tests/run_cores.sh ${HOW} ${HB} ${BOTH})
 foreach(t sound late mix pad boot)
   add_test(NAME at_once_${t} COMMAND ${ROOT}/tests/run_${t}.sh ${HOW} ${HB} ${ROOT}/tests/at_once.sh ${BOTH})
