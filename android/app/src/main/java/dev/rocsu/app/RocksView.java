@@ -21,7 +21,6 @@ class RocksView extends View {
         float[] corner;             // x, y, z of every corner; the rock is about 1 wide
         int[] face;                 // three corners each
         float[] grain;              // every face is a little lighter or darker
-        int vein = -1;              // a face of gold, or none
         float x, y, speedX, speedY, size, near, turn, start;
         float ax, ay, az;           // the axis it tumbles around
     }
@@ -106,7 +105,6 @@ class RocksView extends View {
         a.face = f;
         a.grain = new float[f.length / 3];
         for (int k = 0; k < a.grain.length; k++) a.grain[k] = r.nextFloat() - 0.5f;
-        if (r.nextInt(3) > 0) a.vein = r.nextInt(a.grain.length);
         return a;
     }
 
@@ -141,7 +139,6 @@ class RocksView extends View {
             float lit = (nx * LX + ny * LY + nz * LZ) / (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
             float light = Math.max(0, Math.min(1, 0.36f + 0.46f * lit + 0.10f * a.grain[k / 3]));
             int color = Look.mix(DARK, LIT, light);
-            if (k / 3 == a.vein) color = Look.mix(color, Look.GOLD, 0.25f + 0.35f * light);
             color = Look.mix(DEEP, color, 0.30f + 0.36f * a.near) | 0xFF000000;  // far ones fade into the dark
             for (int j = 0, e = p; j < 3; j++, e = j == 1 ? q : r) {
                 points[2 * n] = x + t[e] * size;

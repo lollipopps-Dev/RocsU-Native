@@ -715,6 +715,23 @@ static int targets(bool strict) {
     d.row(std::string("three depth pictures in one tall texture") + (compares ? ", compared" : "") + (time ? ", later" : ""), in, right, [&](Asm& a) { a.look(compares ? READ_C_LZ : READ_LZ, 0, 0, 0, {0, 1, 2, 3}, 3); a.lookClause(); return R(3, 0); });
   }
 
+  // The depth goes into a picture of colors by way of a special state, and a shader reads it there. Later the same again, with another depth.
+  for (int time = 0; time < 2; time++) {
+    static uint32_t from, to;
+    if (!time) { from = place += 0x800000; to = place += 0x800000; }
+    clear(0, 0, 0, from, time ? .25f : .75f, 0); clear(to, 0x80E, 1, 1, 1, 1); s.run(); usual();
+    canvas(0, to, 0x80E); depth(from); s.set(DB_RENDER_CONTROL, {5u << 24});
+    std::vector<Drawer::In8> nothing(256);
+    Asm a; a.output(0, 0, 0, true);
+    s.now = "depth to color"; s.row(0, a.finish(), nothing);
+    s.set(DB_RENDER_CONTROL, {0}); usual();
+    Picture p = makePicture(Shape::Flat, WIDTH, s.height, 1, 1, 0x80E, 4, 0, false);
+    p.address = to; d.texture(p); d.sampler({});
+    std::vector<Drawer::In8> in; std::vector<Check> right;
+    for (uint32_t x = 0; x < 256; x++) in.push_back({(float(x) + .5f) / WIDTH, .5f / float(s.height)}), right.push_back({0, time ? .25 : .75, 1e-5, false});
+    d.row(time ? "depth copied to a picture of colors, later" : "depth copied to a picture of colors", in, right, [&](Asm& b) { b.look(READ, 0, 0, 0, {0, 1, 2, 3}, 3); b.lookClause(); return R(3, 0); });
+  }
+
   // Some sizes and layers of a picture are drawn, the others are in memory. Then more of them, and then the program writes over all of it.
   for (int k = 0; k < 36; k++) {
     static const Shape SHAPES[] = {Shape::Flat, Shape::Flats, Shape::Solid};

@@ -513,6 +513,12 @@ void System::sleep(int core, uint64_t until) {
   hold.release();  // it stays locked
   asleep_[core] = false;
 }
+void System::aside(const std::function<void()>& work) {
+  const bool gives = atOnce && !shuffle_;
+  if (gives) leave();
+  work();
+  if (gives) enter();
+}
 void System::settle(Thread& by, const Thread& t) {
   if (!atOnce || shuffle_ || &by == &t) return;
   by.settling = true;  // it runs no code of the program itself. So two threads that suspend each other do not wait for ever

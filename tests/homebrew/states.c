@@ -4,7 +4,7 @@
 #define ROOM 112
 #include "stage.h"
 extern void GX2SetupContextStateEx(void*, int), GX2SetContextState(void*), GX2GetContextStateDisplayList(void*, void*, u32*), GX2CopySurface(void*, u32, u32, void*, u32, u32), GX2SetLineWidth(f32), GX2ResolveAAColorBuffer(void*, void*, u32, u32), GX2ConvertDepthBufferToTextureSurface(void*, void*, u32, u32), GX2ExpandDepthBuffer(void*);
-extern void GX2SetDepthStencilControl(int, int, int, int, int, int, int, int, int, int, int, int, int), GX2SetPolygonControl(int, int, int, int, int, int, int, int, int), GX2SetGeometryShader(void*), GX2SetStreamOutEnable(int), GX2SampleTopGPUCycle(void*), GX2SampleBottomGPUCycle(void*), GX2CalcDepthBufferHiZInfo(void*, u32*, u32*), GX2CalcColorBufferAuxInfo(void*, u32*, u32*);
+extern void GX2SetSpecialState(int, int), GX2SetDepthStencilControl(int, int, int, int, int, int, int, int, int, int, int, int, int), GX2SetPolygonControl(int, int, int, int, int, int, int, int, int), GX2SetGeometryShader(void*), GX2SetStreamOutEnable(int), GX2SampleTopGPUCycle(void*), GX2SampleBottomGPUCycle(void*), GX2CalcDepthBufferHiZInfo(void*, u32*, u32*), GX2CalcColorBufferAuxInfo(void*, u32*, u32*);
 extern void GX2SetGeometryUniformBlock(u32, u32, const void*), GX2SetGeometryShaderInputRingBuffer(void*, u32), GX2SetGeometryShaderOutputRingBuffer(void*, u32); extern u32 GX2CalcGeometryShaderInputRingBufferSize(u32), GX2TempGetGPUVersion(void), GX2GetVertexShaderGPRs(void*), GX2GetVertexShaderStackEntries(void*);
 
 static u32 vertexShader[0x134 / 4], pixelShader[0xE8 / 4], fetchShader[8];
@@ -108,7 +108,9 @@ int start(void) {
     GX2CopySurface(other, 1, 1, color, 0, 0);
     GX2SetContextState(stateB);
     GX2DrawIndexedEx(6, 9, 4, strips, 12, 1);
+    GX2SetPolygonControl(0, 0, 0, 1, 2, 2, 0, 0, 0);   /* each side has its own way of drawing, and both are filled: nothing special */
     GX2DrawEx(0x14, 6, 20, 1);
+    GX2SetPolygonControl(0, 0, 1, 1, 2, 0, 0, 0, 0); GX2SetSpecialState(5, 1); GX2SetSpecialState(5, 0); GX2SetCullOnlyControl(0, 0, 0);
     GX2DrawEx(2, 2, 26, 1);
     GX2SetScissor(640, 540, 640, 100); GX2DrawEx(0x12, 4, 28, 1);
     GX2SetContextState(0); GX2SetScissor(0, 0, 10, 10);   /* nobody remembers this */
@@ -116,6 +118,7 @@ int start(void) {
 #ifdef LEAVEOUT
     GX2SetScissor(0, 0, W, H);
     GX2SetPolygonControl(0, 0, 0, 1, 0, 0, 0, 0, 0); GX2DrawEx(0x13, 4, 36, 1); GX2SetCullOnlyControl(0, 0, 0);
+    GX2SetSpecialState(7, 1); GX2DrawEx(0x13, 4, 36, 1); GX2SetSpecialState(7, 0);
     GX2SetStreamOutEnable(1); GX2DrawEx(0x13, 4, 36, 1); GX2SetStreamOutEnable(0);
     static u32 geometry[0xC0 / 4]; geometry[2] = 1; geometry[0x4C / 4] = geometry[0x54 / 4] = sizeof vertexCode; geometry[0x50 / 4] = geometry[0x58 / 4] = (u32)vertexCode;
     GX2SetShaderModeEx(2, 48, 64, 0, 0, 200, 192); GX2SetGeometryShader(geometry); GX2DrawEx(0x13, 4, 36, 1); GX2SetShaderModeEx(0, 48, 64, 0, 0, 200, 192); GX2SetVertexShader(vertexShader);

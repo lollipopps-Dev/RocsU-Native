@@ -59,6 +59,9 @@ The user has approved adapting Cemu's graphics and system code, with credit.
 
 Commit and push only to the branch given for the session. Open a pull request only when asked.
 Never put an AI model name in the repository's code or documents.
+Commits are made under the user's name, without `Co-Authored-By` or `Claude-Session` lines (the user's wish, 2027-01-01). Before the
+first commit of a session: `git config user.name lollipopps-Dev` and
+`git config user.email 373649777+lollipopps-Dev@users.noreply.github.com`. Never use the user's private email address.
 
 ## Releases
 
