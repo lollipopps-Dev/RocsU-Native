@@ -175,6 +175,10 @@ const System::Function THREAD_FUNCTIONS[] = {
   {"OSTicksToCalendarTime", [](System& o, Thread& t) { calendar(o, arg64(t, 0) / TICKS_PER_SECOND, arg64(t, 0) % TICKS_PER_SECOND * 1000000 / TICKS_PER_SECOND, 2000, arg(t, 2)); }},
   {"FSTimeToCalendarTime", [](System& o, Thread& t) { calendar(o, arg64(t, 0) / 1000000, arg64(t, 0) % 1000000, 1980, arg(t, 2)); }},  // the time of a file
 
+  {"OSDisableInterrupts", [](System&, Thread& t) { const bool was = !t.alone; t.alone = true; answer(t, was); }, false, true},  // nobody else on this core, until the other one
+  {"OSRestoreInterrupts", [](System& o, Thread& t) { const bool was = !t.alone; t.alone = !arg(t, 0); if (!was && !t.alone) { if (o.quickly()) { t.alone = true; return o.later(); } o.resumed(); } answer(t, was); }, false, true},
+  {"OSEnableInterrupts", [](System& o, Thread& t) { const bool was = !t.alone; t.alone = false; o.resumed(); answer(t, was); }},
+
   {"OSCreateAlarm", [](System& o, Thread& t) {
     if (!o.range(arg(t, 0), 0x58)) return;
     o.alarms.erase(arg(t, 0));
@@ -194,6 +198,16 @@ const System::Function THREAD_FUNCTIONS[] = {
     if (first < int64_t(now)) first += int64_t((uint64_t(int64_t(now) - first) / period + 1) * period);
     setAlarm(o, arg(t, 0), uint64_t(first), period, arg(t, 6));
     answer(t, 1);
+  }},
+  {"OSSetAlarmTag", [](System& o, Thread& t) { o.w32(arg(t, 0) + 0x10, arg(t, 1)); }},
+  {"OSCancelAlarms", [](System& o, Thread& t) {  // all with this tag
+    if (!arg(t, 0) || arg(t, 0) == 0xFFFFFFFF) return;
+    for (auto a = o.alarms.begin(); a != o.alarms.end();) {
+      if (o.r32(a->first + 0x10) != arg(t, 0)) { ++a; continue; }
+      o.cancelCallbacks(a->first);
+      o.w32(a->first + 0x3C, 0);
+      a = o.alarms.erase(a);
+    }
   }},
   {"OSCancelAlarm", [](System& o, Thread& t) {
     o.cancelCallbacks(arg(t, 0));

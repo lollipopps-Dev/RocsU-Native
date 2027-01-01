@@ -118,6 +118,25 @@ std::string Gpu::skipped() const {
   return s;
 }
 
+// If a game looks blurry or wrong, this says from which sizes of its textures it reads. Sizes, formats and settings only, no points.
+void Gpu::writeTextures() {
+  std::map<std::string, int> all;
+  for (const auto& [r, k] : textures_) if (k.texture && k.usedAt == swaps_) {
+    const Sampler& s = k.read;
+    char b[120];
+    snprintf(b, sizeof b, ", may read %.1f to %.1f moved by %.2f, %s/%s/%s%s", s.lowest, s.highest, s.moved, s.larger ? "mixed" : "near", s.smaller ? "mixed" : "near", s.levels == 2 ? "mixed" : s.levels ? "near" : "none", k.empty ? ", EMPTY" : "");
+    all[k.about + b]++;
+  }
+  std::vector<std::pair<int, std::string>> most;
+  for (const auto& [what, times] : all) most.push_back({times, what});
+  std::stable_sort(most.begin(), most.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  std::string s;
+  for (size_t n = 0; n < most.size() && n < 40; n++) s += "\n  " + std::to_string(most[n].first) + " x " + most[n].second;
+  if (most.size() > 40) s += "\n  and " + std::to_string(most.size() - 40) + " other kinds";
+  std::lock_guard hold(skippedLock_);
+  lastTextures_ = std::move(s);
+}
+
 std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
   const Doing doing(Work::Commands);
   if (depth > 8) return "display lists call each other without an end";
@@ -171,6 +190,7 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
       }
       case OUR_SWAP:
         e = renderer_.swap();
+        if (swaps_ % 128 == 100) writeTextures();
         swaps_++;
         samples_++;
         if (swaps_ % 64 == 0) for (auto* all : {&looks_, &rareLooks_}) std::erase_if(*all, [&](const auto& l) { return l.second.usedAt + 600 < swaps_; });
@@ -555,6 +575,7 @@ std::string Gpu::texture(uint32_t stage, const Sampling& s, const Draw& d, Textu
   if (k.notDrawn != drawnPlaces_) {
     if (std::string e = drawnParts(info, d, use, k); !e.empty() || use.drawn.address) return e;
   }
+  k.read = use.sampler;
   if (k.texture && k.touch == touch_ && k.sample == samples_) { use.texture = k.texture; return ""; }  // nothing has happened since
   k.touch = touch_; k.sample = samples_;
   const uint64_t memory = memoryVersion(info.address, info.bytes), smaller = memoryVersion(info.smaller, info.smallerBytes);
@@ -565,6 +586,10 @@ std::string Gpu::texture(uint32_t stage, const Sampling& s, const Draw& d, Textu
     k.texture->id = nextTexture_++;
     k.memory = memory; k.smallerMemory = smaller;
     if (std::string e = loadTexture(mem_, info, s.compares, *k.texture); !e.empty()) { k.texture.reset(); return e; }
+    const Texture& x = *k.texture;
+    const size_t end = x.levels.size() > 1 ? x.levels[1] : x.bytes.size();
+    k.empty = end > 32 && !memcmp(&x.bytes[0], &x.bytes[16], (end - 16) & ~size_t(15));
+    k.about = std::to_string(info.width) + "x" + std::to_string(info.height) + (info.depth > 1 ? "x" + std::to_string(info.depth) : "") + " format " + hex(info.format) + " layout " + std::to_string(info.mode) + ", sizes " + std::to_string(info.firstLevel) + " to " + std::to_string(info.firstLevel + info.levels - 1);
   }
   use.texture = k.texture;
   return "";

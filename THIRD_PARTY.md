@@ -14,6 +14,7 @@ Thank you to everyone below. RocsU Native itself is GPL-3.0 (see `LICENSE`).
 | [libadrenotools](https://github.com/bylaws/libadrenotools) by Billy Laws | `third_party/libadrenotools/` | commit 8fae8ce | BSD-2-Clause (`LICENSE` in that folder) | Yes: only the part that opens a driver is left; `CMakeLists.txt` is ours. `kgsl.h` is not included |
 | [linkernsbypass](https://github.com/bylaws/liblinkernsbypass) by Billy Laws | `third_party/libadrenotools/lib/linkernsbypass/` | commit aa39758 | BSD-2-Clause (`LICENSE` in that folder) | No |
 | [puff](https://github.com/madler/zlib/tree/v1.3.1/contrib/puff) by Mark Adler, from zlib | `third_party/puff/` | zlib 1.3.1 | zlib license (in `puff.h`) | No |
+| [zlib](https://github.com/madler/zlib) by Jean-loup Gailly and Mark Adler | `third_party/zlib/`, used by `core/os/zip.cpp` | 1.3.1 | zlib license (`third_party/zlib/LICENSE`) | No. Its functions get other names when they are built (`Z_PREFIX`) |
 
 ## Used only by the tests
 
@@ -28,7 +29,7 @@ Downloaded or installed when the tests run. Not stored here and not part of the 
 | [LLVM](https://llvm.org) 18 | Its compiler for AMD's R700 chips made the test shaders in `tests/shaders/*.inc` from our own C code | Apache-2.0 with LLVM exceptions |
 | [QEMU](https://www.qemu.org) | Checks our interpreter; runs ARM64 code on a PC | GPL-2.0 |
 
-The system functions in `core/os/` are our own code, except for `sound.cpp` and `gx2_state.h` (see above). How they behave was learned from Cemu's `src/Cafe/OS/libs` (coreinit, proc_ui, nn_act, nn_save, nn_temp, nn_ac, nn_olv, vpad, padscore, mic, gx2, erreula; commit f1e764e, MPL-2.0; the numbers of the touch screen from `src/input/emulated/VPADController.cpp`, and the directions of its motion axes from `src/input/motion/MotionSample.h`),
+The system functions in `core/os/` are our own code, except for `sound.cpp` and `gx2_state.h` (see above). How they behave was learned from Cemu's `src/Cafe/OS/libs` (coreinit, proc_ui, nn_act, nn_save, nn_temp, nn_ac, nn_olv, nn_fp, nn_boss, nn_ndm, nsysnet, nlibcurl, sysapp, zlib125, vpad, padscore, mic, gx2, erreula; commit f1e764e, MPL-2.0; the numbers of the touch screen from `src/input/emulated/VPADController.cpp`, and the directions of its motion axes from `src/input/motion/MotionSample.h`),
 and the layout of their data from the headers of [wut](https://github.com/devkitPro/wut) (zlib license). How the GX2R functions hand out memory was also learned from decaf-emu (`src/libdecaf/src/cafe/libraries/gx2`, commit e6c528a, GPL-3.0-or-later).
 `runtime/gfx/` is our own code too, except for `tiling.cpp` and `tiling.h` (see above). The registers and commands of the graphics chip were learned from Cemu's `src/Cafe/HW/Latte` and AMD's public R600/R700 guides.
 The shader translator (`shader.cpp`, `shader_ops.def`) is our own code as well. How shaders behave was learned from the same guides, Cemu's `LegacyShaderDecompiler`

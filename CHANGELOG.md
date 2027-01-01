@@ -5,6 +5,41 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.15-b (build 42)
+
+**Logs have the name of their game now. The Wind Waker HD has every system function that was missing from its list. And LEGO City should stop less for loading files.**
+
+**You do not need to build your games again** if you built them with 0.0.14-i or newer.
+
+- **Logs:** a saved or shared log is now called, for example, `LEGO CITY Undercover.txt`, not a time and a date. It only holds what happened with that game, and facts about your device. The time is in the first lines. If there is a log from an earlier time that RocsU was open, it is kept as "(older)", one for each game
+- **The Wind Waker HD:** your log named 23 missing system functions (small services of the Wii U that a game calls). All exist now, so RocsU lets you run it for the first time. One of them, which opens the console's list of users, stops the game and says so
+- **LEGO City, short stops of picture and sound:** while one part of the game read a file, all other parts had to wait, up to 24 thousandths of a second. Now they go on. Finding a file in a large folder of a .wua is quicker, too. And the helpers that prepare new shaders (small programs of the graphics chip) now let the game go first
+- **LEGO City with an added graphics driver:** there was a mistake in how RocsU used memory again, and it fits the crash after a minute. Repaired
+- **SUPER MARIO 3D WORLD:** the log shows that the crash was inside the graphics driver that was added (T31 v2), while it prepared a shader. Please try the device's own driver. After a crash like this, RocsU now says so in the log, with the names of the shaders
+- **Minecraft: Story Mode:** the blurry clothes are **not** repaired yet: we do not know the reason. The log now lists the sizes of the textures (the pictures on things) that the game uses, and which system functions took the longest. That should show it
+- **Mario Tennis: Ultra Smash** still cannot start: 141 functions are missing. Some of them play videos, which is a large piece of work
+
+**Tested:** on Linux, also with an emulated ARM64 processor: the new functions, four readers of one .wua at the same time, names of logs, and all older tests. The app itself in an Android emulator.
+**Not tested:** a real device, and the real games. The Wind Waker HD can stop at the next missing thing. Please send the logs after trying.
+
+## 0.0.15 (build 41)
+
+**SUPER MARIO 3D WORLD: all 162 system functions that it needs are there now, so RocsU lets you run it for the first time.**
+
+**You do not need to build your games again** if you built them with 0.0.14-i or newer.
+
+- **SUPER MARIO 3D WORLD:** a system function is a small service of the Wii U that a game calls. Your log named 162 that were missing. New are, for example:
+  - The mixer that decides how loud every sound is on the left, on the right and on the GamePad
+  - Unpacking data, a second way to hand out memory, and letting a game read and change the points of a picture
+  - Everything for the internet: accounts, friends, messages and downloads. RocsU has no internet for games, so it answers like a Wii U without a connection
+- **Two of them stop the game on purpose:** nobody has written down yet what they do (`ACPMiiWrap` and `ACPMiiUnwrap`, for Mii characters). If the game uses them, the log says so
+- **Letters:** a game that asks for the Wii U's own font gets RocsU's font, because the real one belongs to Nintendo. It has the letters of Western Europe, so other letters can be missing
+- **Other games:** Mario Tennis: Ultra Smash and The Wind Waker HD should have shorter lists of missing functions now. Please press "Try to start" again and send the new log
+- **The background:** all rocks are blue now. Some had yellow sides
+
+**Tested:** on Linux, also with an emulated ARM64 processor: a new test program for these functions, run 10 times with its threads in different orders, the mixer compared with the right numbers, and all older tests.
+**Not tested:** a real device, and the real game. It can stop at the next missing thing or show a wrong picture. Please send the log after trying.
+
 ## 0.0.14-k (build 40)
 
 **LEGO City Undercover: the processor and the graphics chip now work at the same time, and the sound should no longer be cut off. Minecraft: Story Mode can draw.**

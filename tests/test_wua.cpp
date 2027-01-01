@@ -1,5 +1,8 @@
 // test_wua good.wua original-folder scratch.wua
 // Every file must come out as it went in. Then damaged copies: each must be read or refused, never a crash or a hang.
+#include <thread>
+#include <cctype>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -14,6 +17,10 @@ static std::vector<uint8_t> bytes(const fs::path& p) { std::ifstream f(p, std::i
 static int compare(Wua& w, const Wua::Entry& folder, const fs::path& at) {
   int files = 0;
   for (const Wua::Entry& e : w.list(folder)) {
+    std::string other = e.name;  // the same by its name, in large letters
+    for (char& c : other) c = char(toupper(uint8_t(c)));
+    Wua::Entry found = folder;
+    if (!w.inside(found, other) || found.name != e.name || found.isFile != e.isFile || found.first != e.first || found.size != e.size) { printf("not found: %s\n", e.name.c_str()); CHECK(false); }
     if (!e.isFile) { files += compare(w, e, at / e.name); continue; }
     std::vector<uint8_t> got;
     CHECK(w.read(e, got).empty());
@@ -32,6 +39,17 @@ int main(int argc, char** argv) {
     Wua w;
     CHECK(w.open(argv[1]).empty());
     CHECK_EQ(size_t(compare(w, w.root(), argv[2])), want); CHECK(want > 150);
+    Wua::Entry none = w.root();
+    CHECK(!w.inside(none, "no such thing")); CHECK_EQ(none.first, w.root().first);
+  }
+  {  // the three cores of the console read at the same time
+    Wua w;
+    CHECK(w.open(argv[1]).empty());
+    std::atomic<size_t> right{0};
+    std::vector<std::thread> all;
+    for (int n = 0; n < 4; n++) all.emplace_back([&] { right += size_t(compare(w, w.root(), argv[2])); });
+    for (std::thread& t : all) t.join();
+    CHECK_EQ(right.load(), 4 * want);
   }
   WuaGame g;
   CHECK(readWuaGame(argv[1], g).empty());

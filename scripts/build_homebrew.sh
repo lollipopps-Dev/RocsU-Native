@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds tests/homebrew into <out>: hello.rpx, hello.expected (the same program's output on QEMU), cancel.rpx, cancel-large.rpx, gaps.rpx, system.rpx, more.rpx, counts.rpx, news.rpx, sound.rpx, late.rpx, stream.rpx, mix.rpx, triangle.rpx, cube.rpx, textured.rpx, states.rpx, pad.rpx, cores.rpx, tls.rpx, boot.rpx.
+# Builds tests/homebrew into <out>: hello.rpx, hello.expected (the same program's output on QEMU), cancel.rpx, cancel-large.rpx, gaps.rpx, system.rpx, more.rpx, extra.rpx, counts.rpx, news.rpx, sound.rpx, late.rpx, stream.rpx, mix.rpx, triangle.rpx, cube.rpx, textured.rpx, states.rpx, pad.rpx, cores.rpx, tls.rpx, boot.rpx.
 set -e
 root=$(cd "$(dirname "$0")/.." && pwd); out=$1; hb=$root/tests/homebrew
 mkdir -p "$out"; cd "$out"
@@ -28,12 +28,12 @@ section() { # library, letter, flags, kind, names...
   printf '.section .%simport_%s, "%s", @0x80000002\n.align 4\n.long %d, 0\n.string "%s"\n.align 3\n' $letter $library $fl $# $library
   for n in "$@"; do printf '.global %s\n.type %s, @%s\n%s: .long 0, 0\n' $n $n $kind $n; done
 }
-library() { case $1 in ProcUI*) echo proc_ui ;; *Q2_2nn3act*) echo nn_act ;; *Q2_2nn2acF*) echo nn_ac ;; *nn3olv*) echo nn_olv ;; TEMP*) echo nn_temp.rpl ;; SAVE*) echo nn_save ;; VPADBASE*) echo vpadbase ;; VPAD*) echo vpad ;; [KW]PAD*) echo padscore ;; MIC*) echo mic ;; GX2*) echo gx2 ;; AXFX*) echo snd_user ;; AX*|DRCVS*) echo snd_core ;; WENC*) echo padscore ;; *) echo coreinit ;; esac; }
+library() { case $1 in ProcUI*) echo proc_ui ;; *Q2_2nn3act*) echo nn_act ;; *Q2_2nn2acF*) echo nn_ac ;; *nn3olv*) echo nn_olv ;; *nn2fp*) echo nn_fp ;; *nn4boss*) echo nn_boss ;; *nn3ndm*) echo nn_ndm ;; curl*) echo nlibcurl ;; socket*|sendto|select|inet*|hton*|recv*|bind) echo nsysnet ;; inflate*|compress|uncompress) echo zlib125 ;; _SYS*|SYS*) echo sysapp ;; TEMP*) echo nn_temp.rpl ;; SAVE*) echo nn_save ;; VPADBASE*) echo vpadbase ;; VPAD*) echo vpad ;; [KW]PAD*) echo padscore ;; MIC*) echo mic ;; GX2*) echo gx2 ;; AXFX*|MIX*) echo snd_user ;; AX*|DRCVS*) echo snd_core ;; WENC*) echo padscore ;; *) echo coreinit ;; esac; }
 program() { # source, name, options...
   local source=$1 name=$2 n l; shift 2
   powerpc-linux-gnu-gcc $flags -ffreestanding -mno-relocatable -G0 "$@" -c "$hb/$source" -o $name.o
   local all; all=$(powerpc-linux-gnu-nm -u $name.o | awk '{print $2}')
-  for l in coreinit proc_ui nn_act nn_save nn_ac nn_olv nn_temp.rpl vpad vpadbase padscore mic gx2 snd_core snd_user; do
+  for l in coreinit proc_ui nn_act nn_save nn_ac nn_olv nn_fp nn_boss nn_ndm nlibcurl nsysnet zlib125 sysapp nn_temp.rpl vpad vpadbase padscore mic gx2 snd_core snd_user; do
     section $l f ax function $(for n in $all; do case "$data" in *" $n "*) ;; *) [ $(library $n) != $l ] || echo $n ;; esac; done)
   done > ${name}_imports.s
   case $source in system.c|more.c) section coreinit d a object $data >> ${name}_imports.s ;; esac
@@ -41,7 +41,7 @@ program() { # source, name, options...
   powerpc-linux-gnu-ld -q -static --no-warn-rwx-segments -T "$hb/rpx.ld" $name.o ${name}_imports.o -o $name.elf
   "$root/build/wut-tools/elf2rpl" $name.elf $name.rpx
 }
-program system.c system; program more.c more; program counts.c counts; program counts.c news -DNEWS
+program system.c system; program more.c more; program extra.c extra; program counts.c counts; program counts.c news -DNEWS
 program triangle.c triangle; program triangle.c triangle-wrong -DWRONG; program triangle.c triangle-shader -DSHADER; program triangle.c triangle-srgb -DSRGB; program triangle.c triangle-again -DAGAIN; program triangle.c triangle-often -DOFTEN; program triangle.c triangle-late -DLATE
 program cube.c cube; program cube.c cube-wrong -DWRONG; program cube.c cube-later -DLATER
 program textured.c textured; program textured.c textured-wrong -DWRONG; program textured.c heavy -DHEAVY; program textured.c textured-tall -DTALL

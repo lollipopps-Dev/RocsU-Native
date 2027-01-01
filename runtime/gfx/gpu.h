@@ -141,7 +141,8 @@ class Gpu {
   bool doubts = false;  // for tests: makes every kept mesh again and compares. A difference is an error
   std::atomic<uint64_t> meshesUsedAgain{0}, everything{0};  // everything: how often the program said that all memory may have changed
   std::function<void(const std::string&)> firstSkip;  // hears of everything once
-  std::string skipped() const;                        // the list. May be called by another thread
+  std::string skipped() const;
+  std::string lastTextures() const { std::lock_guard hold(skippedLock_); return lastTextures_; }  // which ones a picture read, and how                        // the list. May be called by another thread
   std::atomic<uint64_t> draws{0}, leftOut{0};
 
  private:
@@ -172,8 +173,8 @@ class Gpu {
   uint64_t memoryVersion(Look& l, uint32_t address, uint32_t bytes, bool rarely);  // another number whenever this memory has changed
   void drawnOn(const Target& t);
   std::vector<Drawn*> drawnIn(uint32_t address, uint32_t bytes);
-  struct Kept { std::shared_ptr<Texture> texture; uint64_t memory = 0, smallerMemory = 0, usedAt = 0, sample = 0, notDrawn = 0; uint32_t touch = 0; std::map<uint32_t, std::pair<uint32_t, uint32_t>> places; };  // notDrawn: nothing was drawn in its memory, when drawnPlaces_ had this value
-  // places: for every address of a part of it, which size and layer that is
+  struct Kept { std::shared_ptr<Texture> texture; uint64_t memory = 0, smallerMemory = 0, usedAt = 0, sample = 0, notDrawn = 0; uint32_t touch = 0; std::map<uint32_t, std::pair<uint32_t, uint32_t>> places; std::string about; Sampler read; bool empty = false; };  // notDrawn: nothing was drawn in its memory, when drawnPlaces_ had this value
+  // places: for every address of a part of it, which size and layer that is. about, read, empty (all points are the same): for reports
   std::string drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use, Kept& kept);
   void smoothed(Target& t);
 
@@ -214,6 +215,8 @@ class Gpu {
   void drop(Mesh& m) { if (m.id) renderer_.forgetMesh(m.id), keptBytes_ -= m.bytes; m.id = 0; m.given = false; }
   std::unordered_map<uint64_t, Mesh> meshes_;            // by a fingerprint of the key
   mutable std::mutex skippedLock_;
+  std::string lastTextures_;
+  void writeTextures();
   std::map<std::string, uint64_t> skipped_;
 };
 

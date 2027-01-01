@@ -446,6 +446,10 @@ int command(int argc, char** argv, const Host& host) {
       if (all || took > 18 || ++reports % 4 == 1) fprintf(stderr, "%s%s\n", text.substr(0, text.find(':')).c_str(), line.c_str());
       if (all) fprintf(stderr, "THE SLOWEST PART:\n%sTHE LAST PART:\n%s", worst.empty() ? "  (too short a run)\n" : worst.c_str(), text.c_str());
     }
+    if (all && host.speaker) {
+      fprintf(stderr, "The slowest system functions since the start: %s\n", console.slowCalls().c_str());
+      if (g) fprintf(stderr, "Textures that one of the last pictures read:%s\n", g->gpu.lastTextures().c_str());
+    }
     if (all && g && g->gpu.leftOut) fprintf(stderr, "Not drawn, because RocsU cannot do it yet:%s\n", g->gpu.skipped().c_str());
   };
   if (host.controls) host.controls({[report] { report(true); }, [&console](bool on) { console.pause(on); }, [&console, vulkan]() -> Host::Numbers {

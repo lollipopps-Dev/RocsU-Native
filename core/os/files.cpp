@@ -206,12 +206,7 @@ class ArchiveFolders : public Place {
 
  private:
   bool walk(const std::vector<std::string>& path, Wua::Entry& at) const {
-    for (const std::string& name : path) {
-      std::vector<Wua::Entry> in = w_->list(at);
-      const Wua::Entry* e = w_->find(in, name);
-      if (!e) return false;
-      at = Wua::Entry(*e);
-    }
+    for (const std::string& name : path) if (!w_->inside(at, name)) return false;
     return true;
   }
   bool find(const std::vector<std::string>& path, Wua::Entry& out) const {

@@ -123,14 +123,95 @@ static void written(System& o, Thread& t) { o.touched(arg(t, 0), arg(t, 1)); }  
 
 constexpr uint32_t LOCKED_CACHE = 0xFFC00000;
 
+// Block heap: the program gives extra memory for a list of pieces ("tracks") of the heap's room, so that the room itself holds nothing but data.
+// A track: first and last byte, is it free, the one before, the one after. Unused tracks wait in a list of their own.
+static constexpr uint32_t BLOCKS = 0x424C4B48, WHOLE = 0x50, FIRST_TRACK = 0x64, LAST_TRACK = 0x68, SPARE = 0x6C, SPARES = 0x70, BLOCKS_HEAD = 0x80, TRACK = 0x14;
+static constexpr uint32_t T_START = 0, T_END = 4, T_FREE = 8, T_PREV = 12, T_NEXT = 16;
+static void createBlocks(System& o, Thread& t) {  // where the heap's own data goes, first byte, end, tracks, their size, flags
+  const uint32_t h = arg(t, 0), start = arg(t, 1), end = arg(t, 2), whole = h + WHOLE;
+  if (!h || !start || !end || start >= end || !o.range(h, BLOCKS_HEAD)) return answer(t, 0);
+  memset(o.mem + h, 0, BLOCKS_HEAD);
+  o.w32(h, BLOCKS); o.w32(h + START, start); o.w32(h + END, end); o.w32(h + FLAGS, arg(t, 5));
+  o.w32(whole + T_START, start); o.w32(whole + T_END, end - 1); o.w32(whole + T_FREE, 1);
+  o.w32(h + FIRST_TRACK, whole); o.w32(h + LAST_TRACK, whole);
+}
+static uint32_t addTracks(System& o, uint32_t h, uint32_t at, uint32_t size) {
+  if (!at || size <= 0x10 + TRACK) return uint32_t(-4);
+  if (!o.range(at, size)) return 0;
+  const uint32_t count = (size - 0x10) / TRACK, first = at + 0x10;
+  o.w32(at, 0); o.w32(at + 4, 0); o.w32(at + 8, first); o.w32(at + 12, count);
+  for (uint32_t k = 0; k < count; k++) { o.w32(first + TRACK * k + T_PREV, 0); o.w32(first + TRACK * k + T_NEXT, k + 1 < count ? first + TRACK * (k + 1) : o.r32(h + SPARE)); }
+  o.w32(h + SPARE, first); o.w32(h + SPARES, o.r32(h + SPARES) + count);
+  return 0;
+}
+// A spare track becomes a free piece between two others (0: the heap ends there).
+static void insertTrack(System& o, uint32_t h, uint32_t prev, uint32_t next, uint32_t start, uint32_t end) {
+  const uint32_t b = o.r32(h + SPARE);
+  o.w32(h + SPARE, o.r32(b + T_NEXT)); o.w32(h + SPARES, o.r32(h + SPARES) - 1);
+  o.w32(b + T_START, start); o.w32(b + T_END, end); o.w32(b + T_FREE, 1); o.w32(b + T_PREV, prev); o.w32(b + T_NEXT, next);
+  o.w32(prev ? prev + T_NEXT : h + FIRST_TRACK, b); o.w32(next ? next + T_PREV : h + LAST_TRACK, b);
+}
+static uint32_t blockAlloc(System& o, uint32_t h, uint32_t size, int32_t alignment) {
+  const bool fromEnd = alignment < 0;
+  const uint32_t align = !alignment ? 4 : fromEnd ? 0u - uint32_t(alignment) : uint32_t(alignment);
+  if (align & (align - 1)) { o.fail("a memory function got an alignment that is not a power of two"); return 0; }
+  if (!size) return 0;
+  for (uint32_t b = o.r32(h + (fromEnd ? LAST_TRACK : FIRST_TRACK)); b; b = o.r32(b + (fromEnd ? T_PREV : T_NEXT))) {
+    const uint64_t start = o.r32(b + T_START), end = uint64_t(o.r32(b + T_END)) + 1;
+    if (!o.r32(b + T_FREE) || end - start < size) continue;
+    const uint64_t at = fromEnd ? (end - size) & ~uint64_t(align - 1) : (start + align - 1) & ~uint64_t(align - 1);
+    if (at < start || at + size > end) continue;
+    if (o.r32(h + SPARES) < uint32_t(at > start) + uint32_t(at + size < end)) return 0;  // no tracks left
+    o.w32(b + T_START, uint32_t(at)); o.w32(b + T_END, uint32_t(at) + size - 1); o.w32(b + T_FREE, 0);
+    if (at > start) insertTrack(o, h, o.r32(b + T_PREV), b, uint32_t(start), uint32_t(at) - 1);
+    if (at + size < end) insertTrack(o, h, b, o.r32(b + T_NEXT), uint32_t(at) + size, uint32_t(end) - 1);
+    if (o.r32(h + FLAGS) & ZERO_IT) memset(o.mem + at, 0, size);
+    return uint32_t(at);
+  }
+  return 0;
+}
+static void joinNext(System& o, uint32_t h, uint32_t b) {  // two free neighbours become one
+  const uint32_t next = o.r32(b + T_NEXT), after = o.r32(next + T_NEXT);
+  o.w32(b + T_END, o.r32(next + T_END)); o.w32(b + T_NEXT, after);
+  o.w32(after ? after + T_PREV : h + LAST_TRACK, b);
+  o.w32(next + T_NEXT, o.r32(h + SPARE)); o.w32(h + SPARE, next); o.w32(h + SPARES, o.r32(h + SPARES) + 1);
+}
+static void blockFree(System& o, uint32_t h, uint32_t at) {
+  uint32_t b = o.r32(h + FIRST_TRACK);
+  while (b && o.r32(b + T_START) != at) b = o.r32(b + T_NEXT);
+  if (!at || !b || o.r32(b + T_FREE)) return;
+  o.w32(b + T_FREE, 1);
+  if (const uint32_t next = o.r32(b + T_NEXT); next && o.r32(next + T_FREE)) joinNext(o, h, b);
+  if (const uint32_t prev = o.r32(b + T_PREV); prev && o.r32(prev + T_FREE)) joinNext(o, h, prev);
+}
+template <bool ALL> static void blockRoom(System& o, Thread& t) {  // everything that is free, or the largest piece with an alignment
+  if (!isHeap(o, arg(t, 0), BLOCKS)) return;
+  const int32_t a = ALL ? 1 : int32_t(arg(t, 1));
+  const uint64_t align = a < 0 ? 0u - uint32_t(a) : a ? uint32_t(a) : 4;
+  uint32_t room = 0;
+  for (uint32_t b = o.r32(arg(t, 0) + FIRST_TRACK); b; b = o.r32(b + T_NEXT)) {
+    if (!o.r32(b + T_FREE)) continue;
+    const uint64_t start = (o.r32(b + T_START) + align - 1) / align * align, end = uint64_t(o.r32(b + T_END)) + 1;
+    if (start < end) room = ALL ? room + uint32_t(end - start) : std::max(room, uint32_t(end - start));
+  }
+  answer(t, room);
+}
+
 const System::Function MEMORY_FUNCTIONS[] = {
+  {"MEMInitBlockHeap", [](System& o, Thread& t) { const uint32_t h = arg(t, 0); createBlocks(o, t); if (arg(t, 0) && arg(t, 3) && arg(t, 4) && addTracks(o, h, arg(t, 3), arg(t, 4))) o.w32(h, 0), answer(t, 0); }},
+  {"MEMDestroyBlockHeap", [](System& o, Thread& t) { if (isHeap(o, arg(t, 0), BLOCKS)) o.w32(arg(t, 0), 0); }},
+  {"MEMAddBlockHeapTracking", [](System& o, Thread& t) { if (isHeap(o, arg(t, 0), BLOCKS)) answer(t, addTracks(o, arg(t, 0), arg(t, 1), arg(t, 2))); }},
+  {"MEMGetTrackingLeftInBlockHeap", [](System& o, Thread& t) { if (isHeap(o, arg(t, 0), BLOCKS)) answer(t, o.r32(arg(t, 0) + SPARES)); }},
+  {"MEMAllocFromBlockHeapEx", [](System& o, Thread& t) { if (isHeap(o, arg(t, 0), BLOCKS)) answer(t, blockAlloc(o, arg(t, 0), arg(t, 1), int32_t(arg(t, 2)))); }},
+  {"MEMFreeToBlockHeap", [](System& o, Thread& t) { if (isHeap(o, arg(t, 0), BLOCKS)) blockFree(o, arg(t, 0), arg(t, 1)); }},
+  {"MEMGetTotalFreeSizeForBlockHeap", blockRoom<true>}, {"MEMGetAllocatableSizeForBlockHeapEx", blockRoom<false>},
   {"memcpy", copy, false, true}, {"memmove", copy, false, true}, {"memset", fill, false, true}, {"OSBlockMove", [](System& o, Thread& t) { if (arg(t, 3) && o.quickly()) return o.later(); copy(o, t); if (arg(t, 3)) o.touched(arg(t, 0), arg(t, 2)); }, false, true}, {"OSBlockSet", fill, false, true},
   {"DCZeroRange", [](System& o, Thread& t) {  // whole cache lines
     const uint32_t from = arg(t, 0) & ~31u;
     const uint64_t end = (uint64_t(arg(t, 0)) + arg(t, 1) + 31) & ~31ull;
     if (arg(t, 1) && o.range(from, end - from)) memset(o.mem + from, 0, size_t(end - from));
   }, false, true},
-  {"DCFlushRange", written}, {"DCFlushRangeNoSync", written}, {"DCInvalidateRange", written}, {"DCStoreRange", written},
+  {"DCFlushRange", written}, {"DCFlushRangeNoSync", written}, {"DCInvalidateRange", written}, {"DCStoreRange", written}, {"DCStoreRangeNoSync", written},
   {"OSMemoryBarrier", nothingToDo, false, true}, {"OSCoherencyBarrier", nothingToDo, false, true},
   {"OSIsAddressRangeDCValid", [](System&, Thread& t) { answer(t, 1); }},
 

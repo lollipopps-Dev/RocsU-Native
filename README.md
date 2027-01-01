@@ -7,7 +7,7 @@
 ![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)
 
 > [!IMPORTANT]
-> RocsU Native is at a very early stage. Only early test versions are out, and no commercial game runs yet. This page describes what the project is being built to do.
+> RocsU Native is at an early stage. Only test versions are out. One game, Captain Toad: Treasure Tracker, is playable on the one device we test on; see [Game compatibility](#game-compatibility). This page also describes what the project is still being built to do.
 
 ## What is RocsU Native?
 
@@ -47,9 +47,11 @@ The project is inspired by Peanuts Native, which takes a similar approach to Nin
 | Game | Status |
 | --- | --- |
 | Captain Toad: Treasure Tracker | Playable on one device, an AYN Thor Max: the first levels, with sound, at 60 pictures a second most of the time. Not finished: moments with new textures still stutter |
-| LEGO City Undercover | Runs on the AYN Thor Max with picture and sound (0.0.14-j). Quiet places reach 59 pictures per second, busy ones drop to 43 or less, and the sound is cut off there. 0.0.14-k should help, not tested yet |
-| Minecraft: Story Mode | Starts, but 0.0.14-j showed a black screen and stopped after a minute. Both reasons are repaired in 0.0.14-k, not tested yet |
-| Mario Tennis: Ultra Smash | Can be built since 0.0.14-i. It cannot start yet: 190 system functions are missing |
+| LEGO City Undercover | Runs on the AYN Thor Max with picture and sound, at 60 pictures a second most of the time (0.0.15). Heavy scenes drop to 53 or less, with short stops. 0.0.15-b should help, not tested yet |
+| Minecraft: Story Mode | Runs on the AYN Thor Max (0.0.15). Clothes and some objects are blurry, and a loading sign stays on the start screen |
+| SUPER MARIO 3D WORLD | Starts, with some sound (0.0.15). With an added graphics driver it crashed after 11 seconds, inside that driver. The device's own driver is not tested yet |
+| Mario Tennis: Ultra Smash | Can be built, but not started: 141 system functions are missing in 0.0.15-b |
+| The Legend of Zelda: The Wind Waker HD | Can be built. All system functions from its list exist since 0.0.15-b, but nobody has started the game with it yet |
 
 Development focuses on one game at a time. Other games may start or stop early: "Check game" in the app says what is missing.
 
@@ -116,6 +118,7 @@ RocsU Native is an independent fan project. It is not affiliated with, endorsed 
 - **xbyak_aarch64** by Fujitsu (Apache-2.0): writes the ARM64 code
 - **libadrenotools** and **linkernsbypass** by Billy Laws (BSD-2-Clause): open a graphics driver that you picked yourself
 - **puff** by Mark Adler, from zlib (zlib license): unpacks program files
+- **zlib** by Jean-loup Gailly and Mark Adler (zlib license): packs and unpacks data for games that ask the console to do it
 - **ZArchive** by Exzap (MIT-0): its description of the `.wua` format
 - **Cemu** (MPL-2.0): number tables for two PowerPC instructions, in `core/ppc/estimate.cpp`, and the code that finds the points of shuffled pictures, in `runtime/gfx/tiling.cpp`, the timing and mixing of sound, in `core/os/sound.cpp`, and the list of what a graphics state holds, in `core/os/gx2_state.h`. Its source also taught us how the Wii U's system functions and its graphics chip behave
 - **wut** by devkitPro (zlib license): its headers describe the system's data structures

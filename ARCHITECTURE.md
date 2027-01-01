@@ -109,7 +109,7 @@ There are two ways (`System` in `core/os/system.cpp`):
 
 **At once** (`at-once`, on in the app): one host thread for each core. The translated code runs freely. System functions run one at a time, under one lock (`enter` and `leave`); the few
 that touch nothing shared, such as `memcpy` and `OSGetTime`, are marked `quick` and need no lock. A core without work sleeps until `news()` tells it that a thread became ready or a time was
-moved. `OSSuspendThread` waits until the other core has really stopped (`settle`). Such a run cannot be repeated exactly, so a rare fault is looked for with turns and `shuffle` first.
+moved. Work that needs nothing of the system, such as reading a file or copying a picture, is done beside the lock (`aside`), so the other cores go on. `OSSuspendThread` waits until the other core has really stopped (`settle`). Such a run cannot be repeated exactly, so a rare fault is looked for with turns and `shuffle` first.
 Ordinary reads and writes get no extra waits for the other cores, as in Cemu's ARM64 translator; the program's own `sync` and `lwarx`/`stwcx.` are translated exactly.
 
 ### 7. Graphics

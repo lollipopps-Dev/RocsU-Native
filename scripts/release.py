@@ -25,7 +25,7 @@ RocsU Native is a free, open-source Android app in development for ARM64 handhel
 you dumped from your own console, translate its code once on your device, and run it directly on your handheld's processor.
 
 > [!IMPORTANT]
-> This is an early test version. No commercial game runs yet.
+> This is an early test version. Captain Toad: Treasure Tracker is playable on the one device we test on. Other games may not start, or stop early.
 
 ## What's new
 

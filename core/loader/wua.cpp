@@ -63,6 +63,20 @@ const Wua::Entry* Wua::find(std::vector<Entry>& in, const std::string& name) con
   return nullptr;
 }
 
+bool Wua::inside(Entry& at, const std::string& name) {
+  if (at.isFile || !at.count) return false;
+  std::lock_guard hold(indexLock);
+  const auto [index, fresh] = indexes.try_emplace(at.first);
+  if (fresh) {
+    const std::vector<Entry> all = list(at);
+    for (size_t n = 0; n < all.size(); n++) index->second.try_emplace(lower(all[n].name), at.first + uint32_t(n));  // the first one counts
+  }
+  const auto found = index->second.find(lower(name));
+  if (found == index->second.end()) return false;
+  at = entry(found->second);
+  return true;
+}
+
 const uint8_t* Wua::block(uint64_t n) {
   if (recent.empty()) recent.resize(32);  // 2 MB
   Block& b = recent[n % recent.size()];
@@ -87,11 +101,14 @@ const uint8_t* Wua::block(uint64_t n) {
 
 bool Wua::read(const Entry& e, uint64_t from, uint8_t* to, size_t n) {
   if (!e.isFile || from > e.size || n > e.size - from) return false;
+  std::unique_lock hold(lock, std::defer_lock);
   for (uint64_t pos = e.offset + from, end = pos + n; pos < end; ) {
+    hold.lock();  // for one block only: a small read does not wait for a large one
     const uint8_t* b = block(pos / BLOCK);
     if (!b) return false;
     const uint64_t take = std::min<uint64_t>(BLOCK - pos % BLOCK, end - pos);
     memcpy(to, b + pos % BLOCK, size_t(take));
+    hold.unlock();
     to += take;
     pos += take;
   }

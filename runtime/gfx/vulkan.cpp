@@ -4,6 +4,7 @@
 #include <bit>
 #include <dlfcn.h>
 #include <pthread.h>
+#include <sys/resource.h>
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -33,6 +34,7 @@
 #define SURFACE_FUNCTIONS(F) F(DestroySurfaceKHR) F(GetPhysicalDeviceSurfaceSupportKHR) F(GetPhysicalDeviceSurfaceCapabilitiesKHR) F(GetPhysicalDeviceSurfaceFormatsKHR)
 
 namespace rocsu::gfx {
+thread_local const char* preparing[2];
 namespace {
 
 #define DECLARE(f) PFN_vk##f f = nullptr;
@@ -516,11 +518,14 @@ std::string Vulkan::allocate(const VkMemoryRequirements& need, VkMemoryPropertyF
     if (!(need.memoryTypeBits >> k & 1) || (memories_.memoryTypes[k].propertyFlags & kind) != kind) continue;
     out.kind = k;
     out.size = (need.size + 0xFFFF) & ~VkDeviceSize(0xFFFF);  // rounded up, so that it fits for more things later
-    if (const auto s = spare_.find({k, out.size}); s != spare_.end()) { out = s->second; spareSize_ -= out.size; spare_.erase(s); return ""; }
-    made.memory++;
-    VkMemoryAllocateInfo a{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, out.size, k};
-    TRY(check(vk.AllocateMemory(device_, &a, nullptr, &out.memory), "getting graphics memory"));
-    if (kind & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) TRY(check(vk.MapMemory(device_, out.memory, 0, VK_WHOLE_SIZE, 0, &out.at), "opening graphics memory"));
+    if (const auto s = spare_.find({k, out.size}); s != spare_.end()) { out = s->second; spareSize_ -= out.size; spare_.erase(s); }
+    else {
+      made.memory++;
+      VkMemoryAllocateInfo a{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, out.size, k};
+      TRY(check(vk.AllocateMemory(device_, &a, nullptr, &out.memory), "getting graphics memory"));
+    }
+    // Some drivers have one kind of memory for everything. Then this can be a spare piece that was a picture before, and nobody has opened it yet.
+    if (kind & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT && !out.at) TRY(check(vk.MapMemory(device_, out.memory, 0, VK_WHOLE_SIZE, 0, &out.at), "opening graphics memory"));
     return "";
   }
   return "graphics: no fitting kind of memory";
@@ -1222,12 +1227,16 @@ void Vulkan::prepareNow(const Draw& d, Way& p) {
 void Vulkan::prepareLater(bool always) {
 #if defined(__linux__)
   pthread_setname_np(pthread_self(), "preparing");  // for reports of a crash
+  bool gentle = false;
 #endif
   for (;;) {
     std::unique_lock hold(ordering_);
     ordered_.wait(hold, [this] { return stop_ || !orders_.empty(); });
     if (stop_) return;
     if (!always && started) return hold.unlock(), ordered_.notify_one();
+#if defined(__linux__)
+    if (started && !gentle) setpriority(PRIO_PROCESS, 0, 5), gentle = true;  // on Linux this is only about this thread. The threads that draw go first now
+#endif
     Order o = std::move(orders_.front());
     orders_.pop_front();
     hold.unlock();
@@ -1321,7 +1330,10 @@ std::string Vulkan::prepare(const Draw& d, Way& p) {
   g.pVertexInputState = &input; g.pInputAssemblyState = &assembly; g.pViewportState = &view; g.pRasterizationState = &raster; g.pMultisampleState = &samples;
   g.pDepthStencilState = &depth; g.pColorBlendState = &colors; g.pDynamicState = &dynamic;
   g.layout = p.layout;
-  TRY(check(vk.CreateGraphicsPipelines(device_, kept_, 1, &g, nullptr, &p.pipeline), "preparing a way of drawing"));
+  preparing[0] = d.vertexShader->name.c_str(); preparing[1] = d.pixelShader->name.c_str();
+  const VkResult made = vk.CreateGraphicsPipelines(device_, kept_, 1, &g, nullptr, &p.pipeline);
+  preparing[0] = preparing[1] = nullptr;
+  TRY(check(made, "preparing a way of drawing"));
   newWays_++;
   return "";
 }

@@ -1,6 +1,7 @@
 // What GX2 remembers between calls. The functions are in gx2.cpp; drawing is done by runtime/gfx, in a thread of its own.
 // As on the console, the graphics chip works while the program goes on. A program that must know that something is done asks (GX2DrawDone, flips).
 #pragma once
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -10,6 +11,7 @@
 #include <thread>
 #include <vector>
 #include "../../runtime/gfx/gpu.h"
+#include "../../runtime/gfx/tiling.h"
 
 namespace rocsu {
 
@@ -31,6 +33,9 @@ struct Graphics {
   uint32_t swapInterval = 1, swaps = 0, flips = 0;
   struct Flip { uint64_t at, list; };
   std::deque<Flip> pending;                         // when each requested picture becomes visible, and the list that must be done before
+  // Pictures that the program reads and writes in plain rows (GX2AllocateTilingApertureEx): what the picture is, where the rows are, and how they were.
+  struct Plain { bool used = false; gfx::Surface s; gfx::Level l; uint32_t at = 0, size = 0, pitch = 0, height = 0, image = 0, swizzle = 0, level = 0, layer = 0; std::vector<uint8_t> was; };
+  std::array<Plain, 32> plain;
   std::map<uint32_t, uint64_t> waiting;             // threads that wait for a list (GX2DrawDone)
   std::map<uint32_t, uint32_t> flipWaiting;         // threads that wait until so many pictures were visible
   uint64_t lastFlip = 0;

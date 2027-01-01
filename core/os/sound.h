@@ -57,6 +57,12 @@ struct Sound {
   int32_t history[2][6] = {};
   uint32_t silence = 0, pointers = 0, finalMix[2] = {}, busInfo[2] = {};
   std::map<uint32_t, uint32_t> users;     // threads between AXUserBegin and AXUserEnd, and how often
+  // snd_user's mixer: volumes in tenths of a decibel (0: as it is), and where a sound comes from. Every change slides for one piece of sound.
+  struct Slide { uint16_t now = 0, target = 0; };
+  struct Side { uint32_t mode = 0; int16_t aux[3] = {-960, -960, -960}, pan = 64, span = 127, fader = 0; Slide volume[4][2]; };  // for the TV or the GamePad: directly and three effects, left and right
+  struct Channel { bool used = false; uint32_t mode = 0; int16_t input = 0; Slide volume; Side side[2]; };
+  std::array<Channel, VOICES> channels;
+  bool mixes = false, mono = false;      // MIXInit was called; the TV has one speaker
   struct Drop { uint32_t voice, back, priority, function, value; bool simple; std::deque<Call> left; };
   std::map<uint32_t, Drop> drops;         // threads that take a voice away from another sound
 };
