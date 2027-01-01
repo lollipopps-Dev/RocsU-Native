@@ -16,7 +16,10 @@ static volatile u32 failures;
 #define CHECK(x) do { if (!(x)) { failures++; OSReport("FAILED: line %d: %s\n", __LINE__, #x); } } while (0)
 
 static Thread threads[6]; static unsigned char stacks[6][8192] __attribute__((aligned(16)));
+static volatile u32 alive[7], together;  /* the first threads wait for each other: the memory of one that ended could be used again, and that is right */
 static int body(int n, void* unused) {
+  alive[n] = 1;
+  for (u32 k = 1; k <= together; k++) while (!alive[k]) OSYieldThread();
   CHECK(FIRST == 0x12345678 && THIRD == 9 && LAST == 0); CHECK(((u32)&FIRST & 63) == 0);
   for (u32 i = 0; i < 300; i++) {
     FIRST = n * 1000 + i; THIRD = n; LAST += n;
@@ -31,6 +34,7 @@ void start(void) {
   for (int round = 0; round < 200; round++) {   /* often: the memory of threads that ended is used again */
     int at[6];
     const int count = round ? 2 : 6;
+    together = round ? 0 : 6;
     for (int n = 0; n < count; n++) { CHECK(OSCreateThread(&threads[n], body, n + 1, 0, stacks[n + 1], 8192, 16, 1 << n % 3)); OSResumeThread(&threads[n]); }
     for (int n = 0; n < count; n++) CHECK(OSJoinThread(&threads[n], &at[n]));
     for (int n = 0; n < count && !round; n++) for (int m = 0; m < n; m++) CHECK(at[n] != at[m] && at[n] != (int)&FIRST);

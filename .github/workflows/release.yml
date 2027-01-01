@@ -58,8 +58,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: 8.14.9 }
       - run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq cmake ninja-build zlib1g-dev gcc-powerpc-linux-gnu qemu-user libvulkan-dev
+          get() { sudo timeout -k 10 $1 apt-get -o DPkg::Lock::Timeout=60 "${@:2}"; }  # a download that stands still is tried again
+          for n in 1 2 3; do get 90 update -qq && get 180 install -y -qq cmake ninja-build zlib1g-dev gcc-powerpc-linux-gnu qemu-user libvulkan-dev && ok=1 && break; sudo dpkg --configure -a || true; sleep 5; done; [ "$ok" ]
           (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;28.2.13676358" > /dev/null
       - name: Build
         env:
