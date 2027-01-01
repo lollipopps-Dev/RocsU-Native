@@ -517,12 +517,19 @@ std::string Gpu::drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use
       found = true; level = place->second.first; layer = place->second.second;
       seen = level >= i.firstLevel && (i.shape == TextureKind::Solid || (layer >= i.firstLayer && layer < i.firstLayer + i.layers));
     }
+    // Several drawn pictures, one below the other, can be one tall picture: games do that with the shadows for near and far things.
+    uint32_t y = 0;
+    if (one && !i.firstLevel && !i.firstLayer && t.width == i.width && t.height < i.height) {
+      const uint32_t from = isMacro(i.mode) ? t.address & ~0x700u : t.address, row = i.pitch * bitsOf(i.format) / 8, rows = isMacro(i.mode) ? 32 : i.mode < 2 ? 1 : 8;
+      if (!i.packed && row && from >= i.address && (from - i.address) % (uint64_t(row) * rows) == 0 && (from - i.address) / row + t.height <= i.height) found = seen = true, level = layer = 0, y = (from - i.address) / row;
+    }
     const bool fits = c ? c->points == i.points || (c->bytes == bitsOf(i.format) / 8 && !odd(c->points) && !odd(i.points)) : t.pixels == Pixels::Depth16 ? i.format == 5 : i.format == (t.pixels == Pixels::Depth24Stencil8 ? 0x11u : t.pixels == Pixels::Depth32 ? 0xEu : 0x1Cu);
     if (found && !seen) continue;
     // Not a part of it, but in the same memory: something from before, or its neighbour. If the program drew nothing else here, we do not know what it wants to see.
     if (!found) { if (!stranger) stranger = &t; continue; }
-    if (!fits || t.width != size(i.width, level) || t.height != size(i.height, level)) return notYet("reading a picture of " + std::to_string(t.width) + "x" + std::to_string(t.height) + " " + name(t.pixels) + " that it drew as a texture of " + std::to_string(i.width) + "x" + std::to_string(i.height) + ", format " + hex(i.format) + ", size " + std::to_string(level) + ", layer " + std::to_string(layer));
-    use.parts.push_back({t, level - i.firstLevel, i.shape == TextureKind::Solid ? layer : layer - i.firstLayer, x->version});
+    const bool tall = found && one && t.width == i.width && t.height < i.height && !level;
+    if (!fits || (!tall && (t.width != size(i.width, level) || t.height != size(i.height, level)))) return notYet("reading a picture of " + std::to_string(t.width) + "x" + std::to_string(t.height) + " " + name(t.pixels) + " that it drew as a texture of " + std::to_string(i.width) + "x" + std::to_string(i.height) + ", format " + hex(i.format) + ", size " + std::to_string(level) + ", layer " + std::to_string(layer));
+    use.parts.push_back({t, level - i.firstLevel, i.shape == TextureKind::Solid ? layer : layer - i.firstLayer, y, x->version});
   }
   if (use.parts.empty() && stranger) {
     const Target& t = *stranger;

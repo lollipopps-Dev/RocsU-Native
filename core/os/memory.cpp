@@ -124,7 +124,7 @@ static void written(System& o, Thread& t) { o.touched(arg(t, 0), arg(t, 1)); }  
 constexpr uint32_t LOCKED_CACHE = 0xFFC00000;
 
 const System::Function MEMORY_FUNCTIONS[] = {
-  {"memcpy", copy, false, true}, {"memmove", copy, false, true}, {"memset", fill, false, true}, {"OSBlockMove", [](System& o, Thread& t) { copy(o, t); if (arg(t, 3)) o.touched(arg(t, 0), arg(t, 2)); }}, {"OSBlockSet", fill, false, true},
+  {"memcpy", copy, false, true}, {"memmove", copy, false, true}, {"memset", fill, false, true}, {"OSBlockMove", [](System& o, Thread& t) { if (arg(t, 3) && o.quickly()) return o.later(); copy(o, t); if (arg(t, 3)) o.touched(arg(t, 0), arg(t, 2)); }, false, true}, {"OSBlockSet", fill, false, true},
   {"DCZeroRange", [](System& o, Thread& t) {  // whole cache lines
     const uint32_t from = arg(t, 0) & ~31u;
     const uint64_t end = (uint64_t(arg(t, 0)) + arg(t, 1) + 31) & ~31ull;

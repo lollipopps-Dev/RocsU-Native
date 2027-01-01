@@ -164,7 +164,7 @@ const System::Function THREAD_FUNCTIONS[] = {
   {"OSSetThreadName", [](System& o, Thread& t) { o.w32(arg(t, 0) + 0x5C0, arg(t, 1)); }},
   {"OSGetThreadName", [](System& o, Thread& t) { answer(t, o.r32(arg(t, 0) + 0x5C0)); }},
   {"OSSetThreadSpecific", [](System& o, Thread& t) { if (arg(t, 0) < 16) o.w32(t.addr + SPECIFIC + 4 * arg(t, 0), arg(t, 1)); }},
-  {"OSGetThreadSpecific", [](System& o, Thread& t) { answer(t, arg(t, 0) < 16 ? o.r32(t.addr + SPECIFIC + 4 * arg(t, 0)) : 0); }},
+  {"OSGetThreadSpecific", [](System& o, Thread& t) { answer(t, arg(t, 0) < 16 ? o.r32(t.addr + SPECIFIC + 4 * arg(t, 0)) : 0); }, false, true},
   {"OSInitThreadQueue", [](System& o, Thread& t) { for (uint32_t k = 0; k < 4; k++) o.w32(arg(t, 0) + 4 * k, 0); }},
   {"OSSleepThread", [](System& o, Thread& t) { o.wait(t, arg(t, 0), "sleeps in a queue", false); }},
   {"OSWakeupThread", [](System& o, Thread& t) { o.wakeAll(arg(t, 0)); }},

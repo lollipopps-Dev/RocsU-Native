@@ -54,7 +54,7 @@ class System {
     const char* name;
     void (*run)(System&, Thread&);
     bool stub = false;          // does less than on a console, on purpose. The log says so
-    bool quick = false;         // touches nothing but its own thread and the memory that the program gives it. So it needs no lock
+    bool quick = false;         // touches nothing but its own thread and the memory that the program gives it, so it needs no lock. Or it calls later()
   };
   struct Library { const char* name; const Function* functions; };
   // Runs a thread until it reaches a system function or stops. Stop::Limit: long enough, now the others.
@@ -108,6 +108,13 @@ class System {
   uint8_t* const mem;
   uint32_t r32(uint32_t a) const { return rd32(mem, a); }
   void w32(uint32_t a, uint32_t v) { wr32(mem, a, v); }
+  // For quick functions, which run without the lock. quickly: this one does. later: it needs the lock after all, so it has changed nothing and will run again.
+  bool quickly() const { return quickly_; }
+  void later() { declined_ = true; }
+  // May a thread wait for this address? "No" is certain if the caller has changed what they wait for before, both with seq_cst.
+  bool mayWait(uint32_t on) const { return waitingAt_[waitingAt(on)].load(std::memory_order_seq_cst); }
+  void wakeOneQuickly(uint32_t on) { if (!quickly_) { wakeOne(on); return; } enter(); wakeOne(on); leave(); }
+  void stopWaiting(Thread& t);
   void fail(const std::string& why) {
     const bool alone = !quickly_;  // or this core has no lock
     if (!alone) enter();
@@ -219,7 +226,9 @@ class System {
   std::deque<Callback> due_;
   uint64_t order_ = 0;
   bool turnOver_[3] = {}, exited_ = false, messages_ = false;
-  static inline thread_local bool quickly_ = false;
+  static inline thread_local bool quickly_ = false, declined_ = false;
+  std::atomic<uint32_t> waitingAt_[1024] = {};  // how many threads wait for something at such an address. Changed with the lock, read without it
+  static size_t waitingAt(uint32_t address) { return (address >> 2 ^ address >> 12) & 1023; }
   std::mutex kernel_;
   std::condition_variable wakeUp_;
   std::atomic<uint32_t> news_{0};

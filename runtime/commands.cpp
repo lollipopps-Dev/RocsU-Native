@@ -370,7 +370,7 @@ int command(int argc, char** argv, const Host& host) {
     if (g) say(text, ", %u pictures, %llu draws, %llu left out", vulkan ? vulkan->swaps() : 0, (unsigned long long)g->gpu.draws, (unsigned long long)g->gpu.leftOut);
     say(text, "\n");
     // Where the time went since the last report.
-    static uint64_t spentBefore[Timing::LANES][int(Work::Count)], lookedBefore, againBefore, drawnBefore, everyBefore; static uint32_t picturesBefore, setsBefore, passesBefore; static uint64_t slowBefore;
+    static uint64_t spentBefore[Timing::LANES][int(Work::Count)], lookedBefore, againBefore, drawnBefore, everyBefore; static uint32_t picturesBefore, setsBefore, passesBefore; static uint64_t chipBefore; static uint64_t slowBefore;
     const uint32_t pictures = vulkan ? vulkan->swaps() : 0;
     if (g && pictures > picturesBefore) {
       const uint32_t n = pictures - picturesBefore;
@@ -388,10 +388,10 @@ int command(int argc, char** argv, const Host& host) {
       const uint64_t looked = g->gpu.looked, again = g->gpu.meshesUsedAgain, drawn = g->gpu.draws, every = g->gpu.everything;
       say(text, "  since then, one picture took %.1f ms. The game%s: %s. At the same time, reading its drawings: %s. At the same time, telling the graphics chip: %s. Memory looked at: %.1f MB. Meshes used again: %.0f of %.0f, all memory new %.1f times. The picture for the TV is %s, the TV gets %s colors\n", sum[0], console.atOnce ? " on core 1" : "", (each[0] + (console.atOnce ? ". On core 0: " + each[3] + ". On core 2: " + each[4] : "")).c_str(), each[1].c_str(), each[2].c_str(), double(looked - lookedBefore) / n / 1e6, double(again - againBefore) / n, double(drawn - drawnBefore) / n, double(every - everyBefore) / n, gfx::name(gfx::Pixels(g->gpu.shown.load())), g->gpu.tvSrgb ? "sRGB" : "plain");
       took = sum[0]; counted = n;
-      { char b[200]; snprintf(b, sizeof b, ": %.0f pictures a second, %.1f ms each; %.0f draws, %u late pictures so far, new lists %.1f, passes %.1f", 1000 / std::max(sum[0], 0.001), sum[0], double(drawn - drawnBefore) / n, console.gx2 ? console.gx2->lateFlips : 0, double(vulkan->made.sets - setsBefore) / n, double(vulkan->made.passes - passesBefore) / n); line = b; }
-      say(text, "  for one picture: %.1f lists of what shaders read made new, %.1f times other pictures to draw on. Pictures so far that came too late and were shown at once: %u. The interpreter helped with %.0f instructions\n", double(vulkan->made.sets - setsBefore) / n, double(vulkan->made.passes - passesBefore) / n, console.gx2 ? console.gx2->lateFlips : 0, double(slow - slowBefore) / n);
+      { char b[200]; snprintf(b, sizeof b, ": %.0f pictures a second, %.1f ms each; %.0f draws, %u late pictures so far, new lists %.1f, passes %.1f, chip %.1f ms", 1000 / std::max(sum[0], 0.001), sum[0], double(drawn - drawnBefore) / n, console.gx2 ? console.gx2->lateFlips : 0, double(vulkan->made.sets - setsBefore) / n, double(vulkan->made.passes - passesBefore) / n, double(vulkan->made.chip - chipBefore) / 1000 / n); line = b; }
+      say(text, "  for one picture: the graphics chip itself worked %.1f ms. %.1f lists of what shaders read made new, %.1f times other pictures to draw on. Pictures so far that came too late and were shown at once: %u. The interpreter helped with %.0f instructions\n", double(vulkan->made.chip - chipBefore) / 1000 / n, double(vulkan->made.sets - setsBefore) / n, double(vulkan->made.passes - passesBefore) / n, console.gx2 ? console.gx2->lateFlips : 0, double(slow - slowBefore) / n);
       slowBefore = slow;
-      setsBefore = vulkan->made.sets; passesBefore = vulkan->made.passes;
+      setsBefore = vulkan->made.sets; chipBefore = vulkan->made.chip; passesBefore = vulkan->made.passes;
       std::string threads;
       std::vector<std::pair<uint64_t, int>> busy;
       for (int k = 0; k < int(std::size(console.busy)); k++) if (const uint64_t t = console.busy[k].ticks.exchange(0)) busy.push_back({t, k});
@@ -412,8 +412,8 @@ int command(int argc, char** argv, const Host& host) {
       auto& m = vulkan->made;
       static uint32_t waysBefore, timeBefore;
       const uint32_t ways = m.ways, time = m.wayTime;
-      say(text, "  %s\n  new ways of drawing since then: %u, prepared in %.0f ms, the slowest since the start in %.0f ms. Since the start: %u drawings missing for a moment, asked for graphics memory %u times. Remembered from the last runs: %u shaders, %u ways of drawing, %u of them ready\n",
-              slowPictures.report().c_str(), ways > waysBefore ? ways - waysBefore : 0, (time > timeBefore ? time - timeBefore : 0) / 1000.0, m.slowestWay / 1000.0, m.missed.load(), m.memory.load(), g ? g->gpu.shadersRemembered.load() : 0, m.remembered.load(), m.early.load());
+      say(text, "  %s\n  new ways of drawing since then: %u, prepared in %.0f ms, the slowest since the start in %.0f ms. Since the start: %u drawings missing for a moment, a picture waited %u times, asked for graphics memory %u times. Remembered from the last runs: %u shaders, %u ways of drawing, %u of them ready\n",
+              slowPictures.report().c_str(), ways > waysBefore ? ways - waysBefore : 0, (time > timeBefore ? time - timeBefore : 0) / 1000.0, m.slowestWay / 1000.0, m.missed.load(), m.waited.load(), m.memory.load(), g ? g->gpu.shadersRemembered.load() : 0, m.remembered.load(), m.early.load());
       waysBefore = ways; timeBefore = time;
     }
     if (console.sound) {

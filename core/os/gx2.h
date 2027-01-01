@@ -38,7 +38,7 @@ struct Graphics {
   uint64_t nextBeat = 0;                            // when to tell about the screen
   uint32_t told[2] = {}, toldFlips = 0;             // how many it has heard of
   bool expects = false;                             // it will hear from the graphics chip
-  uint64_t asked = 0;                               // the last list that asks for counted points
+  std::atomic<uint64_t> asked{0};                              // the last list that asks for counted points
   uint64_t beat = 0;                                // when the screen began to count its pictures: it moves with a picture that comes too late
   uint64_t due = 0;                                 // when the last requested picture should have been visible
   uint32_t lateFlips = 0;

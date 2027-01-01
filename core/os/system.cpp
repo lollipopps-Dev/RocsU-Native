@@ -2,6 +2,7 @@
 #include "sound.h"
 #include <algorithm>
 #include <cstring>
+#include <utility>
 #include <ctime>
 #include <thread>
 #include "../ppc/decode.h"
@@ -162,6 +163,8 @@ void System::finish(Thread& t) {
 }
 
 void System::wait(Thread& t, uint32_t on, const char* what, bool again, uint64_t until) {
+  stopWaiting(t);
+  if (on) waitingAt_[waitingAt(on)].fetch_add(1, std::memory_order_seq_cst);
   t.waiting = true;
   t.timedOut = false;
   t.waitsOn = on;
@@ -172,14 +175,20 @@ void System::wait(Thread& t, uint32_t on, const char* what, bool again, uint64_t
   if (!again) t.s.pc = t.s.lr;
   show(t);
 }
-static void wake(Thread& t, uint64_t order) { t.waiting = false; t.wakeAt = 0; t.waitsOn = 0; t.order = order; }
+void System::stopWaiting(Thread& t) {
+  if (t.waitsOn) waitingAt_[waitingAt(t.waitsOn)].fetch_sub(1, std::memory_order_seq_cst);
+  if (!t.waiting) return;
+  t.waiting = false; t.wakeAt = 0; t.waitsOn = 0;
+  show(t);
+}
 Thread* System::wakeOne(uint32_t on, const std::function<bool(const Thread&)>& only) {
-  if (!on) return nullptr;
+  if (!on || !mayWait(on)) return nullptr;
   Thread* best = nullptr;
   for (auto& t : threads_)
     if (t->waiting && t->waitsOn == on && (!only || only(*t)) && (!best || t->priority < best->priority || (t->priority == best->priority && t->order < best->order))) best = t.get();
   if (!best) return nullptr;
-  wake(*best, ++order_);
+  stopWaiting(*best);
+  best->order = ++order_;
   // On a console the sound has a core that is free in time. Here the cores take turns, so what the sound wakes up must not wait for the rest of the game.
   if (!atOnce && sound && running_ && (running_->addr == sound->thread || running_->urgent)) best->urgent = now() + TICKS_PER_SECOND / 500;
   show(*best);
@@ -187,7 +196,7 @@ Thread* System::wakeOne(uint32_t on, const std::function<bool(const Thread&)>& o
   return best;
 }
 void System::wakeAll(uint32_t on) { while (wakeOne(on)) {} }
-bool System::anyWaiting(uint32_t on) const { for (auto& t : threads_) if (t->waiting && t->waitsOn == on) return true; return false; }
+bool System::anyWaiting(uint32_t on) const { if (mayWait(on)) for (auto& t : threads_) if (t->waiting && t->waitsOn == on) return true; return false; }
 
 void System::call(Thread& t, uint32_t function, uint32_t a, uint32_t b, const char* then) {
   t.s.gpr[3] = a; t.s.gpr[4] = b;
@@ -201,7 +210,7 @@ void System::timers() {
   graphicsNews(false);
   const uint64_t time = now();
   for (auto& t : threads_)
-    if (t->waiting && t->wakeAt && t->wakeAt <= time) { wake(*t, ++order_); t->timedOut = true; show(*t); news(); }
+    if (t->waiting && t->wakeAt && t->wakeAt <= time) { stopWaiting(*t); t->order = ++order_; t->timedOut = true; show(*t); news(); }
   while (true) {  // the earliest first, so they run in the right order
     auto next = alarms.end();
     for (auto a = alarms.begin(); a != alarms.end(); ++a) if (a->second.at <= time && (next == alarms.end() || a->second.at < next->second.at)) next = a;
@@ -217,7 +226,7 @@ bool System::nextCallback() {
     const Callback c = due_.front();
     due_.pop_front();
     if (!c.function) continue;
-    callbacks_->waiting = false;
+    stopWaiting(*callbacks_);
     call(*callbacks_, c.function, c.alarm ? c.alarm : c.with[0], c.alarm ? callbacks_->addr : c.with[1], "rocsuCallbackDone");
     if (!c.alarm) callbacks_->s.gpr[5] = c.with[2], callbacks_->s.gpr[6] = c.with[3];
     news();
@@ -255,6 +264,7 @@ void System::runQuick(Thread& t, Stop& r, uint32_t seen) {
     quickly_ = true;
     f->run(*this, t);
     quickly_ = false;
+    if (std::exchange(declined_, false)) return;
     t.s.pc = t.s.lr;
     calls_.fetch_add(1, std::memory_order_relaxed);
     recent_[n].fetch_add(1, std::memory_order_relaxed);

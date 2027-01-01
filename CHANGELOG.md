@@ -5,6 +5,24 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.14-j (build 39)
+
+**LEGO City Undercover should run smoother and gets its missing shadows, and Minecraft: Story Mode gets past its first error.**
+
+**You do not need to build your games again** if you built them with 0.0.14-i.
+
+- **Fewer sudden stops:** the slowest pictures in LEGO City (up to 358 thousandths of a second) waited for new shaders, the small programs of the graphics chip. RocsU now prepares most of them beside the game. A new object can appear a moment later instead
+- **Shadows in LEGO City:** about 54,000 drawings were left out because RocsU could not read the game's shadows. It draws the shadows for near and far things one below the other, in one tall picture. RocsU can read that now
+- **Less work for the processor:** games take and give back "locks" (so that two cores do not change the same thing at once), up to millions of times while loading. That is much shorter now. The same for the question "can this be seen?", which LEGO City asked about 20,000 times for one picture
+- **Less work for the graphics chip:** a picture that begins with one color is no longer written to memory first, the chip waits less between two steps, and it gets its work before RocsU waits for the screen
+- **Minecraft: Story Mode:** "a shader without a place in memory" is repaired
+- The log now says how long the graphics chip itself worked for a picture, so the next slow part is easier to find
+
+**Good to know:** the first time you play a part of a game, RocsU still has to prepare its shaders. It remembers them, so the second time is smoother.
+
+**Tested:** on Linux, also with an emulated ARM64 processor, and with a graphics chip made of software: shadows in one tall picture, shaders in the new place, two cores that want the same lock at the same moment, and all older tests.
+**Not tested:** a real device, and the real games. So we do not know yet if LEGO City stays at 60. Please send the log after playing.
+
 ## 0.0.14-i (build 38)
 
 **LEGO City Undercover and Minecraft: Story Mode find all the system functions that were missing, and the "label is too far" error is repaired.**
