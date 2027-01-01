@@ -54,6 +54,9 @@ registers of the device, floats in single precision if they fit exactly. They go
 functions and the interpreter always find them there. If a jump lands inside a block after all (compilers store some jump tables as distances, which are hard to
 spot), the interpreter goes on to the next block, and the log counts it. Until 0.0.14-d, every register went to memory after every instruction.
 
+**Thread-local variables:** some games have variables of which every thread gets its own copy. The program says where they are with two numbers (relocations 68 and 78),
+and asks `__tls_get_addr` for the address. Every thread gets its copy when it is created (`System::create`), so that asking needs no lock. Cemu makes it at the first question. Only the program's own variables work, not those of another library.
+
 ### 3. Memory
 Wii U addresses are 32-bit. We reserve a 4 GB range of address space (reserved, not used RAM) and add each
 game address to its start. The game's memory stays big-endian; every read and write swaps bytes with ARM64's
@@ -173,6 +176,10 @@ Keys are never needed or read.
 **The menu of a running game** lives in the game's process (`GameMenu`, `GameActivity`), on the second screen if there is one. The game can rest: its thread stops between two turns, and its clock
 stands still (`System::pause`). While it rests, or runs, the window may go away and come back (`VulkanRenderer::newWindow`): that is how the screens change places, and how the user can leave the app for a moment.
 Filters and the speed display are Android layers on top of the picture. They are not part of the game's picture.
+
+**Frontends** (`Frontends.java`, `Launch.java`): a frontend lists files, so every built game gets a small text file in the folder RocsU-Games: our name, and the game's SHA-256. ES-DE and iisu
+get an entry in their own lists, after a copy was kept; Daijisho and Cocoon import one JSON file. All of them start the activity `Launch` with a file's path or address. It has no intent filter, because
+Android 15 compares a request with the filter and refuses what does not match. It passes the game on to the lobby, which can only start what is on its shelf and built.
 
 The app asks GitHub for the newest release when it opens (at most once an hour) and compares build numbers. The release notes
 must therefore contain "(build N)"; `scripts/release.py` writes it. The download must match the size and SHA-256 that GitHub gives,

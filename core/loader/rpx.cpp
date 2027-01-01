@@ -101,7 +101,21 @@ std::string readRpx(const std::vector<uint8_t>& file, Rpx& out) {
     out.smallData = v.u32(0x24);
     out.smallData2 = v.u32(0x28);
     out.stackSize = v.u32(0x2C);
+    if (v.has(0x5A, 2)) {
+      if (v.u16(0x5A) > 12) return "damaged file information";
+      out.tlsAlign = std::max(32u, 1u << v.u16(0x5A));
+    }
   }
+
+  // Thread-local variables. The sections with them follow each other.
+  uint64_t tlsEnd = 0;
+  for (const Section& s : out.sections) {
+    if (!(s.flags & SHF_TLS) || !(s.flags & SHF_ALLOC) || !s.size) continue;
+    out.tlsStart = tlsEnd ? std::min(out.tlsStart, s.addr) : s.addr;
+    tlsEnd = std::max(tlsEnd, uint64_t(s.addr) + s.size);
+  }
+  if (tlsEnd && tlsEnd - out.tlsStart > 0x100000) return "the thread-local variables are too big";
+  out.tlsSize = uint32_t(tlsEnd - out.tlsStart);
 
   // Exports: count, checksum, then (address, name position) pairs. Names are inside the same section.
   for (uint32_t i = 0; i < shnum; i++) {
@@ -161,6 +175,20 @@ std::string readRpx(const std::vector<uint8_t>& file, Rpx& out) {
     for (size_t o = 0; v.has(o, 12); o += 12) {
       uint32_t at = v.u32(o), info = v.u32(o + 4), value = 0;
       if ((info & 255) == 0) continue;
+      if (const uint32_t kind = info & 255; kind == R_DTPMOD32 || kind == R_DTPREL32) {
+        // The value of these symbols is the distance from the beginning of the thread-local variables.
+        const View symbols = view(s.link);
+        const size_t of = size_t(info >> 8) * 16;
+        if (!symbols.has(of, 16)) return "a relocation names a missing symbol";
+        const uint32_t sec = symbols.u16(of + 14);
+        if (sec < shnum && out.sections[sec].type == SHT_RPL_IMPORTS) return "a thread-local variable of another library is not supported yet";
+        if ((symbols.p[of + 12] & 15) != 6 || !out.tlsSize) return "damaged thread-local variable";
+        if (at < target.addr || uint64_t(at) + 4 > uint64_t(target.addr) + target.size) return "a relocation points outside its section";
+        const uint32_t distance = symbols.u32(of + 4) + v.u32(o + 8);
+        if (distance > out.tlsSize) return "damaged thread-local variable";
+        out.relocs.push_back({kind, at, kind == R_DTPMOD32 ? TLS_MODULE : distance});
+        continue;
+      }
       if (std::string e = symbol(s.link, info >> 8, value); !e.empty()) return e;
       if (at < target.addr || uint64_t(at) + 2 > uint64_t(target.addr) + target.size) return "a relocation points outside its section";
       out.relocs.push_back({info & 255, at, value + v.u32(o + 8)});
@@ -199,6 +227,7 @@ std::string Rpx::load(uint8_t* mem) const {
         if (rel < -0x8000 || rel >= 0x8000) return "a jump is too far away";
         wr32(m, at, (rd32(m, at) & 0xFFFF0003) | (uint32_t(rel) & 0xFFFC));
         break;
+      case R_DTPMOD32: case R_DTPREL32: wr32(m, at, v); break;         // where a thread-local variable is
       case 251: wr16(m, at, uint32_t(rel + 0x8000) >> 16); break;      // distance, in halves
       case 252: wr16(m, at, uint32_t(rel) >> 16); break;
       case 253: wr16(m, at, uint32_t(rel)); break;

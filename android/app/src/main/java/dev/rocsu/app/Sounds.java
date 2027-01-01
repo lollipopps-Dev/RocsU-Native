@@ -16,9 +16,9 @@ import java.util.Map;
 class Sounds {
     /** One press can mean several things: a direction, and also "back". Only the last one in this list is heard. */
     enum Sound {
-        TOUCH(R.raw.sound_touch), OTHER(R.raw.sound_other), UP(R.raw.sound_up), DOWN(R.raw.sound_down), LEFT(R.raw.sound_left), RIGHT(R.raw.sound_right), SELECT(R.raw.sound_select),
+        TOUCH(R.raw.sound_touch), OTHER(R.raw.sound_other), GROW(R.raw.sound_grow), UP(R.raw.sound_up), DOWN(R.raw.sound_down), LEFT(R.raw.sound_left), RIGHT(R.raw.sound_right), SELECT(R.raw.sound_select),
         BACK(R.raw.sound_back), PREVIOUS(R.raw.sound_previous), NEXT(R.raw.sound_next), VIEW(R.raw.sound_view), SETTINGS(R.raw.sound_settings), ON(R.raw.sound_on), OFF(R.raw.sound_off),
-        SAVED(R.raw.sound_saved), HELLO(R.raw.sound_hello), NEWS(R.raw.sound_news), START(R.raw.sound_start), DONE(R.raw.sound_done), PLAY(R.raw.sound_play), WRONG(R.raw.sound_wrong);
+        SAVED(R.raw.sound_saved), HELLO(R.raw.sound_hello), NEWS(R.raw.sound_news), START(R.raw.sound_start), DONE(R.raw.sound_done), COLOR(R.raw.sound_color), PLAY(R.raw.sound_play), WRONG(R.raw.sound_wrong);
         final int file;
         Sound(int file) { this.file = file; }
     }
@@ -66,6 +66,17 @@ class Sounds {
     /** For the end of a press: silent if the press has made its own sound already. */
     void end(Sound s, long pressedAt) { if (special < pressedAt) play(s); }
     void first(Sound s) { waiting = s; }
+    /** The grey rock gets its color, part by part: a small gem rings at each step, higher every time. Call it as often as you like. */
+    void grow(float part) {
+        int step = Math.min(STEPS.length, (int) (part * STEPS.length + 0.001f));
+        if (step < grown) grown = step;  // it begins again
+        if (step == grown) return;
+        grown = step;
+        float v = LOUD[level("effects")] * 0.7f;
+        if (v > 0 && step < STEPS.length) pool.play(loaded.get(Sound.GROW), v, v, 1, 0, (float) Math.pow(2, STEPS[step - 1] / 12.0));  // the last step belongs to COLOR
+    }
+    private int grown;
+    private static final int[] STEPS = {-10, -8, -6, -3, -1, 2, 4, 6, 9, 11, 12, 12};  // half tones from D6, in the key of the music
     private void sound(Sound s, float how) {
         float v = LOUD[level("effects")] * how;
         if (v > 0) pool.play(loaded.get(s), v, v, s.ordinal(), 0, 1);

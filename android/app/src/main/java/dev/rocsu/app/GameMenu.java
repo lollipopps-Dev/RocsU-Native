@@ -33,8 +33,8 @@ class GameMenu extends FrameLayout {
         PlaySettings settings();
         void changed();  // a setting
     }
-    private static final Sign.Kind[] SIGNS = {Sign.Kind.CLOCK, Sign.Kind.GAUGE, Sign.Kind.PICTURE, Sign.Kind.PAD, Sign.Kind.SLIDERS};
-    private static final String[] NAMES = {"Your game", "Performance", "Display", "Controls", "Menu settings"};
+    private static final Sign.Kind[] SIGNS = {Sign.Kind.CLOCK, Sign.Kind.GAUGE, Sign.Kind.PICTURE, Sign.Kind.GAMEPAD, Sign.Kind.PAD, Sign.Kind.SLIDERS};
+    private static final String[] NAMES = {"Your game", "Performance", "Display", "Wii U controls", "Buttons", "Menu settings"};
 
     private final Host host;
     private final LinearLayout page;
@@ -86,7 +86,7 @@ class GameMenu extends FrameLayout {
         pauseName = (TextView) ((ViewGroup) pause).getChildAt(1);
         action(left, Sign.Kind.SCREENS, "Arrange screens", false, host::arrange);
         action(left, Sign.Kind.SAVE, "Back up save", false, host::backUp);
-        action(left, Sign.Kind.PAD, "Controllers", false, () -> show(3));
+        action(left, Sign.Kind.GAMEPAD, "Wii U controls", false, () -> show(3));
         action(left, Sign.Kind.UPDATE, "Share log", false, host::share);
         View stop = action(left, Sign.Kind.STOP, "Stop the game", false, () -> { if (sure) this.host.stop(); else { sure = true; refresh(); say("What the game has not saved is lost. Press again to stop it."); } });
         stopName = (TextView) ((ViewGroup) stop).getChildAt(1);
@@ -176,6 +176,12 @@ class GameMenu extends FrameLayout {
         page.addView(v, below(next == null ? 0 : 6));
     }
     private void choice(String name, PlaySettings.Choice of) { row(name, () -> host.settings().text(of), () -> host.settings().next(of)); }
+    private static final PlaySettings.Choice[] SPECIAL = {PlaySettings.Choice.TOUCH, PlaySettings.Choice.MOTION, PlaySettings.Choice.BLOWING, PlaySettings.Choice.VIBRATION};
+    private String special() {
+        int off = 0;
+        for (PlaySettings.Choice c : SPECIAL) off += host.settings().get(c);
+        return off == 0 ? "On" : off == SPECIAL.length ? "Off" : "Some are on";
+    }
     private Buttons.Wii asked;  // the next button of the gamepad is for this one
     private void button(Buttons.Wii w) { row(w.text, () -> asked == w ? "Press a button..." : host.settings().buttons.text(w), () -> { asked = w; say("Press the button that you want for this. Back: change nothing."); }); }
     boolean waitsForKey() { return asked != null; }
@@ -233,14 +239,18 @@ class GameMenu extends FrameLayout {
             choice("Filter", PlaySettings.Choice.FILTER);
             row("Screens", host::arrangement, host::arrange);
         } else if (n == 3) {
+            row("All of these", this::special, () -> { int to = special().equals("Off") ? 0 : 1; for (PlaySettings.Choice c : SPECIAL) host.settings().set(c, to); });
+            part("One by one");
+            choice("Touch screen", PlaySettings.Choice.TOUCH);
+            if (host.canFeel()) choice("Turning the GamePad", PlaySettings.Choice.MOTION); else row("Turning the GamePad", () -> "No sensor", null);
+            choice("Microphone", PlaySettings.Choice.BLOWING);
+            choice("Vibration", PlaySettings.Choice.VIBRATION);
+            part("Instead of the microphone");
+            button(Buttons.Wii.BLOW);
+            words("Only the Wii U's GamePad had these. Touch: tap or drag on the game's picture. Turning: turn your device. Microphone: hold the button above when a game wants you to blow. Does something react by accident? Turn that one off.");
+        } else if (n == 4) {
             part("Connected");
             row("Controllers", host::controllers, null);
-            part("Only on a Wii U");
-            choice("Touch the game's picture", PlaySettings.Choice.TOUCH);
-            button(Buttons.Wii.BLOW);
-            if (host.canFeel()) choice("Turning the device", PlaySettings.Choice.MOTION); else row("Turning the device", () -> "No sensor", null);
-            choice("Vibration", PlaySettings.Choice.VIBRATION);
-            words("The game's picture is also the GamePad's touch screen: tap or drag on it with a finger. Some games want you to blow into the microphone. Hold that button instead.");
             part("Camera (right stick)");
             choice("Left and right", PlaySettings.Choice.CAMERA_X);
             choice("Up and down", PlaySettings.Choice.CAMERA_Y);

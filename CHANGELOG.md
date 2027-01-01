@@ -5,6 +5,24 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.14-h (build 37)
+
+**Your games in ES-DE, Daijisho, Cocoon and iisu, a sound when the rock gets its color, and a page for the Wii U's own controls.**
+
+**You do not need to build your games again** if you built them with 0.0.14-e or newer.
+
+- **Add to Frontend (settings):** shows your built games in another app that has all your games. Choose Cocoon, iisu, Daijisho or ES-DE, and follow the short guide. RocsU makes the needed files itself: you never have to edit one
+- For this, RocsU keeps a small file for every built game in the folder RocsU-Games. It holds no game data. New builds are added by themselves
+- A game that a frontend starts opens at once, and when you stop it you are back in the frontend
+- Before RocsU changes a file of ES-DE or iisu, it keeps a copy in Documents/RocsU Frontends/Before RocsU
+- **New sounds:** while a game is built or an update is downloaded, a gem rings a little higher for every part of the rock that gets its color. When the rock is finished, it shines with a sound of its own
+- **Wii U controls:** the menu of a running game (Back button) has a new page for what only a Wii U has: touch screen, turning the GamePad, microphone and vibration. Turn each on or off, or all of them with one press
+- **"Relocation type 68 is not supported yet"** is solved. Some games, like Minecraft: Story Mode, give every thread its own copy of some variables. RocsU can do that now. The next thing that such a game needs may still be missing: "Check game" shows it
+- **Repaired:** with "All at once", a game could stop with "stopped (reason 2) at 0100...". This happened when a part of the game ended with a certain kind of call to the system. It was wrong since 0.0.14-f, and the new test program found it
+
+**Tested:** in an Android emulator, with a small test game and made-up files of ES-DE and iisu: making the frontend files, starting a built game from outside in two ways (by file path and by address), coming back after stopping it, and the switches on the new page. Variables for each thread, on Linux and with an emulated ARM64 processor, with a new test program.
+**Not tested:** a real device, how the new sounds are to listen to, a real game with the Wii U controls switched off, and the four frontends themselves. Their guides come from their documents and from other apps that are added in the same way, so a step may look a little different. Minecraft: Story Mode was not tested either.
+
 ## 0.0.14-g (build 36)
 
 **A crash now says where it happened, a log can be sent as a file, and there is a new, simpler app icon.**
