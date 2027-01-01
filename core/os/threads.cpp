@@ -36,10 +36,10 @@ static void setAlarm(System& o, uint32_t a, uint64_t at, uint64_t period, uint32
   o.w32(a + 0x3C, 1);
 }
 
-static void calendar(System& o, uint64_t ticks, uint32_t to) {
-  const uint64_t seconds = ticks / TICKS_PER_SECOND, us = ticks % TICKS_PER_SECOND * 1000000 / TICKS_PER_SECOND;
-  uint32_t days = uint32_t(seconds / 86400), rest = uint32_t(seconds % 86400), year = 2000, month = 0;
-  const uint32_t weekday = (days + 6) % 7;  // 1 January 2000 was a Saturday
+static void calendar(System& o, uint64_t seconds, uint64_t us, uint32_t year, uint32_t to) {  // since this year began: 1980 or 2000
+  seconds = std::min<uint64_t>(seconds, 86400ull * 365 * 8000);  // a wrong time must not take forever
+  uint32_t days = uint32_t(seconds / 86400), rest = uint32_t(seconds % 86400), month = 0;
+  const uint32_t weekday = (days + (year == 2000 ? 6 : 2)) % 7;  // 1 January 2000 was a Saturday, and in 1980 it was a Tuesday
   auto leap = [](uint32_t y) { return (y % 4 == 0 && y % 100) || y % 400 == 0; };
   while (days >= 365u + leap(year)) days -= 365 + leap(year++);
   const uint32_t yearday = days;
@@ -61,6 +61,8 @@ static void endThread(System& o, Thread& t) {
   else o.finish(t);
   if (t.done && &t == &o.main()) o.exit(int(t.result));
 }
+
+static void endCancelled(System& o, Thread& t) { answer(t, uint32_t(-1)); endThread(o, t); }
 
 const System::Function THREAD_FUNCTIONS[] = {
   // Our own steps. Their names cannot be imported by a program.
@@ -120,6 +122,20 @@ const System::Function THREAD_FUNCTIONS[] = {
     else if (canBe(o, arg(t, 0))) wr8(o.mem, arg(t, 0) + ATTRIBUTES, rd8(o.mem, arg(t, 0) + ATTRIBUTES) | 8);
   }},
   {"OSExitThread", endThread},
+  {"OSCancelThread", [](System& o, Thread& t) {  // it ends when it asks with OSTestThreadCancel, and this thread at once
+    Thread* x = exists(o, arg(t, 0));
+    if (x == &t) return endCancelled(o, t);
+    if (x) x->cancelled = true; else canBe(o, arg(t, 0));
+  }},
+  {"OSTestThreadCancel", [](System& o, Thread& t) { if (t.cancelled) endCancelled(o, t); }},
+  {"OSIsThreadSuspended", [](System& o, Thread& t) {
+    if (Thread* x = exists(o, arg(t, 0))) answer(t, x->suspended > 0);
+    else if (canBe(o, arg(t, 0))) answer(t, int32_t(o.r32(arg(t, 0) + SUSPENDED)) > 0);
+  }},
+  {"OSGetThreadAffinity", [](System& o, Thread& t) {
+    if (Thread* x = exists(o, arg(t, 0))) answer(t, x->cores);
+    else if (canBe(o, arg(t, 0))) answer(t, rd8(o.mem, arg(t, 0) + ATTRIBUTES) & 7);
+  }},
   {"OSIsThreadTerminated", [](System& o, Thread& t) { 
     if (Thread* x = exists(o, arg(t, 0))) answer(t, x->done);
     else if (canBe(o, arg(t, 0))) answer(t, 1);
@@ -156,7 +172,8 @@ const System::Function THREAD_FUNCTIONS[] = {
   {"OSGetTime", [](System& o, Thread& t) { answer64(t, o.since2000()); }, false, true},
   {"OSGetSystemTime", [](System& o, Thread& t) { answer64(t, o.now()); }, false, true},
   {"OSGetTick", [](System& o, Thread& t) { answer(t, uint32_t(o.since2000())); }, false, true},
-  {"OSTicksToCalendarTime", [](System& o, Thread& t) { calendar(o, arg64(t, 0), arg(t, 2)); }},
+  {"OSTicksToCalendarTime", [](System& o, Thread& t) { calendar(o, arg64(t, 0) / TICKS_PER_SECOND, arg64(t, 0) % TICKS_PER_SECOND * 1000000 / TICKS_PER_SECOND, 2000, arg(t, 2)); }},
+  {"FSTimeToCalendarTime", [](System& o, Thread& t) { calendar(o, arg64(t, 0) / 1000000, arg64(t, 0) % 1000000, 1980, arg(t, 2)); }},  // the time of a file
 
   {"OSCreateAlarm", [](System& o, Thread& t) {
     if (!o.range(arg(t, 0), 0x58)) return;

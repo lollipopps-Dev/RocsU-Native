@@ -33,7 +33,7 @@ struct Sound {
     Play asked, playing;                  // what the program wants, and what the sound chip does. They meet once in 3 ms
     bool newState = false, newSpeed = false, newPart = false;
     uint32_t newPlace = 0;
-    uint32_t protectedBy = 0;             // a thread that is still changing it
+    uint32_t protectedBy = 0, holds = 0;  // a thread that is still changing it, and how often it has asked for this voice alone
     uint32_t looped = 0, before = 0;
   };
   std::array<Voice, VOICES> voices;
@@ -48,6 +48,7 @@ struct Sound {
   struct Call { uint32_t function, a, b, c, data = 0; };  // data: where its sound is, if it gets some. No function: a step of our own, a says which
   std::deque<Call> calls;                 // functions of the program that belong to this piece
   std::vector<uint32_t> everyPiece;
+  uint32_t firstOfPiece = 0;              // the older way to ask for that: only one function, before the others
   uint32_t lastMix[3] = {}, bus[3][3] = {}, busValue[3][3] = {}, busLevel[3][3] = {}, deviceLevel[3] = {0x8000, 0x8000, 0x8000};
   Limiter limiter;                        // for the speaker
     // TV, first GamePad, second GamePad. The last mix: TV, GamePads, Wii Remotes (only remembered)
@@ -56,7 +57,7 @@ struct Sound {
   int32_t history[2][6] = {};
   uint32_t silence = 0, pointers = 0, finalMix[2] = {}, busInfo[2] = {};
   std::map<uint32_t, uint32_t> users;     // threads between AXUserBegin and AXUserEnd, and how often
-  struct Drop { uint32_t voice, back, priority, function, value; std::deque<Call> left; };
+  struct Drop { uint32_t voice, back, priority, function, value; bool simple; std::deque<Call> left; };
   std::map<uint32_t, Drop> drops;         // threads that take a voice away from another sound
 };
 

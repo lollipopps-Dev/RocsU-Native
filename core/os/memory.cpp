@@ -1,5 +1,7 @@
 // Heaps, and moving memory. Layouts: wut's headers. Behaviour: learned from Cemu's coreinit_MEM files.
+#include <algorithm>
 #include <cstring>
+#include <utility>
 #include "system.h"
 
 namespace rocsu {
@@ -119,6 +121,8 @@ static void fill(System& o, Thread& t) { if (o.range(arg(t, 0), arg(t, 2))) mems
 static void nothingToDo(System&, Thread&) {}
 static void written(System& o, Thread& t) { o.touched(arg(t, 0), arg(t, 1)); }  // but it tells us what the program has changed
 
+constexpr uint32_t LOCKED_CACHE = 0xFFC00000;
+
 const System::Function MEMORY_FUNCTIONS[] = {
   {"memcpy", copy, false, true}, {"memmove", copy, false, true}, {"memset", fill, false, true}, {"OSBlockMove", [](System& o, Thread& t) { copy(o, t); if (arg(t, 3)) o.touched(arg(t, 0), arg(t, 2)); }}, {"OSBlockSet", fill, false, true},
   {"DCZeroRange", [](System& o, Thread& t) {  // whole cache lines
@@ -152,6 +156,38 @@ const System::Function MEMORY_FUNCTIONS[] = {
       if (end > start) most = std::max(most, end - start);
     }
     answer(t, uint32_t(most));
+  }},
+
+  {"MEMGetTotalFreeSizeForExpHeap", [](System& o, Thread& t) {
+    if (!isHeap(o, arg(t, 0), EXPANDED)) return;
+    uint32_t all = 0;
+    for (uint32_t b = o.r32(arg(t, 0) + FREE_LIST); b; b = o.r32(b + NEXT)) all += o.r32(b + SIZE);
+    answer(t, all);
+  }},
+
+  // Each core can use 16 kB of its cache as very fast memory. Here it is memory like any other, at the console's address.
+  {"LCAlloc", [](System& o, Thread& t) {
+    auto& all = o.lockedCache[t.s.coreId % 3];
+    const uint32_t need = (arg(t, 0) + 511) / 512;
+    if (!need || need > all.size()) return answer(t, 0);
+    for (uint32_t k = 0; k + need <= all.size(); k++) {
+      if (!std::all_of(all.begin() + k, all.begin() + k + need, [](uint8_t b) { return !b; })) continue;
+      std::fill_n(all.begin() + k, need, uint8_t(1));
+      all[k + need - 1] = 2;
+      return answer(t, LOCKED_CACHE + 0x40000 * (t.s.coreId % 3) + 512 * k);
+    }
+    answer(t, 0);
+  }},
+  {"LCDealloc", [](System& o, Thread& t) {
+    auto& all = o.lockedCache[t.s.coreId % 3];
+    const uint32_t at = arg(t, 0) - LOCKED_CACHE - 0x40000 * (t.s.coreId % 3);
+    if (at >= 512 * all.size() || at % 512 || (at && all[at / 512 - 1] == 1)) return;  // not the beginning of a piece of this core
+    for (uint32_t k = at / 512; k < all.size() && all[k]; k++) if (std::exchange(all[k], uint8_t(0)) == 2) break;
+  }},
+  {"LCGetAllocatableSize", [](System& o, Thread& t) {
+    uint32_t most = 0, now = 0;
+    for (uint8_t b : o.lockedCache[t.s.coreId % 3]) now = b ? 0 : now + 1, most = std::max(most, now);
+    answer(t, 512 * most);
   }},
 
   {"MEMCreateFrmHeapEx", [](System& o, Thread& t) {

@@ -136,7 +136,8 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
       case INDIRECT_BUFFER: need = 3; break;
       case CONTEXT_CONTROL: case LOAD_CONFIG_REG: case LOAD_CONTEXT_REG: case LOAD_ALU_CONST: case LOAD_LOOP_CONST: case LOAD_RESOURCE: case LOAD_SAMPLER: need = 2; break;
       case OUR_SHOW: need = 6; break;
-      case OUR_TOUCH: need = 2; break;
+      case OUR_TOUCH: case OUR_COUNT: need = 2; break;
+      case OUR_TIME: need = 4; break;
       case OUR_CLEAR: need = 17; break;
       case OUR_COPY: need = 26; break;
     }
@@ -201,7 +202,31 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
       }
       case OUR_COPY: e = copy(a); leaveOut(e); break;
       case OUR_TOUCH: touched(a[0], a[1]); break;
-      case OUR_FINISH: e = renderer_.finish(); break;
+      case OUR_FINISH:
+        e = renderer_.finish();
+        if (e.empty() && answers_->missing) { e = renderer_.counts(true); if (e.empty()) e = renderer_.settle(); }  // "everything is done" means the answers, too
+        break;
+      case OUR_COUNT:  // the answer: 8 numbers with 64 bits, little end first
+        if (a[1] == 1) for (uint32_t k = 0; k < 8; k++) { const uint64_t v = k < 4 ? 0 : 1ull << 63; memcpy(mem_ + a[0] + 8 * k, &v, 8); }
+        e = renderer_.startCount();
+        break;
+      case OUR_COUNTED:
+        answers_->missing++;
+        e = renderer_.endCount([answers = std::weak_ptr(answers_), at = a[0]](uint64_t points) {
+          const auto still = answers.lock();
+          if (!still) return;  // the program has ended
+          const uint64_t v[2] = {0, points}, done = 0;  // at the start, and at the end
+          memcpy(still->memory + at, v, 16);
+          std::atomic_thread_fence(std::memory_order_release);
+          memcpy(still->memory + at + 32, &done, 8);
+          still->missing--;
+        });
+        break;
+      case OUR_COUNTS: e = renderer_.counts(false); break;
+      case OUR_TIME:  // a number of the program, to know how far we are
+        if (a[0]) wr64(mem_, a[0], uint64_t(a[1]) << 32 | a[2]);
+        if (a[3]) (a[3] == 1 ? tops : bottoms)++;
+        break;
       default: return notYet("graphics command " + hex(command));
     }
     if (!e.empty()) return e;
@@ -940,6 +965,8 @@ class Recorder : public Renderer {
   void forget(uint64_t) override {}
   std::string swap() override { line_("swap"); return ""; }
   std::string finish() override { return ""; }
+  std::string startCount() override { line_("count"); return ""; }
+  std::string endCount(std::function<void(uint64_t)> then) override { line_("counted"); then(0); return ""; }  // nobody draws here
 
  private:
   static std::string numbers(const float* v, int n) { std::string s; for (int k = 0; k < n; k++) { char b[32]; snprintf(b, sizeof b, " %.6g", double(v[k])); s += b; } return s; }

@@ -27,7 +27,7 @@
   F(CreateImage) F(DestroyImage) F(GetImageMemoryRequirements) F(BindImageMemory) F(CreateImageView) F(DestroyImageView) F(AllocateMemory) F(FreeMemory) F(MapMemory) F(CreateShaderModule) F(DestroyShaderModule) \
   F(CreatePipelineLayout) F(DestroyPipelineLayout) F(CreateGraphicsPipelines) F(DestroyPipeline) F(CmdPipelineBarrier) F(CmdClearColorImage) F(CmdClearDepthStencilImage) F(CmdBlitImage) F(CmdCopyImage) F(CmdCopyImageToBuffer) F(CmdCopyBufferToImage) F(CreateSampler) F(DestroySampler) \
   F(CmdBeginRendering) F(CmdEndRendering) F(CmdBindPipeline) F(CmdSetViewport) F(CmdSetScissor) F(CmdSetBlendConstants) F(CmdSetDepthBias) F(CmdSetStencilReference) F(CmdSetStencilCompareMask) F(CmdSetStencilWriteMask) F(CmdPushConstants) F(CmdBindVertexBuffers) F(CmdBindIndexBuffer) \
-  F(CreateDescriptorSetLayout) F(DestroyDescriptorSetLayout) F(CreateDescriptorPool) F(DestroyDescriptorPool) F(ResetDescriptorPool) F(AllocateDescriptorSets) F(UpdateDescriptorSets) F(CmdBindDescriptorSets) F(CmdDraw) F(CmdDrawIndexed) F(CreatePipelineCache) F(DestroyPipelineCache) F(GetPipelineCacheData)
+  F(CreateDescriptorSetLayout) F(DestroyDescriptorSetLayout) F(CreateDescriptorPool) F(DestroyDescriptorPool) F(ResetDescriptorPool) F(AllocateDescriptorSets) F(UpdateDescriptorSets) F(CmdBindDescriptorSets) F(CmdDraw) F(CmdDrawIndexed) F(CreateQueryPool) F(DestroyQueryPool) F(CmdResetQueryPool) F(CmdBeginQuery) F(CmdEndQuery) F(GetQueryPoolResults) F(GetFenceStatus) F(CreatePipelineCache) F(DestroyPipelineCache) F(GetPipelineCacheData)
 #define WINDOW_FUNCTIONS(F) F(CreateSwapchainKHR) F(DestroySwapchainKHR) F(GetSwapchainImagesKHR) F(AcquireNextImageKHR) F(QueuePresentKHR)
 #define SURFACE_FUNCTIONS(F) F(DestroySurfaceKHR) F(GetPhysicalDeviceSurfaceSupportKHR) F(GetPhysicalDeviceSurfaceCapabilitiesKHR) F(GetPhysicalDeviceSurfaceFormatsKHR)
 
@@ -57,6 +57,8 @@ struct Image {
   std::map<uint32_t, uint64_t> parts;     // of a texture: which drawing is in this size and layer
   uint32_t drawnAt = 0, drawnBefore = 0;  // in which picture the program drew on it, and before that
 };
+// How many points of some drawings can be seen. The chip counts only within one rendering, so we add up several numbers.
+struct Count { uint64_t points = 0; uint32_t waiting = 0; bool ended = false; std::function<void(uint64_t)> then; };
 struct Frame {
   VkCommandBuffer commands = VK_NULL_HANDLE;
   VkFence done = VK_NULL_HANDLE;
@@ -67,6 +69,8 @@ struct Frame {
   size_t pool = 0;
   std::vector<Image> old;       // pictures replaced while the chip may still read them
   std::vector<Buffer> oldMeshes;
+  VkQueryPool counters = VK_NULL_HANDLE;
+  std::vector<std::shared_ptr<Count>> counts;  // what each counter in use is for
 };
 
 VkFormat formatOf(Points p, Form n) {
@@ -112,6 +116,9 @@ class Vulkan final : public VulkanRenderer {
   void forgetMesh(uint64_t id) override;
   void save(bool end) override;
   std::string finish() override;
+  std::string startCount() override;
+  std::string endCount(std::function<void(uint64_t)> then) override;
+  std::string counts(bool all) override;
   std::string read(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) override;
   void loseWindow() override;
   void newWindow(const std::function<uint64_t(void*, void*)>& make) override;
@@ -138,7 +145,14 @@ class Vulkan final : public VulkanRenderer {
   std::string begin();                              // commands can be recorded after this
   std::string submit(VkSemaphore wait, VkSemaphore signal);
   std::string waitFor(Frame& f);
-  void endRendering() { if (rendering_) vk.CmdEndRendering(commands()); rendering_ = false; }
+  void endRendering() { stopCounter(); if (rendering_) vk.CmdEndRendering(commands()); rendering_ = false; }
+  static constexpr uint32_t COUNTERS = 1024;            // for each list
+  std::shared_ptr<Count> count_;                        // the program is counting
+  bool counting_ = false, exactCounts_ = false;         // counting_: a counter of the chip runs
+  void stopCounter() { if (counting_) vk.CmdEndQuery(commands(), frames_[frame_].counters, uint32_t(frames_[frame_].counts.size()) - 1); counting_ = false; }
+  std::string makeCounters();
+  std::string addUp(Frame& f);
+  std::string lookAtCounts(bool all);
   VkCommandBuffer commands() { return frames_[frame_].commands; }
   void barrier(VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to, uint32_t levels = 1, uint32_t layers = 1);
   void to(Image& i, VkImageLayout layout);
@@ -323,7 +337,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
     movingLimit_ = p.limits.maxDescriptorSetUniformBuffersDynamic / 2;  // for both shaders together
     packed_ = f.features.textureCompressionBC; mirrorsOnce_ = f12.samplerMirrorClampToEdge;
     clampsDepth_ = f.features.depthClamp; limitsOffset_ = f.features.depthBiasClamp; separateMixing_ = f.features.independentBlend; mostColors_ = p.limits.maxColorAttachments;
-    largePoints_ = f.features.largePoints;
+    largePoints_ = f.features.largePoints; exactCounts_ = f.features.occlusionQueryPrecise;
     slantedLimit_ = f.features.samplerAnisotropy ? p.limits.maxSamplerAnisotropy : 1; movedLimit_ = p.limits.maxSamplerLodBias;
     if (!f13.dynamicRendering) { why = std::string(p.deviceName) + " cannot do dynamic rendering"; continue; }
     vk.GetPhysicalDeviceQueueFamilyProperties(c, &n, nullptr);
@@ -360,7 +374,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
   basic.robustBufferAccess = VK_TRUE;  // reading behind the end of a uniform block must not crash the chip. Every Vulkan device can do this
   basic.textureCompressionBC = packed_;
   basic.depthClamp = clampsDepth_; basic.depthBiasClamp = limitsOffset_; basic.independentBlend = separateMixing_;
-  basic.largePoints = largePoints_;
+  basic.largePoints = largePoints_; basic.occlusionQueryPrecise = exactCounts_;
   basic.samplerAnisotropy = slantedLimit_ > 1;
   device.pEnabledFeatures = &basic;
   if (surface_) device.enabledExtensionCount = 1, device.ppEnabledExtensionNames = &swapchain;
@@ -446,6 +460,7 @@ Vulkan::~Vulkan() {
       for (Image& i : f.old) destroy(i);
       for (auto* all : {&f.pools, &f.oldPools}) for (VkDescriptorPool p : *all) vk.DestroyDescriptorPool(device_, p, nullptr);
       vk.DestroyFence(device_, f.done, nullptr);
+      vk.DestroyQueryPool(device_, f.counters, nullptr);
       vk.DestroySemaphore(device_, f.acquired, nullptr);
     }
     for (VkDescriptorPool p : setPools_) vk.DestroyDescriptorPool(device_, p, nullptr);
@@ -537,6 +552,7 @@ std::string Vulkan::waitFor(Frame& f) {
   if (r == VK_TIMEOUT) return "graphics: the graphics chip did not finish in 5 seconds";
   TRY(check(r, "waiting for the graphics chip"));
   f.running = false;
+  TRY(addUp(f));
   for (Buffer& b : f.data) b.used = 0;
   for (VkDescriptorPool p : f.pools) TRY(check(vk.ResetDescriptorPool(device_, p, 0), "emptying a descriptor pool"));
   f.pool = 0;
@@ -556,6 +572,7 @@ std::string Vulkan::begin() {
   VkCommandBufferBeginInfo b{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
   TRY(check(vk.BeginCommandBuffer(f.commands, &b), "starting a command list"));
   recording_ = true;
+  if (f.counters) vk.CmdResetQueryPool(f.commands, f.counters, 0, COUNTERS);
   settled_ = last_.stencilSet = false;
   if (sets_.size() > MOST_SETS) {  // many of them belong to pictures that are gone
     f.oldPools.insert(f.oldPools.end(), setPools_.begin(), setPools_.end());
@@ -580,6 +597,52 @@ std::string Vulkan::submit(VkSemaphore wait, VkSemaphore signal) {
   f.running = true;
   frame_ = (frame_ + 1) % LISTS;
   return "";
+}
+std::string Vulkan::makeCounters() {  // most games never count
+  Frame& f = frames_[frame_];
+  if (f.counters) return "";
+  VkQueryPoolCreateInfo q{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+  q.queryType = VK_QUERY_TYPE_OCCLUSION; q.queryCount = COUNTERS;
+  TRY(check(vk.CreateQueryPool(device_, &q, nullptr, &f.counters), "making counters"));
+  endRendering();
+  vk.CmdResetQueryPool(f.commands, f.counters, 0, COUNTERS);
+  return "";
+}
+std::string Vulkan::addUp(Frame& f) {  // the chip has done this list
+  if (f.counts.empty()) return "";
+  std::vector<uint64_t> points(f.counts.size());
+  TRY(check(vk.GetQueryPoolResults(device_, f.counters, 0, uint32_t(points.size()), 8 * points.size(), points.data(), 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT), "reading counters"));
+  for (size_t k = 0; k < points.size(); k++) {
+    Count& c = *f.counts[k];
+    c.points += points[k];
+    if (!--c.waiting && c.ended) c.then(c.points);
+  }
+  f.counts.clear();
+  return "";
+}
+std::string Vulkan::lookAtCounts(bool all) {
+  for (uint32_t k = 0; k < LISTS; k++) {  // the oldest first
+    Frame& f = frames_[(uint32_t(frame_) + k) % LISTS];
+    if (!f.running || f.counts.empty()) continue;
+    if (!all && vk.GetFenceStatus(device_, f.done) == VK_NOT_READY) break;
+    TRY(waitFor(f));
+  }
+  return "";
+}
+std::string Vulkan::startCount() { count_ = std::make_shared<Count>(); stopCounter(); return ""; }
+std::string Vulkan::endCount(std::function<void(uint64_t)> then) {
+  stopCounter();
+  if (!count_) { then(0); return ""; }  // nothing was asked
+  count_->then = std::move(then);
+  count_->ended = true;
+  if (!count_->waiting) count_->then(count_->points);
+  count_ = nullptr;
+  return "";
+}
+std::string Vulkan::counts(bool all) {
+  const auto& c = frames_[frame_].counts;
+  if (recording_ && std::any_of(c.begin(), c.end(), [](const auto& x) { return x->ended; })) TRY(finish());
+  return lookAtCounts(all);
 }
 std::string Vulkan::finish() { return submit(VK_NULL_HANDLE, VK_NULL_HANDLE); }
 
@@ -1202,6 +1265,7 @@ void Vulkan::forgetMesh(uint64_t id) {
 
 std::string Vulkan::draw(Draw& d) {
   TRY(begin());
+  if (count_) { if (frames_[frame_].counts.size() == COUNTERS) { TRY(finish()); TRY(begin()); } TRY(makeCounters()); }
   if (d.mesh && !d.meshKept) TRY(keepMesh(d));  // before anything can go wrong: the next draw counts on it
   for (size_t n = 0; n < d.colors.size(); n++) {
     const uint32_t a = d.colors[n].target.address;
@@ -1288,6 +1352,13 @@ std::string Vulkan::draw(Draw& d) {
   vk.CmdPushConstants(list, way.layout, VK_SHADER_STAGE_FRAGMENT_BIT, PIXEL_CONSTANTS, 4, &d.alphaReference);
   if (vertexBuffer) vk.CmdBindVertexBuffers(list, 0, 1, &vertexBuffer, &vertexAt);
   if (instanceBuffer) vk.CmdBindVertexBuffers(list, 1, 1, &instanceBuffer, &instanceAt);
+  if (count_ && !counting_) {
+    Frame& f = frames_[frame_];
+    vk.CmdBeginQuery(list, f.counters, uint32_t(f.counts.size()), exactCounts_ ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+    f.counts.push_back(count_);
+    count_->waiting++;
+    counting_ = true;
+  }
   if (!indexed) vk.CmdDraw(list, d.count, d.instances, 0, 0);
   else {
     vk.CmdBindIndexBuffer(list, indexBuffer, indexAt, VK_INDEX_TYPE_UINT32);
@@ -1457,6 +1528,7 @@ std::string Vulkan::swap() {
   TRY(present());
   TRY(check(VK_SUCCESS, ""));
   swaps_++;
+  TRY(lookAtCounts(false));
   return afterSwap ? afterSwap(*this, swaps_) : "";
 }
 

@@ -5,6 +5,23 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.14-i (build 38)
+
+**LEGO City Undercover and Minecraft: Story Mode find all the system functions that were missing, and the "label is too far" error is repaired.**
+
+**Please build all your games again, each of them once.** RocsU asks you to. Your saves stay.
+
+- **"Build failed ... label is too far"** is repaired. Very large games, like Mario Tennis: Ultra Smash, have parts that were too far away from each other. RocsU now puts more connections in between
+- **LEGO City Undercover:** 110 functions of the Wii U were missing. All of them are there now
+- **Minecraft: Story Mode:** 69 functions were missing. They are there now, too, and an instruction that it uses about 2000 times ("lwsync") is known
+- **What is new in detail:** making, removing and renaming files and folders, files that a game needs only for a short time, stopping a thread, older sound functions, graphics memory that is handed out by the Wii U's library, and messages from the graphics chip to the game
+- **"Can this be seen?"** A game can now ask the graphics chip how much of an object is visible. Games use this to leave out what is behind a wall, which is less work
+- Some games write the names of the Wii U's libraries in another way (with ".rpl" at the end). RocsU said that all their functions were missing. That may be the reason for the very long list of Super Mario 3D World
+- **Less than on a Wii U:** the game hears that there is no internet and no Miiverse (Nintendo closed it in 2017). A certain echo effect is silent, so rooms can sound dry. The brightness setting of the TV picture ("gamma") does nothing yet
+
+**Tested:** on Linux, also with an emulated ARM64 processor: three new test programs for the new functions, a very large made-up program for the "too far" error, and all older tests. Counting visible points was tested with a graphics chip made of software.
+**Not tested:** a real device, and every real game: LEGO City Undercover, Minecraft: Story Mode, Mario Tennis: Ultra Smash and Super Mario 3D World. They will get further than before, but they can stop at the next missing thing. Please send the log then.
+
 ## 0.0.14-h (build 37)
 
 **Your games in ES-DE, Daijisho, Cocoon and iisu, a sound when the rock gets its color, and a page for the Wii U's own controls.**

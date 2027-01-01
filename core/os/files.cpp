@@ -2,6 +2,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 #include <algorithm>
 #include <cerrno>
@@ -18,6 +19,7 @@ FileError fromErrno() {
     case ENOENT: return FileError::NotFound;
     case ENOTDIR: return FileError::NotFolder;
     case EISDIR: return FileError::NotFile;
+    case EEXIST: case ENOTEMPTY: return FileError::Exists;
     case EACCES: case EPERM: case EROFS: return FileError::Permission;
     case ENOSPC: case EDQUOT: return FileError::Full;
     case EMFILE: case ENFILE: return FileError::TooMany;
@@ -87,11 +89,8 @@ class DeviceFolder : public Place {
     std::string at;
     struct stat s;
     FileError e = find(path, at, s);
-    if (e == FileError::NotFound && create && !path.empty()) {
-      const std::vector<std::string> above(path.begin(), path.end() - 1);
-      if (e = find(above, at, s); e != FileError::None) return e;
-      if (!S_ISDIR(s.st_mode)) return FileError::NotFolder;
-      at += "/" + path.back();
+    if (e == FileError::NotFound && create) {
+      if (e = findAbove(path, at); e != FileError::None) return e;
     } else if (e != FileError::None) return e;
     else if (!S_ISREG(s.st_mode)) return FileError::NotFile;
     const int f = ::open(at.c_str(), (write ? O_RDWR : O_RDONLY) | (create ? O_CREAT : 0) | (empty ? O_TRUNC : 0) | O_NOFOLLOW | O_CLOEXEC, 0600);
@@ -99,12 +98,42 @@ class DeviceFolder : public Place {
     out = std::make_unique<DeviceFile>(f);
     return FileError::None;
   }
-  FileError makeFolder(const std::string& name) override {
+  FileError makeFolder(const std::vector<std::string>& path) override {
     if (!writable_) return FileError::Permission;
-    return !mkdir((root_ + "/" + name).c_str(), 0700) || errno == EEXIST ? FileError::None : fromErrno();
+    std::string at;
+    struct stat s;
+    if (find(path, at, s) == FileError::None) return FileError::Exists;
+    if (FileError e = findAbove(path, at); e != FileError::None) return e;
+    return mkdir(at.c_str(), 0700) ? fromErrno() : FileError::None;
   }
+  FileError remove(const std::vector<std::string>& path) override {
+    if (!writable_ || path.empty()) return FileError::Permission;
+    std::string at;
+    struct stat s;
+    if (FileError e = find(path, at, s); e != FileError::None) return e;
+    return (S_ISDIR(s.st_mode) ? rmdir(at.c_str()) : unlink(at.c_str())) ? fromErrno() : FileError::None;
+  }
+  FileError rename(const std::vector<std::string>& from, const std::vector<std::string>& to) override {
+    if (!writable_ || from.empty() || to.empty()) return FileError::Permission;
+    std::string a, b;
+    struct stat s, there;
+    if (FileError e = find(from, a, s); e != FileError::None) return e;
+    if (find(to, b, there) == FileError::None) { if (a != b) return FileError::Exists; }  // only other capital letters: that is no other file
+    if (FileError e = findAbove(to, b); e != FileError::None) return e;
+    return ::rename(a.c_str(), b.c_str()) ? fromErrno() : FileError::None;
+  }
+  uint64_t room() override { struct statvfs s; return statvfs(root_.c_str(), &s) ? 0 : uint64_t(s.f_bavail) * s.f_frsize; }
 
  private:
+  // Where something new with this path would be.
+  FileError findAbove(const std::vector<std::string>& path, std::string& at) {
+    if (path.empty()) return FileError::NotFile;
+    struct stat s;
+    if (FileError e = find({path.begin(), path.end() - 1}, at, s); e != FileError::None) return e;
+    if (!S_ISDIR(s.st_mode)) return FileError::NotFolder;
+    at += "/" + path.back();
+    return FileError::None;
+  }
   // The console does not care about capital letters, Android's folders may. Links are not followed: they could lead outside.
   FileError find(const std::vector<std::string>& path, std::string& at, struct stat& s) {
     at = root_;
@@ -204,6 +233,16 @@ uint32_t regionOf(const std::string& xml) {  // <region type="hexBinary" length=
 
 std::unique_ptr<Place> folderPlace(const std::string& folder, bool writable) { return std::make_unique<DeviceFolder>(folder, writable); }
 
+void removeAll(Place& place, const std::vector<std::string>& path) {
+  std::vector<FolderEntry> in;
+  if (place.list(path, in) == FileError::None) for (const FolderEntry& e : in) {
+    std::vector<std::string> next = path;
+    next.push_back(e.name);
+    removeAll(place, next);
+  }
+  if (!path.empty()) place.remove(path);
+}
+
 std::string openGameFiles(const std::string& game, const std::string& save, Files& out) {
   struct stat s;
   if (stat(game.c_str(), &s)) return "cannot open the game's files";
@@ -235,6 +274,9 @@ std::string openGameFiles(const std::string& game, const std::string& save, File
     mkdir(save.c_str(), 0700);
     if (stat(save.c_str(), &s) || !S_ISDIR(s.st_mode)) return "cannot make the folder for saves";
     out.save = folderPlace(save, true);
+    const std::string temporary = save + ".temp";
+    mkdir(temporary.c_str(), 0700);
+    if (!lstat(temporary.c_str(), &s) && S_ISDIR(s.st_mode)) { out.temporary = folderPlace(temporary, true); removeAll(*out.temporary, {}); }  // left from a run that was stopped
   }
   return "";
 }
