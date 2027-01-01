@@ -241,6 +241,7 @@ void System::cancelCallbacks(uint32_t alarm) { due_.erase(std::remove_if(due_.be
 Thread* System::pick(int core) {
   Thread* now = current_[core];
   if (now && !(now->ready() && (now->cores >> core & 1))) { now->core = -1; now = current_[core] = nullptr; }
+  if (now && now->alone) return now;
   Thread* best = now;
   for (auto& t : threads_) {
     if (!t->ready() || !(t->cores >> core & 1) || (t->core >= 0 && t.get() != now)) continue;

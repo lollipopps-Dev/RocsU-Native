@@ -11,16 +11,27 @@ if(ROCSU_SANITIZE)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
-add_library(rocsu_third_party STATIC third_party/xbyak_aarch64/src/xbyak_aarch64_impl.cpp third_party/puff/puff.c)
+add_library(rocsu_third_party STATIC third_party/xbyak_aarch64/src/xbyak_aarch64_impl.cpp third_party/puff/puff.c
+  third_party/zlib/adler32.c third_party/zlib/compress.c third_party/zlib/crc32.c third_party/zlib/deflate.c third_party/zlib/inffast.c third_party/zlib/inflate.c third_party/zlib/inftrees.c third_party/zlib/trees.c third_party/zlib/uncompr.c third_party/zlib/zutil.c)
+# Other names for zlib's functions, so that they never meet a zlib of the system.
+set_source_files_properties(core/os/zip.cpp PROPERTIES COMPILE_DEFINITIONS Z_PREFIX)
 target_include_directories(rocsu_third_party SYSTEM PUBLIC third_party/xbyak_aarch64 third_party/xbyak_aarch64/xbyak_aarch64)
 target_compile_options(rocsu_third_party PRIVATE -w -fno-sanitize=all)
+target_compile_definitions(rocsu_third_party PRIVATE Z_PREFIX)
 
 add_library(rocsu STATIC
   core/selftest.cpp core/loader/report.cpp core/loader/rpx.cpp core/loader/wua.cpp core/loader/zstd.cpp core/ppc/decode.cpp core/ppc/estimate.cpp core/ppc/interpreter.cpp core/os/system.cpp
-  core/os/threads.cpp core/os/locks.cpp core/os/memory.cpp core/os/files.cpp core/os/filesystem.cpp core/os/text.cpp core/os/runtime.cpp core/os/libraries.cpp core/os/gx2.cpp core/os/sound.cpp runtime/gfx/gpu.cpp runtime/gfx/relay.cpp runtime/gfx/tiling.cpp runtime/gfx/texture.cpp runtime/gfx/shader.cpp runtime/gfx/notes.cpp runtime/gfx/vulkan.cpp runtime/commands.cpp
+  core/os/threads.cpp core/os/locks.cpp core/os/memory.cpp core/os/files.cpp core/os/filesystem.cpp core/os/text.cpp core/os/runtime.cpp core/os/libraries.cpp core/os/offline.cpp core/os/zip.cpp core/os/gx2.cpp core/os/sound.cpp runtime/gfx/gpu.cpp runtime/gfx/relay.cpp runtime/gfx/tiling.cpp runtime/gfx/texture.cpp runtime/gfx/shader.cpp runtime/gfx/notes.cpp runtime/gfx/vulkan.cpp runtime/commands.cpp
   core/translator/translate.cpp core/translator/savefile.cpp core/translator/sha256.cpp core/translator/run.cpp)
 target_link_libraries(rocsu PUBLIC rocsu_third_party ${CMAKE_DL_LIBS})
 target_compile_options(rocsu PRIVATE -Wall -Wextra)
+# Our font, for programs that ask for the console's (runtime.cpp).
+set(FONT_FILE ${CMAKE_CURRENT_SOURCE_DIR}/android/app/src/main/res/font/rocsu_cut_regular.ttf)
+file(READ ${FONT_FILE} font HEX)
+string(REGEX REPLACE "(..)" "0x\\1," font "${font}")
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/font.inc CONTENT "${font}\n" @ONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${FONT_FILE})
+target_include_directories(rocsu PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 # The interpreter changes the rounding mode, and must not merge a multiply and an add by itself.
 set_source_files_properties(core/ppc/interpreter.cpp PROPERTIES COMPILE_OPTIONS "-frounding-math;-ffp-contract=off")
 # What RocsU remembers about a game's shaders is only right for the same translation. So its version is a fingerprint of these files.

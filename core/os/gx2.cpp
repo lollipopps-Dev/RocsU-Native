@@ -239,6 +239,56 @@ std::string aboutSurface(const Surface& x) {
   snprintf(b, sizeof b, "%ux%ux%u, shape %u, format %X, layout %u", x.width, x.height, x.depth, uint32_t(x.shape), x.format, x.mode);
   return b;
 }
+// --- the "tiling aperture": a place where the points of a picture look as if they were in plain rows. Here they are copied there, and back at the end ---
+constexpr uint32_t PLAIN = 0xE8000000, PLAIN_SIZE = 32u << 20;  // where Cemu has it, too
+// As in Cemu: with points of 8 bits, pieces of 8 points and pairs of rows are exchanged.
+uint32_t plainAt(const Graphics::Plain& p, uint32_t x, uint32_t y) { return p.l.bits == 8 ? (y ^ 2) * p.pitch + (x ^ 8) : (y * p.pitch + x) * (p.l.bits / 8); }
+template <bool BACK> void plainCopy(System& o, Graphics::Plain& p) {
+  const uint32_t block = isPacked(p.s.format) ? 4 : 1, unit = p.l.bits / 8;
+  const uint32_t w = std::min((std::max(1u, p.s.width >> p.level) + block - 1) / block, std::min(p.pitch, p.l.pitch)), h = std::min((std::max(1u, p.s.height >> p.level) + block - 1) / block, p.l.height);
+  for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {
+    uint8_t* const there = o.mem + p.image + elementAt(p.l, x, y, p.layer, p.swizzle, p.s.forDepth); uint8_t* const here = o.mem + p.at + plainAt(p, x, y);
+    memcpy(BACK ? there : here, BACK ? here : there, unit);
+  }
+}
+void plainBegin(System& o, Thread& t) {  // picture, size, layer, byte order, where to put the number and the address
+  if (!ready(o)) return;
+  auto& all = o.gx2->plain;
+  const auto free = std::find_if(all.begin(), all.end(), [](auto& p) { return !p.used; });
+  const uint32_t s = arg(t, 0), level = arg(t, 1), layer = arg(t, 2);
+  if (free == all.end()) return o.fail("the program opens more than 32 pictures at once");
+  Graphics::Plain p;
+  p.used = true; p.s = surface(o, s);
+  Level first;
+  if (p.s.smooth || !levelOf(p.s, level, p.l) || !levelOf(p.s, 0, first) || layer >= std::max(1u, p.l.depth)) return o.fail("a part of a picture that cannot be opened: " + aboutSurface(p.s));
+  p.swizzle = isMacro(p.l.mode) ? p.s.swizzle & 0x700 : 0;
+  p.image = level ? o.r32(s + SMALLER) + offsetOfLevel(p.s, level, p.swizzle) : o.r32(s + IMAGE);
+  if (isMacro(p.l.mode)) p.image &= ~0x700u;
+  p.level = level; p.layer = layer;
+  p.pitch = first.pitch; p.height = (p.l.height + 7) & ~7u;
+  p.size = (std::max(p.pitch, 16u) * p.height * (p.l.bits / 8) + 0xFFF) & ~0xFFFu;
+  // The first gap that is large enough
+  p.at = PLAIN;
+  for (bool again = true; again;) { again = false; for (auto& x : all) if (x.used && p.at < x.at + x.size && x.at < p.at + p.size) p.at = x.at + x.size, again = true; }
+  if (p.at + uint64_t(p.size) > uint64_t(PLAIN) + PLAIN_SIZE) return o.fail("no room to open a picture: " + aboutSurface(p.s));
+  if (!o.range(p.image, p.l.size)) return;
+  // What the chip has drawn is in its own memory. We cannot get it back yet, so the program sees what was there before.
+  if (o.firstSkip) for (const auto& [place, bytes] : o.gx2->painted) if (place < uint64_t(p.image) + p.l.size && uint64_t(place) + bytes > p.image) { o.firstSkip("the program opens a picture that was drawn: " + aboutSurface(p.s)); break; }
+  o.w32(arg(t, 4), uint32_t(free - all.begin())); o.w32(arg(t, 5), p.at);
+  *free = p;
+  o.aside([&] { memset(o.mem + p.at, 0, p.size); plainCopy<false>(o, *free); free->was.assign(o.mem + p.at, o.mem + p.at + p.size); });
+}
+void plainEnd(System& o, Thread& t) {
+  if (!ready(o)) return;
+  const uint32_t n = arg(t, 0);
+  if (n >= 32 || !o.gx2->plain[n].used) return o.fail("the program closes a picture that is not open");
+  Graphics::Plain& p = o.gx2->plain[n];
+  bool changed = false;
+  o.aside([&] { changed = memcmp(o.mem + p.at, p.was.data(), p.size); if (changed) plainCopy<true>(o, p); });
+  if (changed) o.touched(p.image, p.l.size);
+  p = {};
+}
+
 void surfaceSize(System& o, Thread& t) {
   const uint32_t s = arg(t, 0);
   Surface x = surface(o, s);
@@ -958,7 +1008,8 @@ const System::Function GX2_FUNCTIONS[] = {
   {"GX2InitSamplerFilterAdjust", samplerWork}, {"GX2SetSpecialState", specialState}, {"GX2GetGPUTimeout", always<1000>},
   {"GX2SetClearDepth", [](System& o, Thread& t) { o.w32(arg(t, 0) + DEPTH_CLEAR, bits(real(t, 0))); set(o, t, DB_STENCIL_CLEAR + 1, {bits(real(t, 0))}); }},
   {"GX2SetClearStencil", [](System& o, Thread& t) { o.w32(arg(t, 0) + STENCIL_CLEAR, arg(t, 1) & 0xFF); set(o, t, DB_STENCIL_CLEAR, {arg(t, 1) & 0xFF}); }},
-  {"GX2SetTVGamma", nothing, true}, {"GX2SetAAMode", nothing, true}, {"GX2SetMiscParam", always<0>, true}, {"GX2SetHiStencilInfo", nothing},
+  {"GX2AllocateTilingApertureEx", plainBegin}, {"GX2FreeTilingAperture", plainEnd},
+  {"GX2SetTVGamma", nothing, true}, {"GX2SetDRCGamma", nothing, true}, {"GX2SetAAMode", nothing, true}, {"GX2SetMiscParam", always<0>, true}, {"GX2SetHiStencilInfo", nothing},
   {"GX2DebugTagUserString", nothing}, {"GX2DebugTagUserStringVA", nothing}, {"GX2DebugCaptureStart", nothing}, {"GX2DebugCaptureEnd", nothing}, {"GX2TempDumpResources", nothing}, {"GX2TempGetResourceCount", always<0>},
   {"GX2GetDisplayListWriteStatus", [](System& o, Thread& t) { if (ready(o)) answer(t, o.gx2->display[t.core].at ? 1 : 0); }},
   {nullptr, nullptr}};

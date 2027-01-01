@@ -135,7 +135,21 @@ const System::Function FILE_FUNCTIONS[] = {
     answer(t, 0);
     for (auto& [e, n] : numbers) if (e == o.lastFileError) answer(t, uint32_t(n));
   }},
-  {"FSGetLastErrorCodeForViewer", nothingToDo, true},
+  {"FSGetLastErrorCodeForViewer", nothingToDo, true}, {"FSGetErrorCodeForViewer", nothingToDo, true},
+  {"FSFlushQuota", nothingToDo},
+  {"FSChangeDir", [](System& o, Thread& t) {  // client, command, folder, errors handled
+    const Where w = where(o, arg(t, 2));
+    FileInfo i;
+    FileError e = w.top ? FileError::None : w.place ? w.path.empty() ? FileError::None : w.place->look(w.path, i) : FileError::NotFound;
+    if (e == FileError::None && !w.top && !w.path.empty() && !i.isFolder) e = FileError::NotFolder;
+    if (e == FileError::None) {
+      const std::vector<std::string> all = splitPath(o.folder, o.text(arg(t, 2), 640));
+      o.folder.clear();
+      for (const std::string& part : all) o.folder += "/" + part;
+      if (all.empty()) o.folder = "/";
+    }
+    done(o, t, e, arg(t, 3));
+  }},
   {"FSGetCwd", [](System& o, Thread& t) {  // client, command, text, size, errors handled
     if (!arg(t, 3) || !o.range(arg(t, 2), arg(t, 3))) return;
     const size_t n = std::min<size_t>(o.folder.size(), arg(t, 3) - 1);

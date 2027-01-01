@@ -324,6 +324,7 @@ void quit(System& o, Thread&) {
   if (!o.sound || !o.sound->on) return;
   Sound& s = *o.sound;
   s.on = false;
+  s.mixes = false;
   s.free.clear(); s.users.clear(); s.everyPiece.clear(); s.firstOfPiece = 0;
   for (auto& u : s.used) u.clear();
   for (auto& f : s.lastMix) f = 0;
@@ -517,6 +518,7 @@ void setFilter(System& o, Thread& t) {
 }
 void setFilterNumbers(System& o, Thread& t) { if (Sound::Tone* n = tone(o, t, Sound::FILTER_NUMBERS)) { uint32_t v[5]; for (int k = 0; k < 5; k++) v[k] = arg(t, 1 + k); filterNumbers(*n, v); } }
 void setMixer(System& o, Thread& t) { if (voice(o, arg(t, 0))) o.w32(arg(t, 0) + MIXER, arg(t, 1)); }
+void voiceRunning(System& o, Thread& t) { if (voice(o, arg(t, 0))) answer(t, o.r32(arg(t, 0) + STATE) == 1); }
 void onlyHeard(System& o, Thread& t) { voice(o, arg(t, 0)); }  // for Wii Remotes: there are none
 
 // --- several changes together ----------------------------------------------------------------------
@@ -664,7 +666,8 @@ const System::Function SOUND_FUNCTIONS[] = {
   {"AXSetVoiceOffsets", setOffsets}, {"AXGetVoiceOffsets", getOffsets}, {"AXSetVoiceLoop", setLoop}, {"AXSetVoiceLoopOffsetEx", setOffset<&Sound::Play::loop, Sound::LOOP>}, {"AXSetVoiceEndOffsetEx", setOffset<&Sound::Play::end, Sound::END>},
   {"AXSetVoiceLoopOffset", setOffsetHere<&Sound::Play::loop, Sound::LOOP>}, {"AXSetVoiceEndOffset", setOffsetHere<&Sound::Play::end, Sound::END>}, {"AXSetVoiceSamplesAddr", setStart}, {"AXCheckVoiceOffsets", checkOffsets},
   {"AXVoiceBegin", voiceBegin}, {"AXVoiceEnd", voiceEnd}, {"AXVoiceIsProtected", voiceProtected}, {"AXSetVoiceMix", twoMix<false, 4>}, {"AXSetVoiceDRCMix", twoMix<true, 2>},
-  {"AXRegisterFrameCallback", setFirst}, {"AXSetAuxAReturnVolume", [](System& o, Thread& t) { if (sound(o)) o.sound->busLevel[0][0] = arg(t, 0) & 0xFFFF; }},
+  {"AXIsVoiceRunning", voiceRunning}, {"AXSetMasterVolume", nothing, true}, {"AXSetMode", nothing, true},  // the last two are older names that Cemu does not know either: nothing happens
+  {"AXRegisterFrameCallback", setFirst}, {"AXRegisterCallback", setFirst}, {"AXSetAuxAReturnVolume", [](System& o, Thread& t) { if (sound(o)) o.sound->busLevel[0][0] = arg(t, 0) & 0xFFFF; }},
   {"AXPrepareEfxData", [](System& o, Thread& t) { o.touched(arg(t, 0), arg(t, 1)); }},
   {"AXRegisterExceedCallback", nothing, true},  // it would hear that a piece of sound took too long
   {"AXGetVoiceCurrentOffsetEx", currentOffset}, {"AXGetVoiceLoopCount", loopCount}, {"AXSetVoiceSrc", setSource}, {"AXSetVoiceSrcType", setSourceType}, {"AXSetVoiceSrcRatio", setRatio},
@@ -683,9 +686,93 @@ const System::Function SOUND_FUNCTIONS[] = {
   {"AXRmtGetSamples", always<0>}, {"AXRmtGetSamplesLeft", always<0>}, {"AXRmtAdvancePtr", always<0>},
   {nullptr, nullptr}};
 
+// --- snd_user: the mixer (MIX). From Cemu's snd_user.cpp; the GamePad, which Cemu leaves out, works like the TV with two speakers ---
+
+namespace {
+constexpr uint32_t INPUT = 0x10000000, INPUT_SLIDES = 0x20000000, NEW = 0x40000000, SLIDES = 0x80000000, SILENT = 8;
+constexpr int32_t NOTHING = -904;
+int32_t panned(int32_t place) { return place >= 127 ? NOTHING : int32_t(std::lround(100 * std::log10((127.0 - std::max(place, 0)) / 127))); }
+uint16_t loudness(int32_t tenths) { return tenths <= NOTHING ? 0 : tenths >= 60 ? 0xFF64 : uint16_t(std::min(0x8000 * std::pow(10.0, tenths / 200.0), 65380.0)); }
+Sound::Level slide(const Sound::Slide& s) { return {s.now, int16_t((int32_t(s.target) - s.now) / int32_t(SAMPLES))}; }
+Sound::Channel* channel(System& o, Thread& t) { return voice(o, arg(t, 0)) ? &o.sound->channels[(arg(t, 0) - o.sound->at) / VOICE_SIZE] : nullptr; }
+void mixSide(System& o, Thread& t, uint32_t n, uint32_t pad) {
+  Sound& s = *o.sound;
+  Sound::Side& x = s.channels[n].side[pad];
+  if (!(x.mode & (SLIDES | NEW))) return;
+  if (x.mode & SLIDES) for (auto& b : x.volume) for (auto& v : b) v.now = v.target;
+  const bool fresh = x.mode & NEW;
+  x.mode &= ~(SLIDES | NEW);
+  if (fresh) {
+    const int32_t front = std::max(panned(127 - x.span), -120);
+    for (int c = 0; c < 2; c++) {
+      const int32_t here = front + (s.mono && !pad ? 0 : panned(c ? 127 - x.pan : x.pan));
+      x.volume[0][c].target = loudness(here + x.fader);
+      for (int b = 0; b < 3; b++) x.volume[1 + b][c].target = loudness(here + x.aux[b] + (x.mode >> b & 1 ? 0 : x.fader));  // an effect can come before the fader
+    }
+    x.mode |= SLIDES;
+  }
+  Sound::Voice& v = s.voices[n];
+  v.newTone |= pad ? Sound::PAD : Sound::TV;
+  changed(o, t, v);
+  for (uint32_t c = 0; c < (pad ? 4u : 6u); c++) for (uint32_t b = 0; b < 4; b++) (pad ? v.wantedTone.pad : v.wantedTone.tv)[c][b] = c < 2 ? slide(x.volume[b][c]) : Sound::Level{};
+}
+void mixInput(System& o, Thread& t, uint32_t n) {
+  Sound& s = *o.sound;
+  Sound::Channel& c = s.channels[n];
+  if (!(c.mode & (INPUT | INPUT_SLIDES))) return;
+  if (c.mode & INPUT_SLIDES) c.volume.now = c.volume.target;
+  const bool fresh = c.mode & INPUT;
+  c.mode &= ~(INPUT | INPUT_SLIDES);
+  if (fresh) { c.volume.target = c.mode & SILENT ? 0 : loudness(c.input); c.mode |= INPUT_SLIDES; }
+  Sound::Voice& v = s.voices[n];
+  v.newTone |= Sound::VOLUME;
+  changed(o, t, v);
+  v.wantedTone.volume = slide(c.volume);
+  o.w32(s.at + VOICE_SIZE * n + VOLUME, uint32_t(v.wantedTone.volume.now) << 16 | uint16_t(v.wantedTone.volume.step));
+}
+void mixInit(System& o, Thread&) { if (sound(o) && !std::exchange(o.sound->mixes, true)) o.sound->channels = {}, o.sound->mono = false; }
+void mixUpdate(System& o, Thread& t) {
+  if (!sound(o) || !o.sound->mixes) return;
+  for (uint32_t n = 0; n < Sound::VOICES; n++) if (o.sound->channels[n].used) { mixInput(o, t, n); mixSide(o, t, n, 0); mixSide(o, t, n, 1); }
+}
+void mixAssign(System& o, Thread& t) { if (Sound::Channel* c = channel(o, t)) { *c = {}; c->used = true; c->mode = INPUT; } }
+void mixInputStart(System& o, Thread& t) { if (Sound::Channel* c = channel(o, t)) { c->used = true; c->input = int16_t(arg(t, 1)); c->mode = (arg(t, 2) & SILENT) | INPUT; } }
+void mixInputSet(System& o, Thread& t) { if (Sound::Channel* c = channel(o, t)) { c->input = int16_t(arg(t, 1)); c->mode |= INPUT; } }
+void mixDevice(System& o, Thread& t) {  // voice, device, which one, {aux 1 to 3, pan, span, fader, bass}, flags
+  Sound::Channel* c = channel(o, t);
+  const uint32_t from = arg(t, 3);
+  if (!c || badDevice(arg(t, 1), arg(t, 2)) || !o.range(from, 14)) return;
+  c->used = true;
+  if (arg(t, 1) == 2 || arg(t, 2)) return;  // Wii Remotes and the second GamePad do not exist
+  Sound::Side& x = c->side[arg(t, 1)] = {};
+  for (uint32_t b = 0; b < 3; b++) x.aux[b] = small(o, from + 2 * b);
+  x.pan = small(o, from + 6); x.span = small(o, from + 8); x.fader = small(o, from + 10);
+  x.mode = (arg(t, 4) & 15) | NEW;
+  mixSide(o, t, uint32_t(c - o.sound->channels.data()), arg(t, 1));
+}
+void mixAux(System& o, Thread& t) {  // voice, device, which one, which effect, how loud
+  Sound::Channel* c = channel(o, t);
+  if (!c || badDevice(arg(t, 1), arg(t, 2)) || arg(t, 1) == 2 || arg(t, 2) || arg(t, 3) > 2) return;
+  Sound::Side& x = c->side[arg(t, 1)];
+  const int16_t v = int16_t(arg(t, 4));
+  if (std::exchange(x.aux[arg(t, 3)], v) != v) x.mode |= NEW;
+}
+template <int16_t Sound::Side::*WHAT> void mixSet(System& o, Thread& t) {  // voice, device, which one, value
+  Sound::Channel* c = channel(o, t);
+  if (!c || badDevice(arg(t, 1), arg(t, 2)) || arg(t, 1) == 2 || arg(t, 2)) return;
+  Sound::Side& x = c->side[arg(t, 1)];
+  const int16_t v = int16_t(arg(t, 3));
+  if (std::exchange(x.*WHAT, v) != v) x.mode |= NEW;
+}
+}  // namespace
+
 // --- snd_user: effects -----------------------------------------------------------------------------
 
 const System::Function EFFECT_FUNCTIONS[] = {
+  {"MIXInit", mixInit}, {"MIXUpdateSettings", mixUpdate}, {"MIXAssignChannel", mixAssign}, {"MIXReleaseChannel", [](System& o, Thread& t) { if (Sound::Channel* c = channel(o, t)) c->used = false; }},
+  {"MIXSetSoundMode", [](System& o, Thread& t) { if (sound(o)) o.sound->mono = !arg(t, 0); }, true},  // one speaker or two; not more
+  {"MIXInitInputControl", mixInputStart}, {"MIXSetInput", mixInputSet}, {"MIXInitDeviceControl", mixDevice}, {"MIXSetDeviceAux", mixAux},
+  {"MIXSetDeviceFader", mixSet<&Sound::Side::fader>}, {"MIXSetDevicePan", mixSet<&Sound::Side::pan>}, {"MIXSetDeviceSPan", mixSet<&Sound::Side::span>},
   {"AXFXSetHooks", [](System& o, Thread& t) { o.effectMemory[0] = arg(t, 0); o.effectMemory[1] = arg(t, 1); }},  // the program's own functions for memory
   {"AXFXGetHooks", [](System& o, Thread& t) {
     const char* const usual[2][2] = {{"MEMAllocFromDefaultHeap", "rocsuDefaultAlloc"}, {"MEMFreeToDefaultHeap", "rocsuDefaultFree"}};

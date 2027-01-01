@@ -27,6 +27,8 @@ namespace rocsu {
 namespace gfx { class Renderer; }
 struct Graphics;  // gx2.h
 struct Sound;     // sound.h
+struct Zip;       // zip.cpp
+struct Offline;   // offline.cpp
 
 struct Thread {
   State s{};
@@ -34,6 +36,7 @@ struct Thread {
   uint32_t entry = 0, arg1 = 0, arg2 = 0, result = 0;
   int priority = 16, suspended = 0, core = -1;  // core: where it runs right now, or -1. A low priority number goes first
   uint32_t cores = 7;           // bit n: may run on core n
+  bool alone = false;           // OSDisableInterrupts: no other thread gets this core, unless this one waits
   bool cancelled = false;       // it must end at the next place where it looks for this
   bool detached = false, waiting = false, done = false, timedOut = false, settling = false;
   uint32_t waitsOn = 0;         // the address of the lock, event, ... it waits for
@@ -46,6 +49,7 @@ struct Thread {
   bool ready() const { return !waiting && !done && suspended == 0; }
 };
 
+constexpr uint32_t USER_NUMBER = 0x80000001;     // our one user
 constexpr uint64_t TICKS_PER_SECOND = 62156250;  // a quarter of the bus clock
 
 class System {
@@ -187,6 +191,9 @@ class System {
   struct Mic { bool ready = false, open = false; uint32_t samples = 0, size = 0, read = 0, write = 0, state[9] = {}, random = 1; float low = 0; uint64_t since = 0; } mic;
   std::shared_ptr<Graphics> gx2;                         // after GX2Init
   std::shared_ptr<Sound> sound;                          // after AXInit
+  std::shared_ptr<Zip> zip;                              // data that is being unpacked
+  std::shared_ptr<Offline> offline;                      // the network that is not there
+  uint32_t font = 0;                                     // where the font is
   bool homeSign = false;        // the "no HOME menu" sign is on
   std::set<std::string> lookedUp;  // functions that the program asked for while running, and that we do not have
   uint32_t effectMemory[2] = {};                         // the program's functions that give effects their memory
@@ -274,7 +281,8 @@ inline uint64_t ticksFromNs(uint64_t ns) { return ns / 1000000000 * TICKS_PER_SE
 bool systemHas(const Import& i);
 
 // The lists, by subject. Each ends with an empty name.
-extern const System::Function THREAD_FUNCTIONS[], LOCK_FUNCTIONS[], MEMORY_FUNCTIONS[], FILE_FUNCTIONS[], RUNTIME_FUNCTIONS[], GX2_FUNCTIONS[], SOUND_FUNCTIONS[], EFFECT_FUNCTIONS[], SOUND_HELPERS[], GRAPHICS_HELPERS[];
+extern const System::Function THREAD_FUNCTIONS[], LOCK_FUNCTIONS[], MEMORY_FUNCTIONS[], FILE_FUNCTIONS[], RUNTIME_FUNCTIONS[], GX2_FUNCTIONS[], SOUND_FUNCTIONS[], EFFECT_FUNCTIONS[], SOUND_HELPERS[], GRAPHICS_HELPERS[],
+  ZIP_FUNCTIONS[], NN_ACT[], NN_AC[], NN_FP[], NN_OLV[], NN_BOSS[], NN_NDM[], NSYSNET[], CURL[];
 extern const System::Library LIBRARIES[];
 
 // What a handler reads and answers.

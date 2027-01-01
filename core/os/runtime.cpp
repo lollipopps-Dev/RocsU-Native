@@ -52,6 +52,18 @@ void readSettings(System& o, Thread& t) {  // handle, how many, list
   answer(t, result);
 }
 
+// The console has fonts of its own, which belong to Nintendo. Programs get our font instead (design/font): it has the letters of Western Europe.
+const uint8_t FONT[] = {
+#include "font.inc"
+};
+void sharedData(System& o, Thread& t) {  // which one (four fonts), flags, where to put the address, and the size
+  if (arg(t, 0) > 3) { answer(t, 0); return; }
+  if (!o.font) { o.font = o.reserve(sizeof FONT, 64); memcpy(o.mem + o.font, FONT, sizeof FONT); }
+  if (arg(t, 2)) o.w32(arg(t, 2), o.font);
+  if (arg(t, 3)) o.w32(arg(t, 3), sizeof FONT);
+  answer(t, 1);
+}
+
 }  // namespace
 
 const System::Function RUNTIME_FUNCTIONS[] = {
@@ -85,6 +97,13 @@ const System::Function RUNTIME_FUNCTIONS[] = {
   {"OSEnableHomeButtonMenu", [](System&, Thread& t) { answer(t, 1); }, true},
   {"OSBlockThreadsOnExit", nothingToDo, true},
   {"OSSavesDone_ReadyToRelease", nothingToDo, true},
+  {"OSGetSharedData", sharedData, true},
+  {"IMIsAPDEnabledBySysSettings", [](System& o, Thread& t) { o.w32(arg(t, 0), 0); answer(t, 0); }},  // the console does not switch itself off
+  // Cemu does not know these three and answers 0, and games are content with it.
+  {"OSSetScreenCapturePermission", [](System&, Thread& t) { answer(t, 0); }, true}, {"OSEnableForegroundExit", nothingToDo, true}, {"OSEnforceInorderIO", nothingToDo, true},
+  // Parts of the console itself, which are not here: a driver is never asked for anything, and there is nothing at the places of the chips.
+  {"OSDriver_Register", [](System&, Thread& t) { answer(t, 0); }, true}, {"bspGetHardwareVersion", [](System& o, Thread& t) { o.w32(arg(t, 0), 0x11000000); answer(t, 0); }},
+  {"__OSReadRegister32Ex", [](System&, Thread& t) { answer(t, 0); }, true}, {"__OSWriteRegister32Ex", nothingToDo, true}, {"OSReadRegister16", [](System&, Thread& t) { answer(t, 0); }, true}, {"OSWriteRegister16", nothingToDo, true},
   {"ENVGetEnvironmentVariable", [](System& o, Thread& t) { if (arg(t, 2)) wr8(o.mem, arg(t, 1), 0); answer(t, 1); }},  // there are none
 
   // Libraries loaded while running. A function we do not have gets an address too, and stops the run with its name when used.

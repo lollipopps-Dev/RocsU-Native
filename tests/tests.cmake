@@ -19,7 +19,7 @@ endforeach()
 
 add_custom_command(OUTPUT ${HB}/hello.rpx ${HB}/hello.readrpl ${HB}/hello.expected
   COMMAND ${ROOT}/scripts/build_homebrew.sh ${HB}
-  DEPENDS tests/homebrew/hello.c tests/homebrew/cancel.S tests/homebrew/gaps.S tests/homebrew/system.c tests/homebrew/more.c tests/homebrew/counts.c tests/homebrew/boot.c tests/homebrew/triangle.c tests/homebrew/cube.c tests/homebrew/textured.c tests/homebrew/states.c tests/homebrew/sound.c tests/homebrew/late.c tests/homebrew/stream.c tests/homebrew/mix.c tests/homebrew/pad.c tests/homebrew/cores.c tests/homebrew/tls.c tests/homebrew/stage.h tests/shaders/cube.inc tests/shaders/textured.inc tests/homebrew/imports.s tests/homebrew/rpx.ld scripts/build_homebrew.sh)
+  DEPENDS tests/homebrew/hello.c tests/homebrew/cancel.S tests/homebrew/gaps.S tests/homebrew/system.c tests/homebrew/more.c tests/homebrew/extra.c tests/homebrew/counts.c tests/homebrew/boot.c tests/homebrew/triangle.c tests/homebrew/cube.c tests/homebrew/textured.c tests/homebrew/states.c tests/homebrew/sound.c tests/homebrew/late.c tests/homebrew/stream.c tests/homebrew/mix.c tests/homebrew/pad.c tests/homebrew/cores.c tests/homebrew/tls.c tests/homebrew/stage.h tests/shaders/cube.inc tests/shaders/textured.inc tests/homebrew/imports.s tests/homebrew/rpx.ld scripts/build_homebrew.sh)
 add_custom_command(OUTPUT ${HB}/ppc_runner
   COMMAND ${CMAKE_COMMAND} -E make_directory ${HB}
   COMMAND powerpc-linux-gnu-gcc -O1 -static -no-pie -mcpu=750 -mno-altivec -Wl,--no-warnings ${ROOT}/tests/ppc_runner.c -o ${HB}/ppc_runner

@@ -8,6 +8,7 @@ extern void AXInit(void), AXQuit(void), AXFreeVoice(Voice*), AXSetVoiceState(Voi
   AXSetVoiceAdpcm(Voice*, const void*), AXSetVoiceAdpcmLoop(Voice*, const void*), AXSetVoiceLpf(Voice*, const void*), AXSetVoiceBiquad(Voice*, const void*);
 extern Voice* AXAcquireVoiceEx(u32, void (*)(Voice*, u32, u32), u32); extern int AXSetVoiceSrcRatio(Voice*, f32), AXSetVoiceDeviceMix(Voice*, u32, u32, const Level*), AXUserBegin(void), AXUserEnd(void);
 extern int AXRegisterAuxCallback(u32, u32, u32, void (*)(int**, void*, u32*), void*), AXRegisterDeviceFinalMixCallback(u32, void (*)(void*)), AXSetAuxReturnVolume(u32, u32, u32, u16), AXSetDeviceVolume(u32, u32, u16);
+extern void MIXInit(void), MIXSetSoundMode(u32), MIXAssignChannel(Voice*), MIXReleaseChannel(Voice*), MIXInitInputControl(Voice*, s16, u32), MIXSetInput(Voice*, s16), MIXInitDeviceControl(Voice*, u32, u32, const s16*, u32), MIXSetDeviceAux(Voice*, u32, u32, u32, s16), MIXUpdateSettings(void);
 #define FAIL(...) do { OSReport("line %d: ", __LINE__); OSReport(__VA_ARGS__); exit(1); } while (0)
 #define SECOND 62156250ll
 #define PIECES 6
@@ -34,11 +35,13 @@ static s16 samples[1024] __attribute__((aligned(64))); static u8 packed[1024] __
 static f32 want[3][N];
 static Level levels[6][4], padLevels[4][4];
 static Voice* voice(void) { Voice* v = AXAcquireVoiceEx(5, 0, 0); if (!v) FAIL("no voice\n"); const Level full = {0x8000, 0}; AXSetVoiceVe(v, &full); return v; }
+static int mixed;   /* snd_user has set how loud it is */
 static void listen(Voice* v) {
   for (int a = 0; a < 3; a++) for (int k = 0; k < N48; k++) heard[a][k] = 0;
   OSSleepTicks(SECOND / 50);   /* quiet again */
   got = gotPad = begun = 0; armed = 1;
-  AXSetVoiceDeviceMix(v, 0, 0, levels[0]); AXSetVoiceDeviceMix(v, 1, 0, padLevels[0]); AXSetVoiceState(v, 1);
+  if (!mixed) AXSetVoiceDeviceMix(v, 0, 0, levels[0]), AXSetVoiceDeviceMix(v, 1, 0, padLevels[0]);
+  AXSetVoiceState(v, 1);
   if (AXUserEnd()) FAIL("AXUserEnd\n");
   const s64 start = OSGetSystemTime();
   while (gotPad < PIECES) { OSSleepTicks(SECOND / 300); if (OSGetSystemTime() - start > 60 * SECOND) FAIL("nothing to hear\n"); }
@@ -132,6 +135,19 @@ int start(void) {
     x2 = x1; x1 = x; y2 = y1; y1 = y; low = (20000 * y + 12767 * low) / 32767; want[0][k] = low; want[1][k] = want[2][k] = 0;
   }
   compare("filters");
+
+  /* snd_user's mixer: tenths of a decibel. In the middle both sides lose 30, and the fader takes 60. The GamePad: all the way to the left. */
+  mixed = 1; MIXInit(); MIXSetSoundMode(1);
+  for (int round = 0; round < 2; round++) {
+    static const s16 tvSide[2][7] = {{-960, -960, -960, 64, 127, -60, 0}, {-960, -960, -960, 127, 127, 0, 0}}, padSide[7] = {-960, -960, -960, 0, 127, 0, 0};
+    AXUserBegin(); v = voice(); AXSetVoiceSrcType(v, 0); place(v, 0xA, 1, 0, 1023, 0, samples);
+    MIXAssignChannel(v); MIXInitInputControl(v, 0, 0); MIXInitDeviceControl(v, 0, 0, tvSide[round], 0); MIXInitDeviceControl(v, 1, 0, padSide, 0); MIXSetDeviceAux(v, 0, 0, 1, -960);
+    if (round) MIXSetInput(v, -200);
+    MIXUpdateSettings(); MIXUpdateSettings(); MIXReleaseChannel(v); listen(v);
+    for (int k = 0; k < N; k++) { const f32 s = samples[k]; want[0][k] = round ? 0 : s * (11626 / 32768.0f); want[1][k] = round ? s * (3276 / 32768.0f) : want[0][k]; want[2][k] = round ? want[1][k] : s; }
+    compare(round ? "the mixer, right, and not so loud" : "the mixer");
+  }
+  mixed = 0;
 
   /* Left: only what the effect makes of it, one piece later, at a quarter. Right: directly. The GamePad has its own effect. */
   if (AXRegisterAuxCallback(0, 0, 1, effect, 0) || AXRegisterAuxCallback(1, 0, 2, quiet, 0) || AXSetAuxReturnVolume(0, 0, 1, 0x2000)) FAIL("effects\n");

@@ -5,6 +5,24 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.15 (build 41)
+
+**SUPER MARIO 3D WORLD: all 162 system functions that it needs are there now, so RocsU lets you run it for the first time.**
+
+**You do not need to build your games again** if you built them with 0.0.14-i or newer.
+
+- **SUPER MARIO 3D WORLD:** a system function is a small service of the Wii U that a game calls. Your log named 162 that were missing. New are, for example:
+  - The mixer that decides how loud every sound is on the left, on the right and on the GamePad
+  - Unpacking data, a second way to hand out memory, and letting a game read and change the points of a picture
+  - Everything for the internet: accounts, friends, messages and downloads. RocsU has no internet for games, so it answers like a Wii U without a connection
+- **Two of them stop the game on purpose:** nobody has written down yet what they do (`ACPMiiWrap` and `ACPMiiUnwrap`, for Mii characters). If the game uses them, the log says so
+- **Letters:** a game that asks for the Wii U's own font gets RocsU's font, because the real one belongs to Nintendo. It has the letters of Western Europe, so other letters can be missing
+- **Other games:** Mario Tennis: Ultra Smash and The Wind Waker HD should have shorter lists of missing functions now. Please press "Try to start" again and send the new log
+- **The background:** all rocks are blue now. Some had yellow sides
+
+**Tested:** on Linux, also with an emulated ARM64 processor: a new test program for these functions, run 10 times with its threads in different orders, the mixer compared with the right numbers, and all older tests.
+**Not tested:** a real device, and the real game. It can stop at the next missing thing or show a wrong picture. Please send the log after trying.
+
 ## 0.0.14-k (build 40)
 
 **LEGO City Undercover: the processor and the graphics chip now work at the same time, and the sound should no longer be cut off. Minecraft: Story Mode can draw.**
