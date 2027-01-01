@@ -206,7 +206,8 @@ class Vulkan final : public VulkanRenderer {
   std::string putTogether(const TextureUse& u, Image& all);
   std::string copyPart(const Image& i, const VkImageSubresourceLayers& from, const Image& all, const VkImageSubresourceLayers& into, VkOffset3D at, VkExtent3D size);
   std::string prepareTexture(const TextureUse& u, VkDescriptorImageInfo& out, std::array<uint64_t, 2>& number);
-  std::string makeTexture(const Texture& t, Image& out);
+  bool mixes(VkFormat format);
+  std::string makeTexture(const Texture& t, Image& out, bool mixed);
   std::string sampler(const Sampler& s, bool whole, VkSampler& out);
   std::string makeSwapchain();
   void destroySwapchain();
@@ -256,6 +257,7 @@ class Vulkan final : public VulkanRenderer {
   std::atomic<uint32_t> untried_{0};                // remembered ways that are not ready yet
   bool later_ = false, stop_ = false;
   uint32_t slowly_ = 0;
+  bool fewMixes_ = false;
   std::mutex ordering_;                             // for orders_, stop_, and for waiting until a way is ready
   std::condition_variable ordered_, readyNow_;
   std::deque<Order> orders_;
@@ -431,7 +433,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
   keep_ = options.keep;
   if (!keep_.empty()) keptData_ = keep_ + (options.library ? ".driver" : "");  // so that the device's own driver finds its data again
   openKept();
-  later_ = options.later; slowly_ = options.slowly;
+  later_ = options.later; slowly_ = options.slowly; fewMixes_ = options.fewMixes;
   if (later_ && !keep_.empty()) remember();
   if (later_) for (int k = 0; k < 4; k++) helpers_.emplace_back([this, k] { prepareLater(k < 3); });  // one of them only before the program starts: then it needs the cores
   return "";
@@ -920,8 +922,44 @@ std::string Vulkan::bindUniforms(const Draw& d, const Way& way) {
 
 // --- textures --------------------------------------------------------------------------------------
 
-std::string Vulkan::makeTexture(const Texture& t, Image& out) {
-  const VkFormat format = formatOf(t.points, t.numbers);
+// Does the chip mix the points of such a texture, when it is shown larger or smaller?
+bool Vulkan::mixes(VkFormat format) {
+  const auto [known, fresh] = mixes_.try_emplace(format, false);
+  if (fresh) {
+    VkFormatProperties can;
+    vk.GetPhysicalDeviceFormatProperties(chip_, format, &can);
+    known->second = can.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT && !(fewMixes_ && (format == VK_FORMAT_R32_SFLOAT || format == VK_FORMAT_R32G32_SFLOAT || format == VK_FORMAT_R32G32B32A32_SFLOAT));
+  }
+  return known->second;
+}
+// 32 bits to 16. Larger numbers than fit become the largest one.
+static uint16_t halfOf(float f) {
+  uint32_t v; memcpy(&v, &f, 4);
+  const uint32_t sign = v >> 16 & 0x8000;
+  v &= 0x7FFFFFFF;
+  if (v > 0x7F800000) return uint16_t(sign | 0x7E00);
+  if (v == 0x7F800000) return uint16_t(sign | 0x7C00);
+  if (v >= 0x477FF000) return uint16_t(sign | 0x7BFF);
+  if (v < 0x38800000) return uint16_t(sign | uint32_t(std::lrint(std::ldexp(std::fabs(f), 24))));
+  const uint32_t up = v + 0xFFF + (v >> 13 & 1);  // to the nearest, and from the middle to the even one
+  return uint16_t(sign | (up - 0x38000000) >> 13);
+}
+
+// mixed: the program wants its points mixed.
+std::string Vulkan::makeTexture(const Texture& t, Image& out, bool mixed) {
+  VkFormat format = formatOf(t.points, t.numbers);
+  size_t smaller = 1;
+  // Adreno chips do not mix 32 bit numbers, and the console does. Games keep tables for light in them. With 16 bits every chip mixes.
+  if (mixed && t.numbers == Form::Float && !mixes(format)) {
+    const VkFormat half = format == VK_FORMAT_R32_SFLOAT ? VK_FORMAT_R16_SFLOAT : format == VK_FORMAT_R32G32_SFLOAT ? VK_FORMAT_R16G16_SFLOAT : format == VK_FORMAT_R32G32B32A32_SFLOAT ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_UNDEFINED;
+    if (half && mixes(half)) {
+      format = half;
+      std::vector<uint8_t> less(t.bytes.size() / 2);
+      for (size_t k = 0; k + 4 <= t.bytes.size(); k += 4) { float f; memcpy(&f, &t.bytes[k], 4); const uint16_t h = halfOf(f); memcpy(&less[k / 2], &h, 2); }
+      t.bytes = std::move(less);
+      smaller = 2;
+    }
+  }
   const bool block = t.points >= Points::Bc1 && t.points <= Points::Bc5, solid = t.shape == TextureKind::Solid, depth = t.points >= Points::Depth16;
   const std::string what = "textures of format " + std::to_string(int(t.points)) + "/" + std::to_string(int(t.numbers));
   if (block && !packed_) return "graphics: this chip cannot read packed textures (BC)";
@@ -952,7 +990,7 @@ std::string Vulkan::makeTexture(const Texture& t, Image& out) {
   std::vector<VkBufferImageCopy> parts;
   for (uint32_t n = 0; n < out.levels; n++) {
     VkBufferImageCopy c{};
-    c.bufferOffset = start + t.levels[n];
+    c.bufferOffset = start + t.levels[n] / smaller;
     c.imageSubresource = {out.aspect, n, 0, out.layers};
     c.imageExtent = {std::max(1u, t.width >> n), std::max(1u, t.height >> n), std::max(1u, t.depth >> n)};
     parts.push_back(c);
@@ -997,6 +1035,12 @@ std::string Vulkan::sampler(const Sampler& s, bool whole, VkSampler& out) {
 // Copies what the program drew on parts of a texture to where the shader looks for it. Only what changed since the last time.
 std::string Vulkan::copyPart(const Image& i, const VkImageSubresourceLayers& from, const Image& all, const VkImageSubresourceLayers& into, VkOffset3D at, VkExtent3D size) {
   if (from.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT ? all.format == i.format && i.aspect == all.aspect : all.aspect == VK_IMAGE_ASPECT_COLOR_BIT) {
+    if (all.format != i.format && (i.format == VK_FORMAT_R32_SFLOAT || i.format == VK_FORMAT_R32G32_SFLOAT || i.format == VK_FORMAT_R32G32B32A32_SFLOAT) && (all.format == VK_FORMAT_R16_SFLOAT || all.format == VK_FORMAT_R16G16_SFLOAT || all.format == VK_FORMAT_R16G16B16A16_SFLOAT)) {  // see makeTexture
+      const VkOffset3D end{int32_t(size.width), int32_t(size.height), 1};
+      const VkImageBlit b{from, {{}, end}, into, {at, {at.x + end.x, at.y + end.y, at.z + 1}}};
+      vk.CmdBlitImage(commands(), i.image, i.layout, all.image, all.layout, 1, &b, VK_FILTER_NEAREST);
+      return "";
+    }
     const VkImageCopy c{from, {}, into, at, size};
     vk.CmdCopyImage(commands(), i.image, i.layout, all.image, all.layout, 1, &c);
   } else {  // depth and color cannot be copied to each other directly
@@ -1035,7 +1079,7 @@ std::string Vulkan::prepareTexture(const TextureUse& u, VkDescriptorImageInfo& o
   Image* i;
   if (u.texture) {
     i = &textures_[u.texture->id];
-    if (!i->image) { endRendering(); TRY(makeTexture(*u.texture, *i)); }
+    if (!i->image) { endRendering(); TRY(makeTexture(*u.texture, *i, u.parts.empty() && (u.sampler.larger || u.sampler.smaller))); }
     if (!u.parts.empty()) TRY(putTogether(u, *i));
   } else {
     TRY(picture(u.drawn, i));
@@ -1063,13 +1107,7 @@ std::string Vulkan::prepareTexture(const TextureUse& u, VkDescriptorImageInfo& o
   }
   const bool whole = u.texture && (u.texture->numbers == Form::Uint || u.texture->numbers == Form::Sint);
   if ((u.sampler.larger || u.sampler.smaller || u.sampler.levels == 2) && !whole) {
-    const auto [known, fresh] = mixes_.try_emplace(i->format, false);
-    if (fresh) {
-      VkFormatProperties can;
-      vk.GetPhysicalDeviceFormatProperties(chip_, i->format, &can);
-      known->second = can.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-    }
-    if (!known->second) {
+    if (!mixes(i->format)) {
       if (!rougher || !rougher("this chip takes the nearest point of a texture of Vulkan format " + std::to_string(i->format) + ", and does not mix")) return "graphics: this chip cannot mix the points of a texture of Vulkan format " + std::to_string(i->format);
       Sampler simple = u.sampler;
       simple.larger = simple.smaller = simple.slanted = 0; simple.levels = std::min<uint8_t>(simple.levels, 1);
@@ -1248,7 +1286,7 @@ void Vulkan::prepareLater(bool always) {
 // a moment ago as well: many programs take turns with two or three pictures, or draw only in every second one. Everything else must wait: effects over all of the
 // picture, which are a few points large, and a picture that is only made once.
 bool Vulkan::comesAgain(const Draw& d) {
-  if (!d.depth.address || (!d.depthTest && d.count <= 6)) return false;
+  if (!d.depth.address || (d.count <= 6 && d.instances == 1)) return false;  // some effects test the depth as well: with one of those missing, the picture was black
   uint32_t address = d.depth.address;
   for (const Canvas& c : d.colors) if (c.target.address) { address = c.target.address; break; }
   const auto i = pictures_.find(address);

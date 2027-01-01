@@ -318,7 +318,7 @@ const System::Function HELPERS[] = {{"rocsuProcUINext", nextProcUi}, {nullptr, n
 
 const System::Library LIBRARIES[] = {
   {"coreinit", THREAD_FUNCTIONS}, {"coreinit", LOCK_FUNCTIONS}, {"coreinit", MEMORY_FUNCTIONS}, {"coreinit", FILE_FUNCTIONS}, {"coreinit", RUNTIME_FUNCTIONS}, {"coreinit", HELPERS}, {"coreinit", SOUND_HELPERS}, {"coreinit", GRAPHICS_HELPERS},
-  {"proc_ui", PROC_UI}, {"nn_act", NN_ACT}, {"nn_save", NN_SAVE}, {"nn_temp", NN_TEMP}, {"nn_ac", NN_AC}, {"nn_olv", NN_OLV}, {"nsysnet", NSYSNET}, {"nlibcurl", CURL}, {"nn_fp", NN_FP}, {"nn_boss", NN_BOSS}, {"nn_ndm", NN_NDM}, {"nn_acp", NN_ACP}, {"sysapp", SYSAPP}, {"zlib125", ZIP_FUNCTIONS}, {"vpad", VPAD}, {"vpadbase", VPADBASE}, {"padscore", PADSCORE}, {"mic", MIC}, {"erreula", ERREULA}, {"gx2", GX2_FUNCTIONS},
+  {"proc_ui", PROC_UI}, {"nn_act", NN_ACT}, {"nn_save", NN_SAVE}, {"nn_temp", NN_TEMP}, {"nn_ac", NN_AC}, {"nn_olv", NN_OLV}, {"nsysnet", NSYSNET}, {"nlibcurl", CURL}, {"nn_fp", NN_FP}, {"nn_boss", NN_BOSS}, {"nn_ndm", NN_NDM}, {"nn_acp", NN_ACP}, {"sysapp", SYSAPP}, {"zlib125", ZIP_FUNCTIONS}, {"vpad", VPAD}, {"vpadbase", VPADBASE}, {"padscore", PADSCORE}, {"mic", MIC}, {"erreula", ERREULA}, {"swkbd", KEYBOARD_FUNCTIONS}, {"gx2", GX2_FUNCTIONS},
   {"snd_core", SOUND_FUNCTIONS}, {"sndcore2", SOUND_FUNCTIONS}, {"snd_user", EFFECT_FUNCTIONS}, {"snduser2", EFFECT_FUNCTIONS},
   {nullptr, nullptr}};
 

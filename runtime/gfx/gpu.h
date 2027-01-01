@@ -17,6 +17,7 @@
 
 namespace rocsu::gfx {
 
+// REMEMBERED: as in vulkan.cpp, for the numbers that are in the notes.
 // Colors in the order of the table in gpu.cpp, then depth.
 enum class Pixels : uint32_t { None, Rgba8, Rgba8Srgb, Rgba8Snorm, R8, R8Snorm, Rg8, Rg8Snorm, Rgb565, Rgb5A1, Rgb10A2, R16, Rg16, Rg16Snorm, Rgba16, Rgba16Snorm,
   R16f, Rg16f, Rgba16f, R32f, Rg32f, Rgba32f, Rg11B10f, Depth16, Depth24Stencil8, Depth32, Depth32Stencil8 };
@@ -33,6 +34,7 @@ struct Attribute {
   uint32_t slot, offset;
   uint8_t bits, parts, kind, perInstance;
 };
+// REMEMBERED ends here.
 struct Uniform { uint32_t stage, binding; const uint8_t* data; uint32_t size; };  // stage: 0 vertex, 1 pixel. Only valid during the draw
 
 struct TextureUse {  // one picture that a shader reads

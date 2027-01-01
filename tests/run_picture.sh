@@ -14,6 +14,11 @@ run() { timeout 100 $cli slow $hb/$1.rpx messages graphics=checked compare=$at:$
 run $name & a=$!; run $name-wrong & b=$!; run $name -window window & d=$!  # also through a window
 [ $name != textured ] || { run $name -disturbed "disturb=$((1 + RANDOM)) window" & e=$!; }  # the user pauses, and the window goes away and comes back
 [ $name != textured ] || { run textured-tall & h=$!; }  # the same picture, but a texture is drawn in two halves
+[ $name != textured ] || {
+  python3 $root/tests/make_$name.py $t/floats.ppm floats
+  floats() { timeout 100 $cli slow $hb/textured-floats.rpx messages graphics=checked compare=$at:$t/floats.ppm $2 > $t/textured-floats$1.out 2> $t/textured-floats$1.err; }
+  floats & i=$!; floats -few few-mixes & j=$!
+}  # a texture with 32 bit numbers, also on a chip that cannot mix them
 [ $name != triangle ] || {
   run triangle-shader & c=$!
   python3 $root/tests/make_triangle.py $t/srgb.ppm srgb
@@ -57,6 +62,7 @@ wait $a || say "the picture test failed" $t/$name.err
 wait $d && grep -q "^picture $at is right" $t/$name-window.out && grep -q "^pictures: $all, shown in the window: $all$" $t/$name-window.out || say "the window test failed" <(cat $t/$name-window.*)
 [ $name != textured ] || { wait $e && grep -q "^picture $at is right" $t/$name-disturbed.out && grep -q "^pictures: $all" $t/$name-disturbed.out; } || say "the test with pauses and new windows failed" <(cat $t/$name-disturbed.*)
 [ $name != textured ] || { wait $h && grep -q "^picture $at is right" $t/textured-tall.out; } || say "a texture that was drawn in two halves is wrong" <(cat $t/textured-tall.*)
+[ $name != textured ] || { wait $i && wait $j && grep -q "^picture $at is right" $t/textured-floats.out && grep -q "^picture $at is right" $t/textured-floats-few.out; } || say "a texture with 32 bit numbers is wrong" <(cat $t/textured-floats*)
 ! wait $b || say "a picture with a small mistake was accepted" $t/$name-wrong.out
 grep -q "^picture $at is right: 1280x720 points" $t/$name.out && grep -q "^$all pictures drawn$" $t/$name.out && grep -q "^pictures: $all$" $t/$name.out || say "no result" $t/$name.out
 ! grep -q "^Vulkan: " $t/*.err || say "Vulkan's checker complains" <(cat $t/*.err)

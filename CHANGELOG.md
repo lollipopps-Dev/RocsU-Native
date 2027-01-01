@@ -5,6 +5,23 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.15-c (build 43)
+
+**The Wind Waker HD gets a keyboard, which is where it stopped. SUPER MARIO 3D WORLD gets smoother light. And loading files should hold up games less.**
+
+**You do not need to build your games again** if you built them with 0.0.14-i or newer.
+
+- **The Wind Waker HD:** it stopped after 2 seconds, because it gets the Wii U's on-screen keyboard ready at the start (for your name, for example). RocsU has one now: when a game wants a text, a box opens on top of the game, and you type with Android's own keyboard. **OK** sends the text, **Cancel** or the Back button tells the game that you do not want to
+- **SUPER MARIO 3D WORLD, wrong light:** the game keeps small tables that say how bright things are. The Thor's graphics chip cannot blend the numbers in them, so light came in hard steps. RocsU now gives the chip a form of these tables that it can blend. This should help with the light. We do not know yet why the see-through tube looks bad
+- **SUPER MARIO 3D WORLD, black for a moment:** when something new appears, RocsU leaves it out until it is ready, so that the game does not stop. It did this to some effects that cover the whole picture, too. Now such effects are never left out. This is the most likely reason for the black picture, but we have not seen it ourselves
+- **All games, short stops while loading:** while a game read a large piece of a file, everything on the same processor core had to wait, in one log for 374 thousandths of a second. Now helpers read it, and the rest of the game goes on. This should help LEGO City and the start of SUPER MARIO 3D WORLD
+- **All games, slow starts after an update:** RocsU remembers the shaders (small programs of the graphics chip) of your last runs, so that they do not hold up the game again. Nearly every update threw these notes away by mistake. Now they stay. The notes from 0.0.15-b still work
+- **LEGO City, "Save in progress":** as far as we can tell, this is the game's own message. RocsU does not draw it
+- **Minecraft: Story Mode:** the blurry clothes and the low speed are **not** repaired yet
+
+**Tested:** on Linux, also with an emulated ARM64 processor: the keyboard and the file helpers with our own test program, a picture with blended 32 bit numbers compared with one that we calculated separately, and all older tests. The box for typing in an Android emulator: typing, OK, Cancel. That emulator has no on-screen keyboard, so how Android's keyboard looks under the box is not tested.
+**Not tested:** a real device, and the real games. The Wind Waker HD can stop at the next missing thing. Please send the logs after trying.
+
 ## 0.0.15-b (build 42)
 
 **Logs have the name of their game now. The Wind Waker HD has every system function that was missing from its list. And LEGO City should stop less for loading files.**

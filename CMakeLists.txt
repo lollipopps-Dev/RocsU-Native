@@ -21,7 +21,7 @@ target_compile_definitions(rocsu_third_party PRIVATE Z_PREFIX)
 
 add_library(rocsu STATIC
   core/selftest.cpp core/loader/report.cpp core/loader/rpx.cpp core/loader/wua.cpp core/loader/zstd.cpp core/ppc/decode.cpp core/ppc/estimate.cpp core/ppc/interpreter.cpp core/os/system.cpp
-  core/os/threads.cpp core/os/locks.cpp core/os/memory.cpp core/os/files.cpp core/os/filesystem.cpp core/os/text.cpp core/os/runtime.cpp core/os/libraries.cpp core/os/offline.cpp core/os/zip.cpp core/os/gx2.cpp core/os/sound.cpp runtime/gfx/gpu.cpp runtime/gfx/relay.cpp runtime/gfx/tiling.cpp runtime/gfx/texture.cpp runtime/gfx/shader.cpp runtime/gfx/notes.cpp runtime/gfx/vulkan.cpp runtime/commands.cpp
+  core/os/threads.cpp core/os/locks.cpp core/os/memory.cpp core/os/files.cpp core/os/filesystem.cpp core/os/text.cpp core/os/runtime.cpp core/os/libraries.cpp core/os/offline.cpp core/os/zip.cpp core/os/keyboard.cpp core/os/gx2.cpp core/os/sound.cpp runtime/gfx/gpu.cpp runtime/gfx/relay.cpp runtime/gfx/tiling.cpp runtime/gfx/texture.cpp runtime/gfx/shader.cpp runtime/gfx/notes.cpp runtime/gfx/vulkan.cpp runtime/commands.cpp
   core/translator/translate.cpp core/translator/savefile.cpp core/translator/sha256.cpp core/translator/run.cpp)
 target_link_libraries(rocsu PUBLIC rocsu_third_party ${CMAKE_DL_LIBS})
 target_compile_options(rocsu PRIVATE -Wall -Wextra)
@@ -34,26 +34,29 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${FONT_FILE})
 target_include_directories(rocsu PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 # The interpreter changes the rounding mode, and must not merge a multiply and an add by itself.
 set_source_files_properties(core/ppc/interpreter.cpp PROPERTIES COMPILE_OPTIONS "-frounding-math;-ffp-contract=off")
-# What RocsU remembers about a game's shaders is only right for the same translation. So its version is a fingerprint of these files.
+# What RocsU remembers about a game's shaders is only right for the same translation. So its version is a fingerprint of these files. Of the larger ones only the
+# part between two marks, or nearly every update would throw away what the user's device has prepared.
 set(pictures "")
-foreach(f shader.h shader.cpp shader_ops.def spirv.h registers.h gpu.h texture.h texture.cpp notes.h)
-  file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/runtime/gfx/${f}" one)
+foreach(f shader.h shader.cpp shader_ops.def spirv.h registers.h texture.h notes.h gpu.h vulkan.cpp)
+  file(READ runtime/gfx/${f} part)
+  if(f MATCHES "gpu.h|vulkan.cpp")
+    string(FIND "${part}" "REMEMBERED" from)
+    string(FIND "${part}" "REMEMBERED" to REVERSE)
+    if(from EQUAL -1 OR from EQUAL to)
+      message(FATAL_ERROR "${f} does not say which part is remembered")
+    endif()
+    math(EXPR length "${to} - ${from}")
+    string(SUBSTRING "${part}" ${from} ${length} part)
+  endif()
+  string(SHA256 one "${part}")
   string(APPEND pictures "${one}")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "runtime/gfx/${f}")
 endforeach()
-# Of vulkan.cpp only the part that writes and reads it, or nearly every update would throw away what the user's device has prepared.
-file(READ runtime/gfx/vulkan.cpp part)
-string(FIND "${part}" "REMEMBERED" from)
-string(FIND "${part}" "REMEMBERED" to REVERSE)
-if(from EQUAL -1 OR from EQUAL to)
-  message(FATAL_ERROR "vulkan.cpp does not say which part is remembered")
-endif()
-math(EXPR length "${to} - ${from}")
-string(SUBSTRING "${part}" ${from} ${length} part)
-string(SHA256 one "${part}")
-string(APPEND pictures "${one}")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS runtime/gfx/vulkan.cpp)
 string(SHA256 pictures "${pictures}")
+# 0.0.15-b counted in another way. As long as nothing has changed, its notes are still right.
+if(pictures STREQUAL 29a3e30d96131e60d7b276d319f48a2aece7321c38a68f8daf87d631d276e845)
+  set(pictures 216b2767363d4a1e740d3540e64b2d103f2b9bac868c851934540d2db192a913)
+endif()
 message(STATUS "Remembered pictures: ${pictures}")
 set_source_files_properties(runtime/gfx/notes.cpp PROPERTIES COMPILE_DEFINITIONS "ROCSU_PICTURES_VERSION=\"${pictures}\"")
 # Vulkan's structures are meant to be filled in part: the rest is zero.

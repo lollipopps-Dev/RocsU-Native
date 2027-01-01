@@ -6,6 +6,7 @@
 
 namespace rocsu {
 
+class Keyboard;
 class Pad;
 class Speaker;
 namespace gfx { class VulkanRenderer; }
@@ -27,6 +28,7 @@ struct Host {
   };
   std::function<void(Controls)> controls;
   Speaker* speaker = nullptr;  // finished sound goes in here
+  Keyboard* keyboard = nullptr;  // where the user types, if a program asks for it
   Pad* pad = nullptr;  // buttons and sticks, from any thread
   std::function<void()> pictureDone;  // after every picture, from the thread that made it
   std::function<void(gfx::VulkanRenderer*)> started;  // the renderer is ready; and with nullptr: it is about to go away

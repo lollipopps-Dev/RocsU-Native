@@ -9,6 +9,7 @@
 //   rocsu-cli slow  game.rpx              run with the interpreter only
 // play and slow take: files=<game folder or .wua>  save=<folder>  messages (show the program's own messages; not for logs)
 //                      until=<library.function> (success is reaching that call)  limit=<seconds> (for until)  list (say which functions were called)
+//                      type=<text> (for tests: what the user types when the program asks for a text)
 //                      hands=<file> (for tests: what the user presses; ffffffff: pause the program, fffffffe: go on, fffffffd: touch at x y, and 1 or 0 for down or up, fffffffc: blow, 1 or 0, fffffffb to fffffff9: a sensor, see Pad::Sense)
 //                      disturb=<number> (for tests: pause, change the window and how the picture fills it, again and again)
 //                      shuffle=<number> (for tests: threads take turns in another order)
@@ -190,15 +191,17 @@ int command(int argc, char** argv, const Host& host) {
   std::string game, saves, until;
   bool messages = false, list = false, skip = false, background = false, first = false, atOnce = false;
   uint32_t slowly = 0;
+  bool fewMixes = false;
   uint32_t limit = 60;
   uint32_t shuffle = 0, disturb = 0, late = 0, compareAt = 0, pictureAt = 0;
-  std::string shaders, graphics, compareWith, pictureTo, hands, soundTo, driver;
+  std::string shaders, graphics, compareWith, pictureTo, hands, soundTo, driver, typed;
   auto numbered = [](const std::string& a, uint32_t& n, std::string& path) { char* end; n = uint32_t(strtoul(a.c_str(), &end, 10)); if (!n || *end != ':') return false; path = end + 1; return true; };
   for (int k = fast ? 4 : 3; k < argc; k++) {
     const std::string a = argv[k];
     if (a.rfind("files=", 0) == 0) game = a.substr(6);
     else if (a.rfind("save=", 0) == 0) saves = a.substr(5);
     else if (a.rfind("hands=", 0) == 0) hands = a.substr(6);
+    else if (a.rfind("type=", 0) == 0) typed = a.substr(5);
     else if (a.rfind("shaders=", 0) == 0) shaders = a.substr(8);
     else if (a.rfind("sound=", 0) == 0) soundTo = a.substr(6);
     else if (a.rfind("disturb=", 0) == 0) disturb = uint32_t(strtoul(a.c_str() + 8, nullptr, 10));
@@ -210,6 +213,7 @@ int command(int argc, char** argv, const Host& host) {
     else if (a == "at-once") atOnce = true;
     else if (a.rfind("driver=", 0) == 0 && host.openDriver) driver = a.substr(7);
     else if (a == "background") background = true;
+    else if (a == "few-mixes") fewMixes = true;
     else if (a.rfind("slowly=", 0) == 0) slowly = uint32_t(strtoul(a.c_str() + 7, nullptr, 10));
     else if (a.rfind("until=", 0) == 0) until = a.substr(6);
     else if (a.rfind("limit=", 0) == 0) limit = uint32_t(strtoul(a.c_str() + 6, nullptr, 10));
@@ -245,6 +249,7 @@ int command(int argc, char** argv, const Host& host) {
     o.makeWindow = host.makeWindow;
     o.later = background || (host.windowExtension && host.started);
     o.slowly = slowly;
+    o.fewMixes = fewMixes;
     o.keep = shaders.empty() && host.windowExtension && fast ? std::string(argv[3]) + ".gpu" : shaders;  // next to the build
     if (o.later && !o.keep.empty()) notes = o.keep + ".shaders";
     std::string e;
@@ -326,6 +331,12 @@ int command(int argc, char** argv, const Host& host) {
     }
     return r;
   });
+  Keyboard typist;
+  console.keyboard = host.keyboard;
+  if (!typed.empty()) {  // for tests: a user who always types the same
+    console.keyboard = &typist;
+    std::thread([&typist, typed] { for (uint64_t seen = 0;;) { const Keyboard::Ask a = typist.next(seen); typist.answer(a.number, std::u16string(typed.begin(), typed.end()), true); } }).detach();
+  }
   Pad scripted;
   console.pad = host.pad;
   if (!hands.empty()) {  // for tests: each line says after how many more milliseconds, which buttons, and where the sticks are
@@ -447,7 +458,7 @@ int command(int argc, char** argv, const Host& host) {
       if (all) fprintf(stderr, "THE SLOWEST PART:\n%sTHE LAST PART:\n%s", worst.empty() ? "  (too short a run)\n" : worst.c_str(), text.c_str());
     }
     if (all && host.speaker) {
-      fprintf(stderr, "The slowest system functions since the start: %s\n", console.slowCalls().c_str());
+      fprintf(stderr, "The slowest system functions since the start: %s. %s\n", console.slowCalls().c_str(), console.errands().c_str());
       if (g) fprintf(stderr, "Textures that one of the last pictures read:%s\n", g->gpu.lastTextures().c_str());
     }
     if (all && g && g->gpu.leftOut) fprintf(stderr, "Not drawn, because RocsU cannot do it yet:%s\n", g->gpu.skipped().c_str());

@@ -47,11 +47,11 @@ The project is inspired by Peanuts Native, which takes a similar approach to Nin
 | Game | Status |
 | --- | --- |
 | Captain Toad: Treasure Tracker | Playable on one device, an AYN Thor Max: the first levels, with sound, at 60 pictures a second most of the time. Not finished: moments with new textures still stutter |
-| LEGO City Undercover | Runs on the AYN Thor Max with picture and sound, at 60 pictures a second most of the time (0.0.15). Heavy scenes drop to 53 or less, with short stops. 0.0.15-b should help, not tested yet |
-| Minecraft: Story Mode | Runs on the AYN Thor Max (0.0.15). Clothes and some objects are blurry, and a loading sign stays on the start screen |
-| SUPER MARIO 3D WORLD | Starts, with some sound (0.0.15). With an added graphics driver it crashed after 11 seconds, inside that driver. The device's own driver is not tested yet |
-| Mario Tennis: Ultra Smash | Can be built, but not started: 141 system functions are missing in 0.0.15-b |
-| The Legend of Zelda: The Wind Waker HD | Can be built. All system functions from its list exist since 0.0.15-b, but nobody has started the game with it yet |
+| LEGO City Undercover | Runs on the AYN Thor Max with picture and sound, at 60 pictures a second most of the time (0.0.15-b). It sometimes drops to 54 |
+| Minecraft: Story Mode | Runs on the AYN Thor Max (0.0.15-b), at 25 to 30 pictures a second. Clothes and some objects are blurry |
+| SUPER MARIO 3D WORLD | Runs on the AYN Thor Max (0.0.15-b), at 60 pictures a second most of the time, 44 at the start. Some light is wrong, a see-through tube looks bad, and the picture was black for a moment. 0.0.15-c should help with some of it, not tested yet |
+| Mario Tennis: Ultra Smash | Can be built, but not started: 141 system functions are missing. A video decoder comes next |
+| The Legend of Zelda: The Wind Waker HD | Started on the AYN Thor Max for 2 seconds (0.0.15-b), then it needed the console's keyboard. 0.0.15-c has one, not tested with the game yet |
 
 Development focuses on one game at a time. Other games may start or stop early: "Check game" in the app says what is missing.
 

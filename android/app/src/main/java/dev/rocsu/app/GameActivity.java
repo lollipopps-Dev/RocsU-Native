@@ -1,6 +1,7 @@
 package dev.rocsu.app;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.app.Presentation;
 import android.content.Context;
 import android.content.Intent;
@@ -26,6 +27,8 @@ import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.InputDevice;
@@ -41,6 +44,9 @@ import android.view.ViewGroup.LayoutParams;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -82,6 +88,8 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
     private static native void still(boolean flat);  // no sensors any more; flat: as if it lay on a table
     private static native int shake();   // waits until the game wants a vibration: milliseconds << 8 | strength. No milliseconds: stop
     private static native void calm();   // stop shaking
+    private static native String[] asked();  // waits until the game wants a text: see app.cpp
+    private static native void typed(int number, String text, boolean ok);
     private static native void blow(boolean on);  // into the microphone
     private native void report();  // writes down how far the program came
 
@@ -166,6 +174,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
         if (!game) return;
         sounds = new Sounds(this);
         new Thread(this::shaking, "vibration").start();
+        new Thread(() -> { for (;;) { String[] a = asked(); runOnUiThread(() -> type(Integer.parseInt(a[0]), a[1], a[2], Integer.parseInt(a[3]), a[4].equals("1"))); } }, "typing").start();
         remember();
         Toast.makeText(this, "The Back button opens the menu", Toast.LENGTH_LONG).show();
         changed();
@@ -628,6 +637,58 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
             now = motor();
             if (now.hasVibrator()) now.vibrate(VibrationEffect.createOneShot(v >> 8, now.hasAmplitudeControl() ? Math.max(1, v & 255) : VibrationEffect.DEFAULT_AMPLITUDE), forGames);
         }
+    }
+
+    // --- a text for the game --------------------------------------------------------------------------
+
+    private Dialog typing;
+    /** The game wants the user to type something, such as a name. number 0: not any more. */
+    private void type(int number, String text, String hint, int most, boolean hidden) {
+        if (typing != null) { Dialog old = typing; typing = null; old.setOnDismissListener(null); old.dismiss(); }
+        if (number == 0 || isFinishing() || isDestroyed()) return;
+        Dialog d = typing = new Dialog(this, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(16), dp(22), dp(16));
+        box.setBackground(new Look.Cut(dp(14), 0, Look.LAPIS, Look.LAPIS, 0));
+        box.addView(Look.text(this, hint.isBlank() ? "The game wants you to type something" : hint, 18, 700, Look.QUARTZ));
+        EditText field = new EditText(this);
+        field.setTypeface(Look.font(this, 500));
+        field.setTextColor(Look.QUARTZ);
+        field.setTextSize(22);
+        field.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Look.GOLD));
+        field.setSingleLine(true);
+        field.setInputType(hidden ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        field.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        field.setFilters(new InputFilter[] {new InputFilter.LengthFilter(Math.max(1, most))});
+        field.setText(text);
+        field.setSelection(field.length());
+        LinearLayout.LayoutParams wide = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        box.addView(field, wide);
+        boolean[] said = {false};
+        java.util.function.Consumer<Boolean> answer = ok -> { if (said[0]) return; said[0] = true; typed(number, field.getText().toString(), ok); d.dismiss(); };
+        LinearLayout row = new LinearLayout(this);
+        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1);
+        half.setMargins(0, dp(12), dp(10), 0);
+        row.addView(Look.button(this, "OK", false, () -> answer.accept(true)), half);
+        row.addView(Look.button(this, "Cancel", false, () -> answer.accept(false)), half);
+        box.addView(row, wide);
+        if (most < 1000) box.addView(Look.text(this, most == 1 ? "One letter" : "Up to " + most + " letters", 13, 400, Look.HAZE));
+        field.setOnEditorActionListener((v, action, e) -> { answer.accept(true); return true; });
+        d.setContentView(box);
+        d.setCanceledOnTouchOutside(false);
+        d.setOnDismissListener(x -> { if (typing == d) typing = null; answer.accept(false); });  // also with the Back button
+        WindowManager.LayoutParams at = d.getWindow().getAttributes();
+        at.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        at.y = dp(12);
+        at.width = Math.min(dp(460), getResources().getDisplayMetrics().widthPixels * 9 / 10);
+        d.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+        d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+        field.getViewTreeObserver().addOnWindowFocusChangeListener(has -> {  // Android may think that a handheld's buttons are a keyboard already
+            if (has) field.post(() -> getSystemService(InputMethodManager.class).showSoftInput(field, 0));
+        });
+        d.show();
+        field.requestFocus();
     }
 
     // --- touch: the game's picture is the GamePad's screen --------------------------------------------

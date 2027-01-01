@@ -1,4 +1,4 @@
-/* RocsU Native's own test of the system functions that came with 0.0.15: another kind of heap, packing and unpacking, pictures in plain rows, alarms with a tag,
+/* RocsU Native's own test of the system functions that came with 0.0.15 (and the keyboard, and reading large files): another kind of heap, packing and unpacking, pictures in plain rows, alarms with a tag,
    a core for one thread alone, and everything that needs the internet and has none. It checks itself, and its output is always the same. No Nintendo code. */
 typedef unsigned int u32; typedef unsigned char u8; typedef unsigned short u16; typedef signed short s16; typedef unsigned long long u64; typedef long long s64;
 typedef struct { u32 w[0x6A0 / 4]; } __attribute__((aligned(8))) Thread;
@@ -24,6 +24,10 @@ extern char* GetPostId__Q3_2nn3olv18DownloadedDataBaseCFv(void*); extern u64 Get
 extern u32 GetCommentCount__Q3_2nn3olv18DownloadedPostDataCFv(void*), GetEmpathyCount__Q3_2nn3olv18DownloadedPostDataCFv(void*), GetExternalImageDataSize__Q3_2nn3olv18DownloadedDataBaseCFv(void*);
 extern int Cancel__Q2_2nn3olvFv(void), SetSearchKey__Q3_2nn3olv15UploadParamBaseFPCwUc(void*, const u16*, u8), SetBodyTextMaxLength__Q3_2nn3olv28UploadPostDataByPostAppParamFUi(void*, u32), SetUserPid__Q3_2nn3olv19StartPortalAppParamFUi(void*, u32);
 extern int DownloadExternalImageData__Q3_2nn3olv18DownloadedDataBaseCFPvPUiUi(void*, void*, u32*, u32), SetSearchKey__Q3_2nn3olv25DownloadPostDataListParamFPCwUc(void*, const u16*, u8);
+extern int SwkbdCreate__3RplFPUcQ3_2nn5swkbd10RegionTypeUiP8FSClient(void*, u32, u32, void*), SwkbdAppearInputForm__3RplFRCQ3_2nn5swkbd9AppearArg(u32*), SwkbdAppearKeyboard__3RplFRCQ3_2nn5swkbd11KeyboardArg(u32*), SwkbdDisappearInputForm__3RplFv(void), SwkbdDisappearKeyboard__3RplFv(void);
+extern int SwkbdGetStateInputForm__3RplFv(void), SwkbdGetStateKeyboard__3RplFv(void), SwkbdIsDecideOkButton__3RplFPb(u8*), SwkbdIsDecideCancelButton__3RplFPb(u8*), SwkbdIsNeedCalcSubThreadFont__3RplFv(void), SwkbdIsNeedCalcSubThreadPredict__3RplFv(void), SwkbdIsKeyboardTarget__3RplFPQ3_2nn5swkbd14IEventReceiver(void*);
+extern void SwkbdCalc__3RplFRCQ3_2nn5swkbd14ControllerInfo(u32*), SwkbdCalcSubThreadFont__3RplFv(void), SwkbdCalcSubThreadPredict__3RplFv(void), SwkbdDrawTV__3RplFv(void), SwkbdSetEnableOkButton__3RplFb(int), SwkbdDestroy__3RplFv(void); extern u16* SwkbdGetInputFormString__3RplFv(void); extern int SwkbdInitLearnDic__3RplFPv(void*);
+extern int FSReadFile(void*, void*, void*, u32, u32, u32, u32, u32), FSReadFileWithPosAsync(void*, void*, void*, u32, u32, u32, u32, u32, u32, void*);
 
 static volatile u32 failures; static const char* part = "start";   /* (the packing tool needs some data with a value) */
 #define CHECK(x) do { if (!(x)) { failures++; OSReport("FAILED: %s, line %d: %s\n", part, __LINE__, #x); } } while (0)
@@ -140,6 +144,47 @@ static void offline(void) {
   CHECK(Cancel__Q2_2nn3olvFv() >= 0 && SetSearchKey__Q3_2nn3olv15UploadParamBaseFPCwUc(list, name, 0) >= 0 && SetBodyTextMaxLength__Q3_2nn3olv28UploadPostDataByPostAppParamFUi(list, 9) >= 0 && SetUserPid__Q3_2nn3olv19StartPortalAppParamFUi(list, 9) >= 0 && SetSearchKey__Q3_2nn3olv25DownloadPostDataListParamFPCwUc(list, name, 0) >= 0);
   end();
 }
+static volatile u32 heard, arrived; static void onText(void* me, void* change) { heard = (u32)me; }
+static int is(const u16* s, const char* a) { while (*a && *s == *a) s++, a++; return !*a && !*s; }
+static void keyboard(void) {
+  PART("keyboard");
+  static u8 words[0xA460]; static u32 a[0xE0 / 4], info[5]; static u16 before[] = {'Z', 0}, text[5] = {'X', 0}; u8 b = 9;
+  CHECK(SwkbdCreate__3RplFPUcQ3_2nn5swkbd10RegionTypeUiP8FSClient(room, 2, 0, 0) && SwkbdInitLearnDic__3RplFPv(words) && !SwkbdGetStateInputForm__3RplFv());
+  int n = 0; while (SwkbdIsNeedCalcSubThreadFont__3RplFv() && n < 20) SwkbdCalcSubThreadFont__3RplFv(), n++; while (SwkbdIsNeedCalcSubThreadPredict__3RplFv() && n < 20) SwkbdCalcSubThreadPredict__3RplFv(), n++; CHECK(n == 6);
+  a[0xC8 / 4] = (u32)before; a[0xD0 / 4] = 8;                      /* a form: the keyboard shows the text */
+  CHECK(SwkbdAppearInputForm__3RplFRCQ3_2nn5swkbd9AppearArg(a) && SwkbdGetStateInputForm__3RplFv() == 2);
+  for (n = 0; n < 500 && !SwkbdIsDecideOkButton__3RplFPb(&b); n++) { SwkbdCalc__3RplFRCQ3_2nn5swkbd14ControllerInfo(info); SwkbdDrawTV__3RplFv(); OSSleepTicks(5 * MS); }
+  const u16* got = SwkbdGetInputFormString__3RplFv(); CHECK(n < 500 && !b && !SwkbdIsDecideCancelButton__3RplFPb(0) && (is(got, "Z") || is(got, "Link")));
+  CHECK(SwkbdDisappearInputForm__3RplFv() && !SwkbdGetStateInputForm__3RplFv() && !SwkbdIsDecideOkButton__3RplFPb(0));
+  static u32 table[4], me[2]; table[3] = (u32)onText; me[0] = (u32)table; text[0] = 0;   /* only the keys: the program shows the text, in its own memory */
+  a[0xA8 / 4] = (u32)me; a[0xAC / 4] = (u32)text; a[0xB0 / 4] = 5; a[0xB4 / 4] = ~0; SwkbdSetEnableOkButton__3RplFb(0);
+  CHECK(SwkbdAppearKeyboard__3RplFRCQ3_2nn5swkbd11KeyboardArg(a) && SwkbdIsKeyboardTarget__3RplFPQ3_2nn5swkbd14IEventReceiver(me) && SwkbdGetStateKeyboard__3RplFv() == 2);
+  for (n = 0; n < 100; n++) { SwkbdCalc__3RplFRCQ3_2nn5swkbd14ControllerInfo(info); CHECK(!SwkbdIsDecideOkButton__3RplFPb(0)); OSSleepTicks(5 * MS); }  /* not before the program allows it */
+  SwkbdSetEnableOkButton__3RplFb(1); for (n = 0; n < 500 && !SwkbdIsDecideOkButton__3RplFPb(0); n++) OSSleepTicks(5 * MS);
+  CHECK(n < 500 && heard == (u32)me && (is(text, "Rocs") || is(text, "Link")) && SwkbdDisappearKeyboard__3RplFv() && !SwkbdGetStateKeyboard__3RplFv() && !SwkbdIsKeyboardTarget__3RplFPQ3_2nn5swkbd14IEventReceiver(me)); SwkbdDestroy__3RplFv();
+  end();
+}
+static void onRead(void* client, void* block, int result, void* value) { arrived += result == (int)value ? 1 : 100; }
+static volatile int reading; static int reads(int a, void* b) {       /* three threads read the same large file, in large and in small pieces */
+  static u32 clients[3][0x1700 / 4] __attribute__((aligned(64))), blocks[3][0xA80 / 4] __attribute__((aligned(64))), data[3][50000] __attribute__((aligned(64)));
+  u32 f, wrong = 0; FSAddClient(clients[a], 0); FSInitCmdBlock(blocks[a]);
+  for (int n = 0; n < 6; n++) {
+    u32 piece = a == 2 ? 3000 : 20000 + 15000 * a, at = 0; int got; for (u32 k = 0; k < 50000; k++) data[a][k] = 0;
+    if (FSOpenFile(clients[a], blocks[a], "/vol/content/data/numbers.bin", "r", &f, ~0)) return 1000;
+    while (at < 50000 && (got = FSReadFile(clients[a], blocks[a], data[a] + at, 4, at + piece > 50000 && n & 1 ? 50000 - at : at + piece > 50000 ? 50000 - at : piece, f, 0, ~0)) > 0) at += got;
+    for (u32 k = 0; k < 50000; k++) wrong += data[a][k] != k;
+    CHECK(FSReadFile(clients[a], blocks[a], data[a], 4, 10000, f, 0, ~0) == 0);                    /* the end */
+    u32 how[3] = {(u32)onRead, 30000, 0}; const u32 was = arrived; if (!a) { CHECK(!FSReadFileWithPosAsync(clients[a], blocks[a], data[a], 4, 40000, 80000, f, 0, ~0, how)); for (int k = 0; k < 2000 && arrived == was; k++) OSSleepTicks(MS); CHECK(arrived == was + 1 && data[a][0] == 20000 && data[a][29999] == 49999); }
+    if (FSCloseFile(clients[a], blocks[a], f, ~0)) wrong++;
+  }
+  return wrong;
+}
+static void largeFiles(void) {
+  PART("large files"); static Thread t[3]; static u8 stacks[3][8192] __attribute__((aligned(16)));
+  for (int k = 0; k < 3; k++) { CHECK(OSCreateThread(&t[k], reads, k, 0, stacks[k] + sizeof stacks[k], sizeof stacks[k], 14 + k, k ? 2 : 4)); OSResumeThread(&t[k]); }
+  for (int k = 0; k < 3; k++) { int r = -1; CHECK(OSJoinThread(&t[k], &r) && !r); }
+  end();
+}
 static void onError(void) {}
 static void settings(void) {
   PART("small settings");
@@ -148,4 +193,4 @@ static void settings(void) {
   u32 offset[5] = {0x41800000, 0x3F800000, 0x41800000, 0x3F800000, 0}; DCStoreRangeNoSync(offset, sizeof offset); GX2SetPolygonOffsetReg(offset); GX2ExpandAAColorBuffer(room); WPADEnableWiiRemote(1); CHECK(WPADGetBatteryLevel(0) <= 4);
   end();
 }
-int start(void) { heaps(); packing(); pictures(); console(); offline(); settings(); OSReport("end: %s\n", failures ? "FAILED" : "ok"); exit(failures ? 1 : 0); }
+int start(void) { heaps(); packing(); pictures(); console(); offline(); keyboard(); largeFiles(); settings(); OSReport("end: %s\n", failures ? "FAILED" : "ok"); exit(failures ? 1 : 0); }

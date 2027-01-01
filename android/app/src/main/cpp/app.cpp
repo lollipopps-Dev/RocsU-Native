@@ -25,6 +25,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "../../../../../core/os/keyboard.h"
 #include "../../../../../core/os/pad.h"
 #include "../../../../../core/os/speaker.h"
 #include "../../../../../core/selftest.h"
@@ -75,6 +76,7 @@ static bool resting, started;
 static rocsu::gfx::VulkanRenderer::Shape shape;
 static bool sharp;
 static rocsu::Pad pad;
+static rocsu::Keyboard keyboard;
 
 // Android asks for sound when it needs some, on its own thread.
 static rocsu::Speaker speaker;
@@ -273,6 +275,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* en
   { std::lock_guard hold(windowLock); if (!windowNumber++) window = ANativeWindow_fromSurface(env, surface); }
   rocsu::Host host;
   host.pad = &pad;
+  host.keyboard = &keyboard;
   host.openDriver = openDriver;
   rocsu::Timing::begins = busyThread;
   host.pictureDone = tellAndroid;
@@ -302,6 +305,21 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* en
   host.leave(rocsu::command(int(command.size()), argv.data(), host));
 }
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_press(JNIEnv*, jclass, jint buttons) { pad.press(uint32_t(buttons)); }
+// Waits until the program wants a text, or does not want it any more: {its number, or "0"; what is there already; what it is about; the most letters; "1" for a password}.
+extern "C" JNIEXPORT jobjectArray JNICALL Java_dev_rocsu_app_GameActivity_asked(JNIEnv* env, jclass) {
+  static uint64_t seen = 0;  // only one thread waits
+  const rocsu::Keyboard::Ask a = keyboard.next(seen);
+  const auto text = [&](const std::u16string& s) { return env->NewString(reinterpret_cast<const jchar*>(s.data()), jsize(s.size())); };
+  jobjectArray all = env->NewObjectArray(5, env->FindClass("java/lang/String"), nullptr);
+  const jstring parts[] = {env->NewStringUTF(std::to_string(a.number).c_str()), text(a.text), text(a.hint), env->NewStringUTF(std::to_string(a.most).c_str()), env->NewStringUTF(a.hidden ? "1" : "0")};
+  for (int k = 0; k < 5; k++) { env->SetObjectArrayElement(all, k, parts[k]); env->DeleteLocalRef(parts[k]); }
+  return all;
+}
+extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_typed(JNIEnv* env, jclass, jint number, jstring text, jboolean ok) {
+  const jchar* s = env->GetStringChars(text, nullptr);
+  keyboard.answer(uint32_t(number), std::u16string(reinterpret_cast<const char16_t*>(s), size_t(env->GetStringLength(text))), ok);
+  env->ReleaseStringChars(text, s);
+}
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_touch(JNIEnv*, jclass, jfloat x, jfloat y, jboolean down) { pad.touch(x, y, down); }
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_feel(JNIEnv*, jclass, jint sense, jfloat x, jfloat y, jfloat z, jfloat w, jint turned, jlong time) { const float v[] = {x, y, z, w}; pad.feel(rocsu::Pad::Sense(sense), v, turned, uint64_t(time)); }
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_still(JNIEnv*, jclass, jboolean flat) { pad.still(); if (flat) pad.flat(); }
