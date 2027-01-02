@@ -11,8 +11,8 @@ export ASAN_OPTIONS=detect_leaks=0  # the driver keeps some memory until the end
 if [ $name = triangle ]; then all=240 at=200; elif [ $name = states ]; then all=20 at=16; else all=180 at=150; fi
 python3 $root/tests/make_$name.py $t/right.ppm
 run() { timeout 100 $cli slow $hb/$1.rpx messages graphics=checked compare=$at:$t/right.ppm $3 > $t/$1$2.out 2> $t/$1$2.err; }
-run $name & a=$!; run $name-wrong & b=$!; run $name -window window & d=$!  # also through a window
-[ $name != textured ] || { run $name -disturbed "disturb=$((1 + RANDOM)) window" & e=$!; }  # the user pauses, and the window goes away and comes back
+run $name & a=$!; run $name-wrong & b=$!; run $name -window "second window" & d=$!  # also through a window
+[ $name != textured ] || { run $name -disturbed "disturb=$((1 + RANDOM)) second window" & e=$!; }  # the user pauses, and the window goes away and comes back
 [ $name != textured ] || { run textured-tall & h=$!; }  # the same picture, but a texture is drawn in two halves
 [ $name != textured ] || {
   python3 $root/tests/make_$name.py $t/floats.ppm floats
@@ -61,6 +61,7 @@ if [ $name = cube ]; then  # something new appears, and its shaders take 900 ms.
 fi
 wait $a || say "the picture test failed" $t/$name.err
 wait $d && grep -q "^picture $at is right" $t/$name-window.out && grep -q "^pictures: $all, shown in the window: $all$" $t/$name-window.out || say "the window test failed" <(cat $t/$name-window.*)
+second=$(sed -n "s/^shown in the GamePad's window: //p" $t/$name-window.out); [ "${second:-0}" -ge $((all / 2)) ] || say "the GamePad's window got too few pictures" <(cat $t/$name-window.*)  # some may be left out when it is busy
 [ $name != textured ] || { wait $e && grep -q "^picture $at is right" $t/$name-disturbed.out && grep -q "^pictures: $all" $t/$name-disturbed.out; } || say "the test with pauses and new windows failed" <(cat $t/$name-disturbed.*)
 [ $name != textured ] || { wait $h && grep -q "^picture $at is right" $t/textured-tall.out; } || say "a texture that was drawn in two halves is wrong" <(cat $t/textured-tall.*)
 [ $name != textured ] || { wait $i && wait $j && grep -q "^picture $at is right" $t/textured-floats.out && grep -q "^picture $at is right" $t/textured-floats-few.out; } || say "a texture with 32 bit numbers is wrong" <(cat $t/textured-floats*)

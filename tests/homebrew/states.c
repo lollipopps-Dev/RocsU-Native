@@ -31,7 +31,7 @@ static const u16 strips[] __attribute__((aligned(32))) = {0, 1, 2, 3, 0xFFFF, 4,
 static void common(void) {
   GX2SetDepthOnlyControl(0, 0, 7); GX2SetViewport(0, 0, W, H, 0, 1);
   GX2SetFetchShader(fetchShader); GX2SetVertexShader(vertexShader); GX2SetPixelShader(pixelShader);
-  GX2SetAttribBuffer(0, sizeof all, sizeof *all, all);
+  GX2SetAttribBuffer(0, 32 * sizeof *all, sizeof *all, all);  /* too little: the last boxes are behind this end. Some games do that, and a console draws them */
 }
 /* A shader writes the vertices of the last box into memory, in two parts. They were upside down. Nothing is drawn meanwhile. Then the box is drawn with them. */
 extern void GX2SetStreamOutBuffer(u32, void*), GX2SetStreamOutContext(u32, void*, int), GX2SaveStreamOutContext(u32, void*), GX2SetRasterizerClipControl(int, int);
@@ -51,6 +51,7 @@ static void streamed(void) {
   GX2SetStreamOutContext(0, stream, 1); GX2DrawEx(1, 2, 32, 1); GX2SaveStreamOutContext(0, stream);
   GX2SetStreamOutContext(0, stream, 1);   /* from the start again, and then back to where it was */
   GX2SetStreamOutContext(0, stream, 0); GX2DrawEx(1, 4, 34, 1);   /* only two of these four have room */
+  GX2SetStreamOutContext(0, stream, 1); GX2DrawEx(0x13, 4, 32, 1);   /* the same as a square: each corner once, in this order */
   GX2SetStreamOutEnable(0); GX2SetRasterizerClipControl(1, 1);
   GX2SetVertexShader(vertexShader); GX2SetFetchShader(rawFetch); GX2SetAttribBuffer(0, sizeof made, sizeof *made, made);
   GX2DrawEx(0x13, 4, 0, 1);

@@ -1,5 +1,6 @@
 // Between the thread that reads the program's drawings and the one that tells the graphics chip about them. The first only puts jobs in a row here, and goes
 // on with the next drawing while this one is carried out. The second never looks at the program's memory: all that it needs is in the job.
+#include <atomic>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
@@ -69,10 +70,9 @@ class Relay final : public Renderer {
   void forgetMesh(uint64_t id) override { next(Job::ForgetMesh).id = id; give(); }
   std::string swap() override {
     next(Job::Swap); give();
-    const Doing doing(Work::Chip);
-    std::unique_lock hold(lock_);
     swaps_++;
-    less_.wait(hold, [this] { return swaps_ <= shown_ + 1; });  // at most one picture ahead, or the buttons would answer late
+    waitUntil([this] { return swaps_ <= shown_ + 1; });  // at most one picture ahead, or the buttons would answer late
+    std::lock_guard hold(lock_);
     return error_;
   }
   std::string finish() override { next(Job::Finish); give(); std::lock_guard hold(lock_); return error_; }
@@ -80,27 +80,40 @@ class Relay final : public Renderer {
   std::string endCount(std::function<void(uint64_t)> then) override { next(Job::Counted).then = std::move(then); give(); return ""; }
   std::string counts(bool all) override { next(Job::Counts).gamepad = all; give(); return ""; }
   std::string settle() override {
-    const Doing doing(Work::Chip);
-    std::unique_lock hold(lock_);
-    less_.wait(hold, [this] { return done_ == given_; });
+    wake();
+    waitUntil([this] { return done_ == given_; });
+    std::lock_guard hold(lock_);
     return error_;
   }
 
  private:
   static constexpr uint64_t JOBS = 2048;
+  // A picture can have thousands of drawings, and waking a thread takes longer than to describe one. So the numbers are changed without a lock, and a sleeping
+  // worker is only woken when there is enough to do, or for something that is not a drawing. The end of every list of commands is such a thing.
+  static constexpr uint64_t ENOUGH = 64;
   Job& next(Job::Kind kind) {  // room for one more
-    if (std::unique_lock hold(lock_); given_ - done_ >= JOBS) {
-      const Doing doing(Work::Chip);
-      less_.wait(hold, [this] { return given_ - done_ < JOBS / 2; });
-    }
+    if (given_ - done_ >= JOBS) { wake(); waitUntil([this] { return given_ - done_ < JOBS / 2; }); }
     Job& j = jobs_[given_ % JOBS];
     j.kind = kind;
+    drawing_ = kind == Job::DrawIt || kind == Job::Clear || kind == Job::Forget || kind == Job::ForgetMesh;
     return j;
   }
   void give() {
-    bool sleeps;
-    { std::lock_guard hold(lock_); given_++; sleeps = sleeping_; }
-    if (sleeps) more_.notify_one();
+    given_.fetch_add(1);
+    if (sleeping_ && (!drawing_ || given_ - done_ >= ENOUGH)) wake();
+  }
+  void wake() {
+    if (!sleeping_) return;
+    { std::lock_guard hold(lock_); woken_ = true; }
+    more_.notify_one();
+  }
+  template <class F> void waitUntil(F&& right) {
+    if (right()) return;
+    const Doing doing(Work::Chip);
+    std::unique_lock hold(lock_);
+    waiting_.exchange(true);
+    less_.wait(hold, right);
+    waiting_.exchange(false);
   }
   std::string carryOut(Job& j) {
     switch (j.kind) {
@@ -131,29 +144,31 @@ class Relay final : public Renderer {
     Timing::lane = 2;
     if (Timing::begins) Timing::begins();
     Timing::change(Work::Idle);
-    std::unique_lock hold(lock_);
+    bool broken = false;  // after an error, nothing else is carried out
     for (;;) {
       if (given_ == done_) {
-        if (stop_) return;
-        sleeping_ = true;
-        more_.wait(hold, [this] { return stop_ || given_ != done_; });
-        sleeping_ = false;
+        std::unique_lock hold(lock_);
+        woken_ = false;
+        sleeping_.exchange(true);
+        if (!stop_ && given_ == done_) more_.wait(hold, [this] { return stop_ || woken_; });
+        sleeping_.exchange(false);
+        if (stop_ && given_ == done_) return;
         continue;
       }
       Job& j = jobs_[done_ % JOBS];
-      const bool go = error_.empty(), optional = j.kind == Job::DrawIt || j.kind == Job::Clear || j.kind == Job::Copy || j.kind == Job::Show;
-      hold.unlock();
-      std::string e;
-      if (go) {
-        const Doing doing(Work::Drawing);
-        e = carryOut(j);
-        if (!e.empty() && optional && leftOut && leftOut(e, j.kind == Job::DrawIt)) e.clear();
+      const bool optional = j.kind == Job::DrawIt || j.kind == Job::Clear || j.kind == Job::Copy || j.kind == Job::Show, picture = j.kind == Job::Swap;
+      if (!broken) {
+        std::string e;
+        {
+          const Doing doing(Work::Drawing);
+          e = carryOut(j);
+          if (!e.empty() && optional && leftOut && leftOut(e, j.kind == Job::DrawIt)) e.clear();
+        }
+        if (!e.empty()) { broken = true; std::lock_guard hold(lock_); error_ = e; }
       }
-      hold.lock();
-      if (!e.empty()) error_ = e;
-      done_++;
-      if (j.kind == Job::Swap) shown_++;
-      if (j.kind == Job::Swap || given_ == done_ || given_ - done_ == JOBS / 2 - 1) less_.notify_all();
+      if (picture) shown_.fetch_add(1);
+      done_.fetch_add(1);  // from here on, the job belongs to the other thread
+      if (waiting_ && (picture || given_ == done_ || given_ - done_ == JOBS / 2 - 1)) { { std::lock_guard hold(lock_); } less_.notify_all(); }
     }
   }
 
@@ -161,8 +176,13 @@ class Relay final : public Renderer {
   std::vector<Job> jobs_;
   std::mutex lock_;
   std::condition_variable more_, less_;
-  uint64_t given_ = 0, done_ = 0, swaps_ = 0, shown_ = 0;
-  bool stop_ = false, sleeping_ = false;
+  alignas(64) std::atomic<uint64_t> given_{0};
+  alignas(64) std::atomic<uint64_t> done_{0};
+  std::atomic<uint64_t> shown_{0};
+  std::atomic<bool> sleeping_{false}, waiting_{false};  // changed with exchange: then no processor can look at the other thread's numbers before its own are seen
+  uint64_t swaps_ = 0;
+  bool drawing_ = false;                 // what next() gave room for
+  bool stop_ = false, woken_ = false;    // with the lock
   std::string error_;
   std::thread worker_;
 };

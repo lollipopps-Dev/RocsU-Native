@@ -221,7 +221,14 @@ void setGamepad(System& o, Thread& t) {
   finishAll(o);
   o.gx2->gpu.gamepadSrgb = arg(t, 3) & 0x400;
 }
-void invalidate(System& o, Thread& t) { if (arg(t, 0) & 0x41) o.touched(arg(t, 1), arg(t, 2)); }  // the processor's cache, or vertices
+void invalidate(System& o, Thread& t) {
+  const uint32_t what = arg(t, 0), at = arg(t, 1), size = arg(t, 2);
+  if (what & 0x41) return o.touched(at, size);  // the processor's cache, or vertices
+  // Only textures or shaders: programs also say that for what the chip has drawn. Then nothing in the memory has changed.
+  if (!(what & 0xA) || !size || size >= 64u << 20 || !o.gx2) return;
+  for (const auto& [place, bytes] : o.gx2->painted) if (place < uint64_t(at) + size && uint64_t(place) + bytes > at) return;
+  o.touched(at, size);
+}
 
 // --- pictures to draw on ---------------------------------------------------------------------------
 
@@ -419,10 +426,13 @@ void copySurface(System& o, Thread& t, uint32_t from, uint32_t fromLevel, uint32
     return false;
   };
   const bool asked = g.waiting.count(t.addr);  // it has been given to the chip, and this call only looks again
-  if (!asked && known && !meets(at.from, at.fromSize) && !meets(at.to, at.toSize)) {
+  // It may have drawn where the copy goes to. That does not matter when it has nothing left to do: games use the memory of old drawings for the next part of their world.
+  const auto idle = [&] { return g.list.empty() && g.done(g.submitted()); };
+  if (!asked && known && !meets(at.from, at.fromSize) && (!meets(at.to, at.toSize) || idle())) {
     std::string e;
     o.aside([&] { e = Gpu::copyInMemory(o.mem, w.data() + 1, at, false); });
     if (!e.empty()) return o.fail(e);
+    for (auto x = g.painted.lower_bound(at.to); x != g.painted.end() && uint64_t(x->first) + x->second <= uint64_t(at.to) + at.toSize;) x = g.painted.erase(x);  // nothing is left of those drawings
     return o.touched(at.to, at.toSize);
   }
   if (known) g.painted[at.to] = at.toSize;

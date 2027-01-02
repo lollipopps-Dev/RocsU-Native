@@ -54,8 +54,8 @@ foreach(f shader.h shader.cpp shader_read.h shader_read.cpp shader_ops.def spirv
 endforeach()
 string(SHA256 pictures "${pictures}")
 # 0.0.15-b counted in another way. As long as nothing has changed, its notes are still right.
-# The same for 0.0.15-d, which only moved the code that reads shaders to a file of its own: 30,000 random programs gave the same translations as before.
-if(pictures STREQUAL 29a3e30d96131e60d7b276d319f48a2aece7321c38a68f8daf87d631d276e845 OR pictures STREQUAL 0c5c776710f308309eff37f5c5d0b12db3c780433fcf197c806dce9f18d97e2d)
+# The same for 0.0.15-e, which gave a loaded texture a fingerprint for the log; nothing of that is kept. And for 0.0.15-d, which only moved the code that reads shaders to a file of its own: 30,000 random programs gave the same translations as before.
+if(pictures STREQUAL 29a3e30d96131e60d7b276d319f48a2aece7321c38a68f8daf87d631d276e845 OR pictures STREQUAL 0c5c776710f308309eff37f5c5d0b12db3c780433fcf197c806dce9f18d97e2d OR pictures STREQUAL 0318d05b12854fe4c4646925fff6ff1caceb2c624c6a34db5ed89c6548f3a3f6)
   set(pictures 216b2767363d4a1e740d3540e64b2d103f2b9bac868c851934540d2db192a913)
 endif()
 message(STATUS "Remembered pictures: ${pictures}")

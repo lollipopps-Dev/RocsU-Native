@@ -70,6 +70,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_rocsu_app_MainActivity_selfTest(JN
 static std::mutex windowLock;
 static rocsu::gfx::VulkanRenderer* renderer;
 static ANativeWindow* window;       // the one to draw on, or nullptr
+static ANativeWindow* padWindow;    // for the GamePad's picture, on the other screen; or nullptr
 static int windowNumber, usedNumber;  // every change of window counts; the one that the renderer knows
 static rocsu::Host::Controls controls;
 static bool resting, started;
@@ -238,13 +239,15 @@ static void* openDriver(const std::string& file, std::string& why) {
 #endif
 }
 
-static uint64_t surfaceFor(void* instance, void* find) {
+static uint64_t surfaceOn(ANativeWindow* on, void* instance, void* find) {
   VkInstance vk = static_cast<VkInstance>(instance);
   auto make = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(reinterpret_cast<PFN_vkGetInstanceProcAddr>(find)(vk, "vkCreateAndroidSurfaceKHR"));
-  VkAndroidSurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, nullptr, 0, window};
+  VkAndroidSurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, nullptr, 0, on};
   VkSurfaceKHR made = VK_NULL_HANDLE;
-  return window && make && make(vk, &info, nullptr, &made) == VK_SUCCESS ? uint64_t(made) : 0;
+  return on && make && make(vk, &info, nullptr, &made) == VK_SUCCESS ? uint64_t(made) : 0;
 }
+static uint64_t surfaceFor(void* instance, void* find) { return surfaceOn(window, instance, find); }
+static uint64_t surfaceForPad(void* instance, void* find) { return surfaceOn(padWindow, instance, find); }
 static void changeWindow() {  // the renderer goes on with the window that there is now
   usedNumber = windowNumber;
   if (window) renderer->newWindow(surfaceFor); else renderer->loseWindow();
@@ -301,6 +304,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* en
     r->look(shape, sharp);
     r->smooth(smoothMotion);
     if (usedNumber != windowNumber) changeWindow();
+    if (padWindow) r->newWindow(surfaceForPad, true);
   };
   host.controls = [](rocsu::Host::Controls c) { std::lock_guard hold(windowLock); controls = std::move(c); if (controls.pause) controls.pause(resting); };
   host.leave(rocsu::command(int(command.size()), argv.data(), host));
@@ -347,6 +351,14 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_newWindow(JNIE
   if (window) ANativeWindow_release(window);
   window = ANativeWindow_fromSurface(env, surface);
   if (renderer) changeWindow();
+}
+// The window on the other screen, for the GamePad's picture. Without a surface: it goes away, and must not be used after this returns.
+extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_padWindow(JNIEnv* env, jobject, jobject surface) {
+  std::lock_guard hold(windowLock);
+  if (renderer) renderer->loseWindow(true);
+  if (padWindow) ANativeWindow_release(padWindow);
+  padWindow = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
+  if (renderer && padWindow) renderer->newWindow(surfaceForPad, true);
 }
 extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_pause(JNIEnv*, jobject, jboolean on) {
   std::lock_guard hold(windowLock);

@@ -11,6 +11,7 @@ static u8 fetchCode[256] __attribute__((aligned(256)));
 static u32 code[2][256] __attribute__((aligned(256)));
 typedef struct { f32 place[4], at[4]; } Vertex;
 static Vertex cube[36] __attribute__((aligned(64))), square[4] __attribute__((aligned(64))) = {{{0, 0, 0, 1}, {0, 0}}, {{0, 1, 0, 1}, {0, 1}}, {{1, 0, 0, 1}, {1, 0}}, {{1, 1, 0, 1}, {1, 1}}};
+static u8 forBlocks[2048] __attribute__((aligned(256)));
 static u32 small[0x9C / 4], smallDepth[0xAC / 4], textures[6][0x9C / 4];
 enum { COLORS, PACKED, GREY, SIZES, DRAWN, WORDS };
 #ifdef BYTES
@@ -136,6 +137,29 @@ static void draw(f32 c, f32 s) {
   /* everything */
   start3d(color, depth, W, H, .02f, .07f, .16f);
   static const f32 places[3][2] = {{-.71875f, .3f}, {-.25f, -.2f}, {.234375f, .3f}};  /* 180,252  480,432  790,252 */
+#ifdef CROWD  /* to measure speed: as many small drawings as The Wind Waker HD has. Each has another mesh, picture and place of its shaders than the one before. Not a picture to compare */
+#define DRAWINGS 6000
+  static Vertex meshes[250][36] __attribute__((aligned(64))); static u32 kinds[60][0x9C / 4], codes[40][512] __attribute__((aligned(256))), shaders[2][40][0x134 / 4]; static int ready;
+  if (!ready++) {
+    for (int k = 0; k < 250; k++) for (int n = 0; n < 36; n++) { meshes[k][n] = cube[n]; meshes[k][n].at[0] += k / 250.f; }
+    for (int k = 0; k < 60; k++) { textures[k % 3][13] = 0; make(COLORS + k % 3, 64, 1, k % 3 == 0 ? 0x1A : k % 3 == 1 ? 0x31 : 1, k % 3 == 2 ? 5 : 0x00010203, k & 7); fill(textures[k % 3], 0, k % 3 == 0 ? colors : k % 3 == 1 ? packed : rings); for (int n = 0; n < 0x9C / 4; n++) kinds[k][n] = textures[k % 3][n]; }
+    for (int k = 0; k < 40; k++) for (int side = 0; side < 2; side++) {
+      for (int n = 0; n < 256; n++) codes[k][side * 256 + n] = code[side][n];
+      codes[k][side * 256 + 255] = k;
+      for (int n = 0; n < (side ? 0xE8 : 0x134) / 4; n++) shaders[side][k][n] = side ? pixelShader[n] : vertexShader[n];
+      shaders[side][k][(side ? 0xA4 : 0xD0) / 4] = 1024; shaders[side][k][(side ? 0xA8 : 0xD4) / 4] = (u32)(codes[k] + side * 256);
+    }
+    GX2Invalidate(0x42, codes, sizeof codes); GX2Invalidate(0x40, meshes, sizeof meshes);
+  }
+  for (int k = 0; k < DRAWINGS; k++) {
+    if (k % 4 == 0) { GX2SetVertexShader(shaders[0][k / 4 % 40]); GX2SetPixelShader(shaders[1][k / 4 % 40]); GX2SetPixelSampler(samplers[0], 0); GX2SetDepthOnlyControl(1, 1, 1); }
+    GX2SetAttribBuffer(0, sizeof *meshes, sizeof **meshes, meshes[k % 250]);
+    view(.0125f, -.0125f, places[k % 3][0], -1 / 90.f, .025f, -1 / 90.f, places[k % 3][1], -.05f, 20 / 64.f, .5f, c, s);
+    if (k % 3 == 0) GX2Invalidate(0x44, (void*)&forBlocks[k % 1024], 256);  /* numbers for the shaders, that it has just written */
+    GX2SetPixelTexture(kinds[k * 7 % 60], 0); GX2DrawEx(4, 36, 0, 1);
+  }
+  GX2SetVertexShader(vertexShader); GX2SetPixelShader(pixelShader);
+#endif
 #ifdef HEAVY  /* to measure speed: as much work as in a real game. Not a picture to compare */
   static Vertex many[1512] __attribute__((aligned(64))); static u8 states[2][0xA100] __attribute__((aligned(256))); static int ready;
   if (!ready++) { for (int k = 0; k < 1512; k++) many[k] = cube[k % 36]; for (int k = 0; k < 2; k++) GX2SetupContextStateEx(states[k], 0); }

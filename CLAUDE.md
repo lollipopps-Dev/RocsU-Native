@@ -77,6 +77,7 @@ is missing or wrong. The version after 0.0.2-a must say: uninstall 0.0.2-a first
 - Android app, into `build/rocsu.apk`: `scripts/build_app.sh` (needs `ANDROID_HOME`; versions are in the script)
 - One test: `ctest --test-dir build/arm64 -R translator_fast_path --output-on-failure` (or `build/pc`)
 - Look inside a program: `build/pc/rocsu-cli info file.rpx`
+- How fast drawings are read: build without sanitizers, then `rocsu-cli slow homebrew/crowd.rpx messages graphics=none`
 - Paired singles against Cemu: `scripts/compare_with_cemu.sh`. Picture layouts against Cemu and decaf-emu: `scripts/compare_tiling.sh` (after every change of `tiling.cpp`)
 - After changing `tests/shaders/*.h`: `scripts/make_test_shaders.py` (needs clang, opt and llc 18; the results are committed)
 - After changing `runtime/gfx/steps/*.comp`: `scripts/make_steps.sh` (needs glslang-tools; the result is committed)

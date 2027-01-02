@@ -33,9 +33,9 @@ class VulkanRenderer : public Renderer {
   // Called after every swap, before the program goes on. The number counts from 1.
   std::function<std::string(VulkanRenderer&, uint32_t number)> afterSwap;
   // The window is about to go away. When this returns, it is not used any more; pictures are still made, but not shown.
-  virtual void loseWindow() = 0;
+  virtual void loseWindow(bool gamepad = false) = 0;  // gamepad: the second window, for the GamePad's picture. There is none at the start
   // Another window, made as in VulkanOptions. Any thread may call this.
-  virtual void newWindow(const std::function<uint64_t(void*, void*)>& make) = 0;
+  virtual void newWindow(const std::function<uint64_t(void*, void*)>& make, bool gamepad = false) = 0;
   // How the TV's picture fills the window. Any thread may call this.
   enum class Shape { Whole, Stretched, Filled };  // all of it with black bars; pulled to the window's shape; or without bars, and its edges are cut off
   virtual void look(Shape shape, bool sharp) = 0;
@@ -45,7 +45,7 @@ class VulkanRenderer : public Renderer {
   virtual void smooth(bool on) = 0;
   // For tests: that picture between two others, 4 bytes for each point.
   virtual std::string middle(const std::vector<uint8_t>& before, const std::vector<uint8_t>& after, uint32_t width, uint32_t height, std::vector<uint8_t>& out) = 0;
-  virtual uint32_t swaps() const = 0, shown() const = 0;  // finished pictures, and how many of them went to the window
+  virtual uint32_t swaps() const = 0, shown() const = 0, shownSecond() const = 0;  // finished pictures, and how many of them went to the window
   // Writes VulkanOptions::keep if there is something new and nothing more came for a while, or at the end. Call it every few seconds, from any thread.
   virtual void save(bool end = false) = 0;
   std::atomic<bool> started{false};  // the program runs. Before that, remembered ways of drawing are prepared

@@ -229,8 +229,8 @@ class GameMenu extends FrameLayout {
             row("Drawing left out", host::skipped, null);
             row("Frame rate", () -> "As the game wants", null);
             row("Picture quality", () -> "Like a console", null);
-            choice("Smooth motion", PlaySettings.Choice.SMOOTH);
-            words("Some games only draw 30 pictures in a second, also on a Wii U. Smooth motion makes one more between each two of them, so you see 60. The game itself stays the same, and its picture comes a moment later (about 1/60 of a second). If you see shimmering edges, turn it off. Games with 60 pictures do not need it.\n\n\"Drawing left out\" is what RocsU cannot draw yet.");
+            choice("Smooth motion in this game", PlaySettings.Choice.SMOOTH);
+            words("Some games only draw 30 pictures in a second, also on a Wii U. Smooth motion makes one more between each two of them, so you see 60. The game itself stays the same, and its picture comes a moment later (about 1/60 of a second). If you see shimmering edges, turn it off. It rests while the game itself does not keep its pace. Games with 60 pictures do not need it.\n\n\"Drawing left out\" is what RocsU cannot draw yet.");
         } else if (n == 2) {
             choice("Performance overlay", PlaySettings.Choice.OVERLAY);
             choice("Place", PlaySettings.Choice.CORNER);
@@ -238,6 +238,8 @@ class GameMenu extends FrameLayout {
             choice("Edges", PlaySettings.Choice.EDGES);
             choice("Filter", PlaySettings.Choice.FILTER);
             row("Screens", host::arrangement, host::arrange);
+            choice("Other screen in this game", PlaySettings.Choice.IDLE);
+            words("The GamePad's picture is what a Wii U showed on the GamePad in your hands: in some games the same as the TV, in others a map or your things. You can touch it there. It needs a second screen, and a little more battery. Each game remembers its own choice.");
         } else if (n == 3) {
             row("All of these", this::special, () -> { int to = special().equals("Off") ? 0 : 1; for (PlaySettings.Choice c : SPECIAL) host.settings().set(c, to); });
             part("One by one");
@@ -262,7 +264,6 @@ class GameMenu extends FrameLayout {
             words("Left: the button on a Wii U. Right: yours. Select one, and then press the button that you want for it. If another one had it, the two change places.");
         } else {
             choice("When it opens", PlaySettings.Choice.PAUSES);
-            choice("Lower screen in a game", PlaySettings.Choice.IDLE);
             words("The Back button opens and closes this menu. L and R change the page.");
         }
         scroll.scrollTo(0, 0);

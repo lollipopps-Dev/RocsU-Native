@@ -39,7 +39,7 @@ void unlockMutex(System& o, Thread& t, uint32_t m) {
   const uint32_t count = o.r32(m + COUNT) - 1;
   o.w32(m + COUNT, count);
   if (count) return;
-  __atomic_store_n(ownerOf(o, m), 0, __ATOMIC_SEQ_CST);
+  __atomic_exchange_n(ownerOf(o, m), 0, __ATOMIC_SEQ_CST);  // not a plain store: QEMU lets the question after it pass, and then a thread waits for ever
   if (o.mayWait(m)) o.wakeOneQuickly(m);
 }
 static void lock(System& o, Thread& t) { lockMutex(o, t, arg(t, 0)); }

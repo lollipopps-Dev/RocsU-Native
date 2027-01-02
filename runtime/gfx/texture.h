@@ -30,6 +30,7 @@ std::string readTextureRegisters(const uint32_t* r, TextureInfo& out);
 
 struct Texture {
   uint64_t id = 0;                    // another content gets another number
+  uint64_t print = 0;                 // a fingerprint of how it begins: the same in every run
   TextureKind::Shape shape = TextureKind::None;
   Points points = Points::None;
   Form numbers = Form::Unorm;

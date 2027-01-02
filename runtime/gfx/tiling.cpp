@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <type_traits>
 
 namespace rocsu::gfx {
 namespace {
@@ -229,17 +230,52 @@ uint32_t elementAt(const Level& l, uint32_t x, uint32_t y, uint32_t layer, uint3
   return (at & ~(INTERLEAVE - 1)) << 3 | bank << 9 | pipe << 8 | (at & (INTERLEAVE - 1));
 }
 
-bool unshuffle(const Level& l, uint32_t width, uint32_t height, uint32_t layer, uint32_t swizzle, bool isDepth, const uint8_t* from, uint64_t size, uint8_t* to) {
-  const uint32_t bytes = l.bits / 8;
-  // Two neighbours are always next to each other in memory, so they are copied together (not with 128 bits).
-  const uint32_t together = l.mode < Micro ? std::max(1u, width) : bytes == 16 ? 1 : 2;
-  for (uint32_t y = 0; y < height; y++) for (uint32_t x = 0; x < width; x += together) {
-    const uint32_t at = elementAt(l, x, y, layer, swizzle, isDepth), n = std::min(together, width - x) * bytes;
-    if (uint64_t(at) + n > size) return false;
-    memcpy(to, from + at, n);
-    to += n;
+// Inside of a tile of 8x8 elements, every element has a fixed place. So we only calculate where each tile is, and not each of its elements.
+template <bool BACK, uint32_t BYTES> static bool walk(const Level& l, uint32_t width, uint32_t height, uint32_t layer, uint32_t swizzle, bool isDepth, std::conditional_t<BACK, uint8_t, const uint8_t>* tiles, uint64_t size, std::conditional_t<BACK, const uint8_t, uint8_t>* rows) {
+  const bool macro = isMacro(l.mode);
+  uint32_t places[64], farthest = 0;
+  for (uint32_t k = 0; k < 64; k++) {
+    const uint32_t inside = BYTES * insideTile(k & 7, k >> 3, layer, l.bits, isThick(l.mode), isDepth);
+    places[k] = macro ? (inside & ~(INTERLEAVE - 1)) << 3 | (inside & (INTERLEAVE - 1)) : inside;
+    farthest = std::max(farthest, places[k] + BYTES);
+  }
+  constexpr uint32_t TOGETHER = BYTES == 16 ? 1 : 2;  // two neighbours are always next to each other in memory
+  for (uint32_t y = 0; y < height; y += 8) for (uint32_t x = 0; x < width; x += 8) {
+    const uint64_t tile = elementAt(l, x, y, layer, swizzle, isDepth) - places[0];
+    const uint32_t high = std::min(8u, height - y), wide = std::min(8u, width - x);
+    const bool whole = tile + farthest <= size;
+    auto* row = rows + (size_t(y) * width + x) * BYTES;
+    for (uint32_t b = 0; b < high; b++, row += size_t(width) * BYTES) for (uint32_t a = 0; a < wide; a += TOGETHER) {
+      const uint64_t at = tile + places[b * 8 + a];
+      const uint32_t n = std::min(TOGETHER, wide - a) * BYTES;
+      if (!whole && at + n > size) return false;
+      if constexpr (BACK) { if (n == TOGETHER * BYTES) memcpy(tiles + at, row + a * BYTES, TOGETHER * BYTES); else memcpy(tiles + at, row + a * BYTES, BYTES); }
+      else if (n == TOGETHER * BYTES) memcpy(row + a * BYTES, tiles + at, TOGETHER * BYTES); else memcpy(row + a * BYTES, tiles + at, BYTES);
+    }
   }
   return true;
 }
+template <bool BACK> static bool walkAll(const Level& l, uint32_t width, uint32_t height, uint32_t layer, uint32_t swizzle, bool isDepth, std::conditional_t<BACK, uint8_t, const uint8_t>* tiles, uint64_t size, std::conditional_t<BACK, const uint8_t, uint8_t>* rows) {
+  if (!width || !height) return true;
+  const uint32_t bytes = l.bits / 8;
+  if (l.mode < Micro) {  // rows already
+    for (uint32_t y = 0; y < height; y++, rows += size_t(width) * bytes) {
+      const uint64_t at = (l.pitch * (y + uint64_t(layer) * l.height)) * bytes;
+      if (at + uint64_t(width) * bytes > size) return false;
+      if constexpr (BACK) memcpy(tiles + at, rows, size_t(width) * bytes); else memcpy(rows, tiles + at, size_t(width) * bytes);
+    }
+    return true;
+  }
+  switch (bytes) {
+    case 1: return walk<BACK, 1>(l, width, height, layer, swizzle, isDepth, tiles, size, rows);
+    case 2: return walk<BACK, 2>(l, width, height, layer, swizzle, isDepth, tiles, size, rows);
+    case 4: return walk<BACK, 4>(l, width, height, layer, swizzle, isDepth, tiles, size, rows);
+    case 8: return walk<BACK, 8>(l, width, height, layer, swizzle, isDepth, tiles, size, rows);
+    case 16: return walk<BACK, 16>(l, width, height, layer, swizzle, isDepth, tiles, size, rows);
+  }
+  return false;
+}
+bool unshuffle(const Level& l, uint32_t width, uint32_t height, uint32_t layer, uint32_t swizzle, bool isDepth, const uint8_t* from, uint64_t size, uint8_t* to) { return walkAll<false>(l, width, height, layer, swizzle, isDepth, from, size, to); }
+bool shuffle(const Level& l, uint32_t width, uint32_t height, uint32_t layer, uint32_t swizzle, bool isDepth, const uint8_t* from, uint8_t* to, uint64_t size) { return walkAll<true>(l, width, height, layer, swizzle, isDepth, to, size, from); }
 
 }  // namespace rocsu::gfx

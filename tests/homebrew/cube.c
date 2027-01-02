@@ -18,7 +18,7 @@ static f32 copies[3][4] __attribute__((aligned(64))) = {{-1.5f, 0, 1.5f, 0}, {1.
 /* The uniform numbers. Vertex: 0-2 how the cubes are turned, 3 where the light comes from, 8-10 from the world to the screen. Pixel: 0-1 light, 8-10 colors. */
 static f32 forVertex[16][4] = {{1}, {0, 1}, {0, 0, 1}, {.48f, .8f, .36f}, {0}, {0}, {0}, {0}, {.125f, 0, -.125f}, {-1 / 9.f, .25f, -1 / 9.f, 1 / 6.f}, {-.05f, -.05f, -.05f, .5f}};
 static f32 forPixel[16][4] = {{.25f, .2f, .3f}, {.75f, 3}, {0}, {0}, {0}, {0}, {0}, {0}, {1, .45f, .3f}, {.35f, .85f, .5f}, {.4f, .6f, 1}};
-static u32 blocks[122][2][2][32] __attribute__((aligned(256)));  /* blocks are little-endian in memory */
+static u32 blocks[122][2][2][64] __attribute__((aligned(256)));  /* blocks are little-endian in memory, and the chip reads whole 256 bytes */
 
 static void makeCube(void) {
   Vertex* v = cube;
@@ -48,7 +48,7 @@ static void draw(int picture) {
   if (picture < 60) { show(); return; }  /* the third cube comes later, and its shaders are new then */
 #endif
   /* the third with blocks */
-  u32 (*b)[2][32] = blocks[picture];
+  u32 (*b)[2][64] = blocks[picture];
   for (int k = 0; k < 64; k++) { b[0][k / 32][k % 32] = LE(((u32*)forVertex)[k]); b[1][k / 32][k % 32] = LE(((u32*)forPixel)[k]); }
   GX2Invalidate(0x44, b, sizeof *blocks);
   GX2SetShaderModeEx(1, 48, 64, 0, 0, 200, 192);

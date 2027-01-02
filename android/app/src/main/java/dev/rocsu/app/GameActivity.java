@@ -77,6 +77,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
     private native void run(Surface window, String text, String[] command);  // comes back only through ended()
     private native void loseWindow();
     private native void newWindow(Surface window);
+    private native void padWindow(Surface window);  // for the GamePad's picture on the other screen; null: it goes away
     private native void pause(boolean on);
     private native void look(int shape, boolean sharp, boolean smooth);
     private native int preparing();  // thousandths of what the last runs drew, or -1
@@ -109,6 +110,8 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
     private TextView overlay;
     private LinearLayout waiting;         // while the drawings of the last runs are prepared
     private ProgressBar bar;
+    private View loading;                 // a sign that a game with a black picture is not stuck
+    private long dark, began;             // since when it is black; and when the game began to run
     private Lower lower;                  // the second screen, or null
     private GameMenu menu;
     private boolean menuOpen, paused, hasWindow, visible;
@@ -132,13 +135,13 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
             if (word.startsWith("save=")) saves = new File(word.substring(5));
         }
         game &= saves != null;
-        settings = new PlaySettings(this);
+        settings = new PlaySettings(this, saves == null ? "" : saves.getName());
         if (getIntent().getStringExtra(TITLE) != null) title = getIntent().getStringExtra(TITLE);
         stage = new FrameLayout(this);
         stage.setBackgroundColor(Color.BLACK);
         view = new SurfaceView(this);
         view.getHolder().addCallback(this);
-        if (game) view.setOnTouchListener((v, e) -> touched(e));
+        if (game) view.setOnTouchListener((v, e) -> touched(v, e));
         stage.addView(view);
         stage.addView(filter = new Filter(this));
         overlay = Look.text(this, "", 14, 700, Look.QUARTZ);
@@ -160,6 +163,16 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
             for (TextView t : new TextView[]{head, why}) t.setGravity(android.view.Gravity.CENTER);
             waiting.setVisibility(View.GONE);
             stage.addView(waiting);
+            LinearLayout sign = new LinearLayout(this);
+            sign.setGravity(Gravity.CENTER_VERTICAL);
+            sign.addView(new ProgressBar(this), new LinearLayout.LayoutParams(dp(24), dp(24)));
+            TextView words = Look.text(this, "The game is loading", 15, 500, Look.QUARTZ);
+            words.setPadding(dp(10), 0, 0, 0);
+            sign.addView(words);
+            sign.setVisibility(View.GONE);
+            FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.RIGHT);
+            corner.setMargins(0, 0, dp(22), dp(18));
+            stage.addView(loading = sign, corner);
             clock.post(this::showWaiting);
         }
         main = new FrameLayout(this);
@@ -281,6 +294,16 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
             menu = new GameMenu(c, this);
             if (rest == null) menu.setBackgroundColor(0xE60A0F33);
             to.addView(menu);
+        } else if (rest != null && settings.get(PlaySettings.Choice.IDLE) == 2) {
+            SurfaceView pad = new SurfaceView(rest == main ? this : lower.getContext());
+            pad.getHolder().addCallback(new SurfaceHolder.Callback() {
+                @Override public void surfaceCreated(SurfaceHolder h) { padWindow(h.getSurface()); }
+                @Override public void surfaceChanged(SurfaceHolder h, int format, int width, int height) { }
+                @Override public void surfaceDestroyed(SurfaceHolder h) { padWindow(null); }
+            });
+            pad.setOnTouchListener((v, e) -> touched(v, e));
+            pad.setFocusable(false);
+            rest.addView(pad);
         } else if (rest != null) {
             View quiet = quiet(rest == main ? this : lower.getContext());
             quiet.setOnClickListener(v -> openMenu());
@@ -289,7 +312,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
         }
     }
     private static void move(View v, FrameLayout to) { if (v.getParent() != null) ((ViewGroup) v.getParent()).removeView(v); to.addView(v, 0); }
-    /** The other screen while the user plays. Black needs no battery on a screen whose points shine by themselves. */
+    /** The other screen while the user plays, without the GamePad's picture. Black needs no battery on a screen whose points shine by themselves. */
     private View quiet(Context c) {
         LinearLayout v = new LinearLayout(c);
         v.setOrientation(LinearLayout.VERTICAL);
@@ -422,6 +445,24 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
         waiting.setVisibility(part < 0 ? View.GONE : View.VISIBLE);
         if (part >= 0) bar.setProgress(part, true);
         if (!numbers(now)) clock.postDelayed(this::showWaiting, 100);  // until the game runs
+        else { dark = began = android.os.SystemClock.elapsedRealtime(); watchLoading(); }
+    }
+    /** In its first minute, a game may show nothing but black for some seconds while it reads its files. Then a small sign says so. */
+    private void watchLoading() {
+        if (isFinishing() || isDestroyed()) return;
+        long time = android.os.SystemClock.elapsedRealtime();
+        if (time - began > 60_000) { loading.setVisibility(View.GONE); return; }
+        clock.postDelayed(this::watchLoading, 300);
+        if (paused || !hasWindow || !view.getHolder().getSurface().isValid()) { dark = time; return; }
+        Bitmap b = Bitmap.createBitmap(32, 18, Bitmap.Config.ARGB_8888);
+        try {
+            PixelCopy.request(view, b, result -> {
+                int[] points = new int[32 * 18];
+                if (result == PixelCopy.SUCCESS) b.getPixels(points, 0, 32, 0, 0, 32, 18);  // with no picture at all, they stay black
+                for (int p : points) if ((p & 0xF0F0F0) != 0) { dark = android.os.SystemClock.elapsedRealtime(); break; }
+                loading.setVisibility(android.os.SystemClock.elapsedRealtime() - dark > 1200 ? View.VISIBLE : View.GONE);
+            }, clock);
+        } catch (IllegalArgumentException e) { /* the window went away just now */ }
     }
     private void everySecond() {
         clock.removeCallbacks(second);
@@ -696,11 +737,11 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
     // --- touch: the game's picture is the GamePad's screen --------------------------------------------
 
     private float lastX, lastY;
-    private boolean touched(MotionEvent e) {
+    private boolean touched(View on, MotionEvent e) {
         if (menuOpen || settings.get(PlaySettings.Choice.TOUCH) == 1) return false;
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            float[] at = place(e.getX(), e.getY());
+            float[] at = place(on, e.getX(), e.getY());
             if (at == null) return false;  // on a black bar
             finger = e.getPointerId(0);
             touch(lastX = at[0], lastY = at[1], true);
@@ -709,17 +750,17 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
         int n = finger < 0 ? -1 : e.findPointerIndex(finger);
         if (n < 0) return true;
         boolean up = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_UP && e.getActionIndex() == n;
-        float[] at = place(e.getX(n), e.getY(n));
+        float[] at = place(on, e.getX(n), e.getY(n));
         if (at != null) { lastX = at[0]; lastY = at[1]; }
         touch(lastX, lastY, !up);
         if (up) finger = -1;
         return true;
     }
     /** Where that is in the game's picture, which is 16 wide and 9 high; or null: next to it. The same as present() in vulkan.cpp. */
-    private float[] place(float x, float y) {
-        float w = view.getWidth(), h = view.getHeight(), wide = w, high = h;
+    private float[] place(View on, float x, float y) {
+        float w = on.getWidth(), h = on.getHeight(), wide = w, high = h;
         if (w <= 0 || h <= 0) return null;
-        int shape = settings.get(PlaySettings.Choice.SHAPE);
+        int shape = on == view ? settings.get(PlaySettings.Choice.SHAPE) : 0;
         boolean bars = shape == 0;  // 1: pulled to the window's shape, 2: its edges are cut off
         if (shape != 1) if (w * 9 > h * 16 == bars) wide = h * 16 / 9; else high = w * 9 / 16;
         float px = (x - (w - wide) / 2) / wide, py = (y - (h - high) / 2) / high;

@@ -14,7 +14,7 @@
 //                      disturb=<number> (for tests: pause, change the window and how the picture fills it, again and again)
 //                      shuffle=<number> (for tests: threads take turns in another order)
 //                      skip (what we cannot draw yet is left out and listed, instead of ending the run. For games)
-//                      graphics=vulkan | checked (Vulkan's own checker looks at every call; any complaint is an error) | record:<file> (only write down what is drawn)
+//                      graphics=vulkan | checked (Vulkan's own checker looks at every call; any complaint is an error) | record:<file> (only write down what is drawn) | none (to measure only the reading of the drawings)
 //                      late=<milliseconds> (for tests: the graphics need this much longer for every list of commands)
 //                      at-once (the three cores run at the same time, not in turns. Not with shuffle=)
 //                      driver=<file> (only in the app: a graphics driver of the user's)
@@ -189,7 +189,7 @@ int command(int argc, char** argv, const Host& host) {
   Program program;
   const bool fast = what == "play";
   std::string game, saves, until;
-  bool messages = false, list = false, skip = false, background = false, first = false, atOnce = false, smooth = false;
+  bool messages = false, list = false, skip = false, background = false, first = false, atOnce = false, smooth = false, second = false;
   uint32_t slowly = 0;
   bool fewMixes = false;
   uint32_t limit = 60;
@@ -214,6 +214,7 @@ int command(int argc, char** argv, const Host& host) {
     else if (a.rfind("driver=", 0) == 0 && host.openDriver) driver = a.substr(7);
     else if (a == "background") background = true;
     else if (a == "smooth") smooth = true;
+    else if (a == "second") second = true;
     else if (a == "few-mixes") fewMixes = true;
     else if (a.rfind("slowly=", 0) == 0) slowly = uint32_t(strtoul(a.c_str() + 7, nullptr, 10));
     else if (a.rfind("until=", 0) == 0) until = a.substr(6);
@@ -294,6 +295,7 @@ int command(int argc, char** argv, const Host& host) {
       if (host.pictureDone) host.pictureDone();
     };
     if (smooth) vulkan->smooth(true);
+    if (second && host.makeWindow) vulkan->newWindow(host.makeWindow, true);
     if (host.started) host.started(vulkan);
     if (first) {  // get everything ready that the last runs needed. A driver that hangs must not keep the user out for ever
       const auto began = std::chrono::steady_clock::now();
@@ -306,7 +308,8 @@ int command(int argc, char** argv, const Host& host) {
     std::shared_ptr<FILE> f(fopen(graphics.c_str() + 7, "w"), [](FILE* f) { if (f) fclose(f); });
     if (!f) return fail("cannot write down what is drawn");
     renderer = gfx::makeRelay(gfx::makeRecorder([f](const std::string& s) { fprintf(f.get(), "%s\n", s.c_str()); }));
-  } else if (!graphics.empty()) return fail("unknown option");
+  } else if (graphics == "none") renderer = gfx::makeRelay(gfx::makeNothing());
+  else if (!graphics.empty()) return fail("unknown option");
   if ((compareAt || pictureAt) && !vulkan) return fail("comparing needs graphics=vulkan");
 
   auto system = [](uint32_t pc) { return pc >= IMPORT_BASE && pc < IMPORT_END; };
@@ -369,7 +372,7 @@ int command(int argc, char** argv, const Host& host) {
   if (!until.empty()) console.until(until, limit);
   console.skipDraws = skip;
   console.doubts = graphics == "checked";
-  console.firstSkip = [](const std::string& what) { fprintf(stderr, what.rfind(gfx::ROUGHER, 0) == 0 ? "NOTE: %s\n" : "LEFT OUT: %s\n", what.c_str()); };
+  console.firstSkip = [](const std::string& what) { fprintf(stderr, what.rfind(gfx::ROUGHER, 0) == 0 || what.rfind(gfx::REMARK, 0) == 0 ? "NOTE: %s\n" : "LEFT OUT: %s\n", what.c_str()); };
   static std::mutex reporting;
   if (host.speaker) console.firstStub = [](const char* name) { fprintf(stderr, "NOTE: does less than on a console: %s\n", name); };  // in the app, nobody sees the end of the run
   console.graphicsStarted = [late, notes](Graphics& g) { g.late = late; if (!notes.empty()) g.gpu.remember(notes); drawing = &g; };
@@ -433,6 +436,7 @@ int command(int argc, char** argv, const Host& host) {
     if (vulkan) {
       auto& m = vulkan->made;
       static uint32_t waysBefore, timeBefore;
+      if (vulkan->shownSecond()) say(text, "  the GamePad's picture was on the other screen %u times, since the start\n", vulkan->shownSecond());
       if (m.between) say(text, "  smooth motion made %u pictures between the program's own, since the start\n", m.between.load());
       const uint32_t ways = m.ways, time = m.wayTime;
       say(text, "  %s\n  new ways of drawing since then: %u, prepared in %.0f ms, the slowest since the start in %.0f ms. Since the start: %u drawings missing for a moment, a picture waited %u times, asked for graphics memory %u times. Remembered from the last runs: %u shaders, %u ways of drawing, %u of them ready\n",
@@ -468,20 +472,25 @@ int command(int argc, char** argv, const Host& host) {
     }
     if (all && g && g->gpu.leftOut) fprintf(stderr, "Not drawn, because RocsU cannot do it yet:%s\n", g->gpu.skipped().c_str());
   };
-  if (host.controls) host.controls({[report] { report(true); }, [&console](bool on) { console.pause(on); }, [&console, vulkan]() -> Host::Numbers {
+  if (host.controls) host.controls({[report] { report(true); }, [&console](bool on) {
+    console.pause(on);
+    static bool rests = false; static int times = 0;  // a picture that the user stops at: to find out which drawing some icon is
+    if (Graphics* g = drawing; on && !rests && g && times++ < 20) fprintf(stderr, "stopped after %.0f seconds. Flat on the last picture (size/points/fingerprint of the texture):%s\n", console.seconds(), g->gpu.lastFlat().c_str());
+    rests = on;
+  }, [&console, vulkan]() -> Host::Numbers {
     Graphics* g = drawing;
     return {console.seconds(), vulkan ? vulkan->swaps() : 0, g ? uint64_t(g->gpu.draws) : 0, g ? uint64_t(g->gpu.leftOut) : 0, vulkan ? vulkan->made.between.load() : 0};
   }});
   if (vulkan) console.whileResting = [vulkan, &renderer] { std::string e = renderer->settle(); return e.empty() ? vulkan->again() : e; };
   static std::mutex windowing; static bool closed; closed = false;  // like in the app: nobody touches the window after the end
-  if (disturb) std::thread([&console, vulkan, &host, seed = disturb]() mutable {  // for tests: a user who cannot sit still
+  if (disturb) std::thread([&console, vulkan, &host, second, seed = disturb]() mutable {  // for tests: a user who cannot sit still
     auto some = [&](uint32_t n) { seed = seed * 1103515245 + 12345; return (seed >> 16) % n; };
     for (;;) {
       std::this_thread::sleep_for(std::chrono::milliseconds(some(120)));
       const bool rest = some(3);
       if (rest) console.pause(true);
       const auto window = [&](const auto& change) { std::lock_guard hold(windowing); if (vulkan && !closed) change(); };
-      if (some(2)) { window([&] { vulkan->loseWindow(); }); std::this_thread::sleep_for(std::chrono::milliseconds(some(60))); window([&] { vulkan->newWindow(host.makeWindow); }); }
+      if (some(2)) { window([&] { vulkan->loseWindow(); if (second) vulkan->loseWindow(true); }); std::this_thread::sleep_for(std::chrono::milliseconds(some(60))); window([&] { if (second) vulkan->newWindow(host.makeWindow, true); vulkan->newWindow(host.makeWindow); }); }
       window([&] { vulkan->look(gfx::VulkanRenderer::Shape(some(3)), some(2)); });
       std::this_thread::sleep_for(std::chrono::milliseconds(some(200)));
       if (rest) console.pause(false);
@@ -523,7 +532,13 @@ int command(int argc, char** argv, const Host& host) {
   if (renderer && error.empty()) error = renderer->finish();
   if (renderer) if (std::string e = renderer->settle(); error.empty()) error = e;
   if (skip) report(true);  // now the last picture is finished, too
+  if (graphics == "none" && console.gx2) {
+    printf("reading %llu drawings took for 1000 of them, in ms:", (unsigned long long)console.gx2->gpu.draws.load());
+    for (int k = 0; k < int(Work::Count); k++) if (const double ms = Timing::milliseconds(Timing::spent[1][k]) * 1000 / std::max<double>(1, double(console.gx2->gpu.draws)); ms >= 0.01 && Work(k) != Work::Idle) printf(" %s %.2f,", WORK_NAMES[k], ms);
+    printf("\n");
+  }
   if (vulkan) printf(host.windowExtension ? "pictures: %u, shown in the window: %u\n" : "pictures: %u\n", vulkan->swaps(), vulkan->shown());
+  if (vulkan && (second || vulkan->shownSecond())) printf("shown in the GamePad's window: %u\n", vulkan->shownSecond());
   if (error.empty() && compareAt && !compared) error = "the program ended before picture " + std::to_string(compareAt);
   { std::lock_guard hold(windowing); closed = true; }
   if (vulkan) { vulkan->save(true); if (Graphics* g = drawing) g->gpu.save(); }

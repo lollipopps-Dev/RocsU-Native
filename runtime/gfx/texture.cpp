@@ -77,12 +77,12 @@ std::string readTextureRegisters(const uint32_t* r, TextureInfo& out) {
   if (shape < 2) i.depth = 1;
   bool isFloat = false;
   i.points = pointsOf(i.format, isFloat);
-  const std::string name = "texture format " + hex(i.format) + "/" + hex(form) + "/" + hex(signs) + (r[4] >> 11 & 1 ? "/srgb" : "");
+  const auto name = [&] { return "texture format " + hex(i.format) + "/" + hex(form) + "/" + hex(signs) + (r[4] >> 11 & 1 ? "/srgb" : ""); };
   const bool isSigned = signs == 0x55;
-  if (i.points == Points::None || (signs && !isSigned) || form == 3 || (form == 2 && !isFloat)) return notYet(name);
-  if (i.format == 0x11 && form) return notYet(name);  // the stencil, or depth with a point
+  if (i.points == Points::None || (signs && !isSigned) || form == 3 || (form == 2 && !isFloat)) return notYet(name());
+  if (i.format == 0x11 && form) return notYet(name());  // the stencil, or depth with a point
   i.numbers = isFloat ? Form::Float : form == 1 ? (isSigned ? Form::Sint : Form::Uint) : isSigned ? Form::Snorm : r[4] >> 11 & 1 ? Form::Srgb : Form::Unorm;
-  if (!knownTogether(i.points, i.numbers) || (i.format == 2 && i.numbers != Form::Unorm)) return notYet(name);
+  if (!knownTogether(i.points, i.numbers) || (i.format == 2 && i.numbers != Form::Unorm)) return notYet(name());
   if (r[4] >> 12 & 3) return notYet("a texture in another byte order");
   for (int c = 0; c < 4; c++) if (i.order[c] = r[4] >> (16 + 3 * c) & 7; i.order[c] > 5) return "a texture with a part that does not exist";
   const uint32_t largest = std::max({i.width, i.height, shape == 2 ? i.depth : 1}), last = std::min({r[5] & 15, uint32_t(std::bit_width(largest)) - 1, 13u});

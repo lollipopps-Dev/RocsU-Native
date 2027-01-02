@@ -88,9 +88,16 @@ struct Draw {
   float offsetSteps = 0, offsetSteep = 0, offsetMost = 0;
   bool anyDepth = false;                  // points nearer than the nearest and farther than the farthest depth stay
   bool cullFront = false, cullBack = false, clockwise = false;
+  void startAgain() {  // an empty one that keeps its room, because asking for memory takes time
+    Draw e{};
+    const auto keep = [](auto& room, auto& to) { room.clear(); room.swap(to); };
+    keep(uniforms, e.uniforms); keep(textures, e.textures); keep(colors, e.colors); keep(attributes, e.attributes); keep(vertices, e.vertices); keep(perInstance, e.perInstance); keep(indices, e.indices);
+    *this = std::move(e);
+  }
 };
 
 constexpr const char* ROUGHER = "drawn, but simpler than on a console: ";  // how such lines of the list of left out things begin
+constexpr const char* REMARK = "only a remark: ";
 class Renderer {  // every function returns an error text, or ""
  public:
   virtual ~Renderer() = default;
@@ -146,6 +153,7 @@ class Gpu {
   std::function<void(const std::string&)> firstSkip;  // hears of everything once
   std::string skipped() const;
   std::string lastTextures() const { std::lock_guard hold(skippedLock_); return lastTextures_; }  // which ones a picture read, and how                        // the list. May be called by another thread
+  std::string lastFlat();  // what lay flat on the last picture, such as icons and texts: how many points, and the size and the fingerprint of the texture. Any thread may call this
   std::atomic<uint64_t> draws{0}, leftOut{0}, streams{0};  // streams: draws whose vertices went into the memory
 
  private:
@@ -153,11 +161,16 @@ class Gpu {
   std::shared_ptr<Answers> answers_ = std::make_shared<Answers>();  // gone when the program is: an answer that comes later must not write there
   bool leaveOut(std::string& error);
   bool rougher(const std::string& what);
+  void note(const char* what);  // only a line in the list
   std::string draw(uint32_t count, bool indexed, uint32_t indices);
   Target color(int n) const;
   Target depth() const;
-  struct Input { Attribute to; uint32_t buffer, offset, stride, size, bytes, swap, every; };
+  struct Input { Attribute to; uint32_t buffer, offset, stride, size, bytes, swap, every, number; };  // number: of the buffer. What the others say about it changes for every draw
   std::string readFetchShader(VertexState& state, std::vector<Input>& inputs);
+  std::string readFetchCode(uint32_t code, uint32_t size, VertexState& state, std::vector<Input>& inputs);
+  struct Fetch { uint64_t sample = 0; uint32_t seen = 0; std::array<uint32_t, 34> with{}; VertexState state; std::vector<Input> inputs; };  // with: the registers that it depends on
+  std::unordered_map<uint64_t, Fetch> fetches_;  // by address and size of the code
+  static uint64_t roomOf(const Input& in);
   static void describe(Draw& d, const std::vector<Input>& inputs);
   void collect(Draw& d, const std::vector<Input>& inputs, uint32_t lowest, uint32_t number);
   // Most of what a game draws is the same in every picture. Then its vertices and indices stay in the graphics chip's memory.
@@ -175,13 +188,22 @@ class Gpu {
   std::string texture(uint32_t stage, const Sampling& s, const Draw& d, TextureUse& out);
   struct Drawn { Target target; uint64_t memory = 0, version = 0, sample = 0; uint32_t touch = 0; };
   uint64_t printOf(uint32_t address, uint32_t bytes);
+  struct Flat { uint64_t print; uint32_t width, height, count; };
+  std::vector<Flat> flat_, lastFlat_;  // of this picture, and of the last one
+  std::mutex flatLock_;                // for the last one
+  bool changedSince(uint32_t address, uint32_t bytes, uint32_t seen) const;  // did the program say that it changed something here, after touch_ was `seen`?
   uint64_t memoryVersion(uint32_t address, uint32_t bytes, bool rarely = false) { return memoryVersion((rarely ? rareLooks_ : looks_)[{address, bytes}], address, bytes, rarely); }
   uint64_t versionOf(Range& r) { if (!r.look) r.look = &rareLooks_[{r.address, r.bytes}]; return memoryVersion(*r.look, r.address, r.bytes, true); }  // a mesh is forgotten long before its look
   uint64_t memoryVersion(Look& l, uint32_t address, uint32_t bytes, bool rarely);  // another number whenever this memory has changed
   void drawnOn(const Target& t);
   std::vector<Drawn*> drawnIn(uint32_t address, uint32_t bytes);
-  struct Kept { std::shared_ptr<Texture> texture; uint64_t memory = 0, smallerMemory = 0, usedAt = 0, sample = 0, notDrawn = 0; uint32_t touch = 0; std::map<uint32_t, std::pair<uint32_t, uint32_t>> places; std::string about; Sampler read; bool empty = false; };  // notDrawn: nothing was drawn in its memory, when drawnPlaces_ had this value
+  struct Kept { std::shared_ptr<Texture> texture; Look *look = nullptr, *smallerLook = nullptr; uint64_t memory = 0, smallerMemory = 0, usedAt = 0, sample = 0, notDrawn = 0; uint32_t touch = 0; std::map<uint32_t, std::pair<uint32_t, uint32_t>> places; std::string about; Sampler read; bool empty = false; };  // notDrawn: nothing was drawn in its memory, when drawnPlaces_ had this value
   // places: for every address of a part of it, which size and layer that is. about, read, empty (all points are the same): for reports
+  // What the registers of a texture say. Working it out takes long, and most draws use one of the same few hundred.
+  struct SeenTexture { std::array<uint32_t, 7> registers{}; bool known = false; TextureInfo info; std::string error; Kept* kept[2]{}; uint64_t keptAt = 0; };
+  std::vector<SeenTexture> seenTextures_ = std::vector<SeenTexture>(1024);
+  uint64_t keptTextures_ = 1;  // changes when one of textures_ goes away
+  SeenTexture& seenTexture(const uint32_t* registers);
   std::string drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use, Kept& kept);
   void smoothed(Target& t);
   std::shared_ptr<const std::vector<uint32_t>> sameBytes(const Target& t, const TextureInfo& i);
@@ -199,22 +221,24 @@ class Gpu {
   bool keeping_ = false;
   uint32_t indexType_ = 0, instances_ = 1;
   // Translated shaders. A program may put another shader in the same place, so the code itself is compared.
-  struct Program { std::vector<uint8_t> code; std::string name; uint32_t textures = 0; std::map<std::string, std::unique_ptr<Shader>> forms; std::map<std::string, std::string> errors; std::string last; const Shader* lastForm = nullptr; std::unique_ptr<Evaluator> evaluator; };  // last: most draws use the same form as the one before
+  struct Program { std::vector<uint8_t> code; std::string name; uint32_t textures = 0; std::map<std::string, std::unique_ptr<Shader>> forms; std::map<std::string, std::string> errors; struct Recent { std::string key; const Shader* form = nullptr; }; std::array<Recent, 4> recent; uint32_t oldest = 0; std::unique_ptr<Evaluator> evaluator; };  // recent: most draws use the same few forms
+  struct Place { Program* program = nullptr; uint64_t sample = 0; uint32_t seen = 0; };
   std::map<std::string, Program> programs_;  // by fingerprint
   Notes notes_;
   std::unordered_map<std::string, std::string> remembered_;  // by the program's fingerprint and the key of the form: a packed Shader
-  std::map<uint64_t, Program*> places_;      // by address and size
+  std::unordered_map<uint64_t, Place> places_;  // by address and size
   // Pictures from the program's memory, by their registers. Their memory is looked at again after every batch of commands.
   std::map<std::array<uint32_t, 8>, Kept> textures_;
   // What the program drew on. The drawing is in the graphics chip's memory, not in the program's. As long as the program's memory there
   // stays the same, the drawing counts. If it changes, the program has put something else there.
   std::map<uint32_t, Drawn> drawn_;
   uint64_t versions_ = 0, drawnPlaces_ = 1;  // drawnPlaces_ changes when there is a drawing in a new place
-  std::vector<uint8_t> roomForVertices_, roomForInstances_;  // kept from draw to draw, because asking for memory takes time
-  std::vector<uint32_t> roomForIndices_, meshKey_, lists_[10];
+  Draw now_{};                                           // the one that is being put together
+  std::vector<Input> inputs_;
+  std::vector<uint32_t> meshKey_, lists_[10];
   std::map<std::pair<uint32_t, uint32_t>, Look> looks_, rareLooks_;  // by address and size. rareLooks_: vertices and indices
   std::vector<uint32_t> touches_;                        // for every 4 kB: when the program last said that it changed this
-  std::vector<uint32_t> rough_;                          // the same for every MB, to look faster
+  std::vector<uint32_t> rough_;                          // the same for every 128 kB, to look faster
   uint32_t touch_ = 1;
   uint64_t memoryVersions_ = 0, samples_ = 1;
   uint64_t swaps_ = 0, nextTexture_ = 1, nextMesh_ = 1;
@@ -241,5 +265,6 @@ const ColorFormat* colorFormat(Pixels p);  // or null: a depth, or nothing
 std::unique_ptr<Renderer> makeRelay(std::unique_ptr<Renderer> to);
 
 std::unique_ptr<Renderer> makeRecorder(std::function<void(const std::string&)> line);
+std::unique_ptr<Renderer> makeNothing();  // draws nothing, to measure the rest
 
 }  // namespace rocsu::gfx

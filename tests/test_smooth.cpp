@@ -64,6 +64,16 @@ int main(int count, char** words) {
     bad += !good;
     save(to, std::string(c.name) + "-ours", ours); save(to, std::string(c.name) + "-true", truth);
   }
+  {  // Something large goes past and looks different in every picture: no way fits. It must stay as sharp as the pictures themselves, and not become a smear of both.
+    Picture from = paint({100, 50, 300, 260}), into = paint({103, 50, 300, 260});
+    for (int y = 140; y < 400; y++) for (int x = 400; x < 800; x++) for (int k = 0; k < 3; k++) from[size_t(y * W + x) * 4 + k] = noise(x / 12, y / 12 + 300 * k) > .5f ? 230 : 20, into[size_t(y * W + x) * 4 + k] = noise(y / 12 + 900, x / 12 + 500 * k) > .5f ? 230 : 20;
+    const auto smeared = [&](const Picture& p) { int n = 0; for (int y = 170; y < 370; y++) for (int x = 430; x < 770; x++) for (int k = 0; k < 3; k++) { const int v = p[size_t(y * W + x) * 4 + k]; n += v > 90 && v < 160; } return n / (200 * 340 * 3 / 100.0); };
+    const Picture ours = make(from, into);
+    const double now = smeared(ours), simple = smeared(mixed(from, into));
+    printf("nothing fits: %.0f%% of it is smeared, mixing would be %.0f%%%s\n", now, simple, now < simple / 4 ? "" : "   WRONG");
+    bad += now >= simple / 4;
+    save(to, "strange-ours", ours);
+  }
   const Picture first = paint({100, 50, 400, 260}), other = paint({400, 900, 700, 100, 1});
   const Picture cut = make(first, other);
   if (apart(cut, other) > .01) bad++, printf("WRONG: two scenes were mixed: %.1f\n", apart(cut, other));

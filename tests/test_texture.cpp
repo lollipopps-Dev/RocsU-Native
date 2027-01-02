@@ -127,6 +127,34 @@ static Seen pointOf(uint32_t format, const uint8_t* e, uint32_t x, uint32_t y) {
 }
 
 // --- without a graphics chip ------------------------------------------------------------------------------
+// Whole layers to rows and back. They are copied tile by tile, and must be the same as point by point.
+static int tiles() {
+  int bad = 0, done = 0;
+  for (const uint32_t bits : {8, 16, 32, 64, 128}) for (const uint32_t mode : {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14}) for (int round = 0; round < 12; round++) {
+    Surface s;
+    s.shape = Shape::Flats; s.width = 1 + pick(200); s.height = 1 + pick(200); s.depth = 1 + pick(6); s.mode = mode;
+    s.format = bits == 8 ? 1 : bits == 16 ? 7 : bits == 32 ? 0x1A : bits == 64 ? 0x1F : 0x22;
+    s.forDepth = bits <= 64 && bits != 8 && pick(3) == 0;
+    Level l;
+    if (!levelOf(s, 0, l) || l.bits != bits) continue;
+    const uint32_t layer = pick(s.depth), turn = isMacro(l.mode) ? pick(8) << 8 : 0, bytes = bits / 8;
+    std::vector<uint8_t> memory(l.size + (isMacro(l.mode) ? 2048 : 0)), rows(size_t(s.width) * s.height * bytes), again(memory.size(), 7), expected = again;
+    for (uint8_t& b : memory) b = uint8_t(rnd());
+    bool same = unshuffle(l, s.width, s.height, layer, turn, s.forDepth, memory.data(), memory.size(), rows.data()) && shuffle(l, s.width, s.height, layer, turn, s.forDepth, rows.data(), again.data(), again.size());
+    uint64_t most = 0;
+    for (uint32_t y = 0; y < s.height && same; y++) for (uint32_t x = 0; x < s.width && same; x++) {
+      const uint64_t at = elementAt(l, x, y, layer, turn, s.forDepth);
+      most = std::max(most, at + bytes);
+      same = at + bytes <= memory.size() && !memcmp(&memory[at], &rows[(size_t(y) * s.width + x) * bytes], bytes);
+      if (same) memcpy(&expected[at], &memory[at], bytes);
+    }
+    same = same && again == expected && unshuffle(l, s.width, s.height, layer, turn, s.forDepth, memory.data(), most, rows.data()) && !unshuffle(l, s.width, s.height, layer, turn, s.forDepth, memory.data(), most - 1, rows.data());
+    if (!same) printf("other points: %u bits, layout %u, %u x %u, layer %u\n", bits, l.mode, s.width, s.height, layer), bad++;
+    done++;
+  }
+  printf("%d layers to rows and back, %d wrong\n", done, bad);
+  return bad || done < 500;
+}
 static int layouts() {
   uint8_t* mem = guestMemory();
   std::string prints;
@@ -895,7 +923,7 @@ static int targets(bool strict) {
 
 int main(int argc, char** argv) {
   const std::string what = argc > 1 ? argv[1] : "";
-  if (what == "layouts") return layouts();
+  if (what == "layouts") { const int a = tiles(); return layouts() | a; }
   if (what == "draw") { const int all = drawAll(argc > 2); exit(targets(argc > 2) | all); }
   return 2;
 }

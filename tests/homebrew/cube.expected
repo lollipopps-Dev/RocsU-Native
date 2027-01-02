@@ -1,47 +1,47 @@
-clear 10A3DB00 1280x720 rgba8 to 0.02 0.07 0.16 1
-clear 10DC1C00 1280x720 d32 depth 1 stencil 0
-draw ceb33073588f3e96 f4245e1b1c1f071d primitive 4 count 36 x2 on 10A3DB00 1280x720 rgba8 with 10DC1C00 1280x720 d32
+clear 10A4CB00 1280x720 rgba8 to 0.02 0.07 0.16 1
+clear 10DD0C00 1280x720 d32 depth 1 stencil 0
+draw ceb33073588f3e96 f4245e1b1c1f071d primitive 4 count 36 x2 on 10A4CB00 1280x720 rgba8 with 10DD0C00 1280x720 d32
   vertices b812c510de17bbe3 size 8: 0/0/8x4i 1/4/8x4B 2/0/32x4f*, for each instance f9105f125a7e62b3 size 16
   uniforms v16/176/81a8d9febd3171fc p16/176/478f7f686c0c0cb6
   viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
   channels 15, blend off, depth test 1 write, cull back
-draw 7d20cab298f7d991 4ba8a0159e0e11bb primitive 4 count 36 x1 on 10A3DB00 1280x720 rgba8 with 10DC1C00 1280x720 d32
+draw 7d20cab298f7d991 4ba8a0159e0e11bb primitive 4 count 36 x1 on 10A4CB00 1280x720 rgba8 with 10DD0C00 1280x720 d32
   vertices b812c510de17bbe3 size 8: 0/0/8x4i 1/4/8x4B 2/0/32x4f*, for each instance 8accc3b1500350f0 size 16
-  uniforms v0/128/943f728c0c4088a5 v1/128/47990dfc33cab644 p0/128/c16849b3f83987d8 p1/128/4b982304a11b548d
+  uniforms v0/256/828a50f1389dd2ac v1/256/e8cf67e3a65c42fe p0/256/2ff337a933333903 p1/256/319d4c93f3682b4e
   viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
   channels 15, blend off, depth test 1 write, cull back
-show 10A3DB00 1280x720 rgba8 on the TV 1280x720
-show 10A3DB00 1280x720 rgba8 on the GamePad 854x480
+show 10A4CB00 1280x720 rgba8 on the TV 1280x720
+show 10A4CB00 1280x720 rgba8 on the GamePad 854x480
 swap
-clear 10A3DB00 1280x720 rgba8 to 0.02 0.07 0.16 1
-clear 10DC1C00 1280x720 d32 depth 1 stencil 0
-draw ceb33073588f3e96 f4245e1b1c1f071d primitive 4 count 36 x2 on 10A3DB00 1280x720 rgba8 with 10DC1C00 1280x720 d32
+clear 10A4CB00 1280x720 rgba8 to 0.02 0.07 0.16 1
+clear 10DD0C00 1280x720 d32 depth 1 stencil 0
+draw ceb33073588f3e96 f4245e1b1c1f071d primitive 4 count 36 x2 on 10A4CB00 1280x720 rgba8 with 10DD0C00 1280x720 d32
   vertices b812c510de17bbe3 size 8: 0/0/8x4i 1/4/8x4B 2/0/32x4f*, for each instance f9105f125a7e62b3 size 16
   uniforms v16/176/922197eea92139b8 p16/176/478f7f686c0c0cb6
   viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
   channels 15, blend off, depth test 1 write, cull back
-draw 7d20cab298f7d991 4ba8a0159e0e11bb primitive 4 count 36 x1 on 10A3DB00 1280x720 rgba8 with 10DC1C00 1280x720 d32
+draw 7d20cab298f7d991 4ba8a0159e0e11bb primitive 4 count 36 x1 on 10A4CB00 1280x720 rgba8 with 10DD0C00 1280x720 d32
   vertices b812c510de17bbe3 size 8: 0/0/8x4i 1/4/8x4B 2/0/32x4f*, for each instance 8accc3b1500350f0 size 16
-  uniforms v0/128/be88e6aed6db5453 v1/128/47990dfc33cab644 p0/128/c16849b3f83987d8 p1/128/4b982304a11b548d
+  uniforms v0/256/d0846b4c2e782c34 v1/256/e8cf67e3a65c42fe p0/256/2ff337a933333903 p1/256/319d4c93f3682b4e
   viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
   channels 15, blend off, depth test 1 write, cull back
-show 10A3DB00 1280x720 rgba8 on the TV 1280x720
-show 10A3DB00 1280x720 rgba8 on the GamePad 854x480
+show 10A4CB00 1280x720 rgba8 on the TV 1280x720
+show 10A4CB00 1280x720 rgba8 on the GamePad 854x480
 swap
 ...
-clear 10A3DB00 1280x720 rgba8 to 0.02 0.07 0.16 1
-clear 10DC1C00 1280x720 d32 depth 1 stencil 0
-draw ceb33073588f3e96 f4245e1b1c1f071d primitive 4 count 36 x2 on 10A3DB00 1280x720 rgba8 with 10DC1C00 1280x720 d32
+clear 10A4CB00 1280x720 rgba8 to 0.02 0.07 0.16 1
+clear 10DD0C00 1280x720 d32 depth 1 stencil 0
+draw ceb33073588f3e96 f4245e1b1c1f071d primitive 4 count 36 x2 on 10A4CB00 1280x720 rgba8 with 10DD0C00 1280x720 d32
   vertices b812c510de17bbe3 size 8: 0/0/8x4i 1/4/8x4B 2/0/32x4f*, for each instance f9105f125a7e62b3 size 16
   uniforms v16/176/81a8d9febd3171fc p16/176/478f7f686c0c0cb6
   viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
   channels 15, blend off, depth test 1 write, cull back
-draw 7d20cab298f7d991 4ba8a0159e0e11bb primitive 4 count 36 x1 on 10A3DB00 1280x720 rgba8 with 10DC1C00 1280x720 d32
+draw 7d20cab298f7d991 4ba8a0159e0e11bb primitive 4 count 36 x1 on 10A4CB00 1280x720 rgba8 with 10DD0C00 1280x720 d32
   vertices b812c510de17bbe3 size 8: 0/0/8x4i 1/4/8x4B 2/0/32x4f*, for each instance 8accc3b1500350f0 size 16
-  uniforms v0/128/943f728c0c4088a5 v1/128/47990dfc33cab644 p0/128/c16849b3f83987d8 p1/128/4b982304a11b548d
+  uniforms v0/256/828a50f1389dd2ac v1/256/e8cf67e3a65c42fe p0/256/2ff337a933333903 p1/256/319d4c93f3682b4e
   viewport 0 720 1280 -720 0 1, scissor 0 0 1280 720
   channels 15, blend off, depth test 1 write, cull back
-show 10A3DB00 1280x720 rgba8 on the TV 1280x720
-show 10A3DB00 1280x720 rgba8 on the GamePad 854x480
+show 10A4CB00 1280x720 rgba8 on the TV 1280x720
+show 10A4CB00 1280x720 rgba8 on the GamePad 854x480
 swap
-b97f6b71d26ee9b789030f5421fdc6c63c0dd5802fab74b5dc1cbf8e3a75db7f  -
+f109f052841d953f175fa37a423174ed3fe289f014ee461cec56d590e3e024a6  -

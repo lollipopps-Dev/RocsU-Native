@@ -21,16 +21,19 @@ class PlaySettings {
         CAMERA_X("Normal", "Reversed"),
         CAMERA_Y("Normal", "Reversed"),
         PAUSES("The game pauses", "The game goes on"),
-        IDLE("Black", "Shows the game's name"),
+        IDLE("Black", "Shows the game's name", "The GamePad's picture"),
         SCREENS("Game on the first", "Game on the second");
         final String[] texts;
         Choice(String... texts) { this.texts = texts; }
     }
     private final SharedPreferences notes;
     final Buttons buttons;
-    PlaySettings(Context c) { notes = c.getSharedPreferences("play", Context.MODE_PRIVATE); buttons = new Buttons(notes, this); }
-    int get(Choice c) { return Math.floorMod(notes.getInt(c.name(), 0), c.texts.length); }
+    private final String game;
+    PlaySettings(Context c, String game) { notes = c.getSharedPreferences("play", Context.MODE_PRIVATE); this.game = game; buttons = new Buttons(notes, this); }
+    /** What fits one game does not fit another, so each game has its own. All else counts for all games. */
+    private String name(Choice c) { return c == Choice.SMOOTH || c == Choice.IDLE ? c.name() + " " + game : c.name(); }
+    int get(Choice c) { return Math.floorMod(notes.getInt(name(c), 0), c.texts.length); }
     String text(Choice c) { return c.texts[get(c)]; }
-    void set(Choice c, int to) { notes.edit().putInt(c.name(), to).apply(); }
-    void next(Choice c) { notes.edit().putInt(c.name(), (get(c) + 1) % c.texts.length).apply(); }
+    void set(Choice c, int to) { notes.edit().putInt(name(c), to).apply(); }
+    void next(Choice c) { notes.edit().putInt(name(c), (get(c) + 1) % c.texts.length).apply(); }
 }

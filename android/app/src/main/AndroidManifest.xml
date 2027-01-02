@@ -16,7 +16,7 @@
         </activity>
         <!-- For frontends. It has no intent filter on purpose, see Launch.java. -->
         <activity android:name=".Launch" android:exported="true" android:theme="@android:style/Theme.NoDisplay" android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity="" />
-        <activity android:name=".GameActivity" android:exported="false" android:process=":game" android:screenOrientation="sensorLandscape"
+        <activity android:name=".GameActivity" android:exported="false" android:process=":game" android:screenOrientation="landscape"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density" />
     </application>

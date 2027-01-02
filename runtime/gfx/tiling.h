@@ -37,5 +37,7 @@ uint32_t partOf(const Surface& s, uint32_t image, uint32_t smaller, uint32_t lev
 uint32_t elementAt(const Level& l, uint32_t x, uint32_t y, uint32_t layer, uint32_t swizzle, bool isDepth);  // in bytes. swizzle: bits 8-10 of the address
 // Copies `width` x `height` elements of one layer into plain rows. False: some of them are outside of `size`.
 bool unshuffle(const Level& l, uint32_t width, uint32_t height, uint32_t layer, uint32_t swizzle, bool isDepth, const uint8_t* from, uint64_t size, uint8_t* to);
+// The other way round: from plain rows to `size` bytes of memory.
+bool shuffle(const Level& l, uint32_t width, uint32_t height, uint32_t layer, uint32_t swizzle, bool isDepth, const uint8_t* from, uint8_t* to, uint64_t size);
 
 }  // namespace rocsu::gfx

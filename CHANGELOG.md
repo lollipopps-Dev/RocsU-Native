@@ -5,6 +5,26 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.15-e (build 45)
+
+**The GamePad's picture can be on the second screen. Smooth motion rests when a game is not steady, and each game remembers its own setting. The Wind Waker HD needs much less work for each picture. And many repairs that need your eyes.**
+
+**You do not need to build your games again** if you built them with 0.0.14-i or newer.
+
+- **The GamePad's picture on the second screen (new, off at the start):** open the menu with the Back button, go to the page "Display", and change **"Other screen in this game"** to "The GamePad's picture". You can touch it, like on a Wii U. Each game remembers its own choice. It costs a little battery. While this is on, open the menu with the Back button
+- **The Wind Waker HD, the jittery intro:** two changes. First, RocsU now needs much less work to read what the game wants drawn. In our own test with 6,000 drawings, 1,000 of them took 1.2 thousandths of a second; before, 7.5. Your log has moments with that many. Second, Smooth motion now rests when the game itself is not steady, because then it made things look worse
+- **The Wind Waker HD, glitching rocks:** where RocsU cannot tell how something moved, Smooth motion mixed two pictures into a smear. Now such a place stays sharp
+- **Minecraft: Story Mode at 30:** the game is made for 30. Smooth motion should have shown 60, but there was only one switch for all games, so turning it off in one game turned it off in all. Now **each game has its own, and it is on again everywhere** after this update
+- **Minecraft: Story Mode, blurry clothes and blocks:** your hint about the T31 driver helped. The game asks for sharp points, and at the same time for a filter for slanted surfaces. The T31 driver keeps the points sharp then. The Thor's own driver seems to blur them. RocsU no longer asks for that filter with sharp points, so both should look the same
+- **Minecraft: Story Mode, black at the start:** the game itself needs most of that time to load, and we have not made that faster. New: in its first minute, if a game shows only black for more than a second, a small "The game is loading" sign says that it is not stuck
+- **SUPER MARIO 3D WORLD, the lights:** in your video, each glow misses one of its two triangles. We found three things that can cause this and repaired all three: points that lie behind the end of their list, lists of numbers that were cut off too early, and squares in shapes that the chip calculates. We do **not** know for sure that this was the reason
+- **LEGO City, errors in the city after loading:** the game puts new parts of the city where old drawings were. RocsU now notices more of these changes, and copies pictures much faster, without waiting for the graphics chip so often. We could not make the errors happen ourselves, so we do **not** know if they are gone
+- **LEGO City, the loading icon:** **not** moved yet. The game draws it itself, and RocsU has to know which of its hundreds of drawings it is. The log can tell now: please open the menu once **while the icon is there**, and once when it is gone, and then share the log
+- **The screen that turned around:** RocsU let Android turn the game when the device is tilted. Now a game stays the way it is
+
+**Tested:** on Linux, also with an emulated ARM64 processor: pictures in two windows at the same time, also when the windows go away and come back; pictures in between, also with things that nobody can follow; the new reading of textures against the old one and against two other projects; and all older tests. The app in an Android emulator with a second screen: all 180 pictures of our test program went to both screens, also the menu and the loading sign.
+**Not tested:** a real device, and the real games. That emulator counts game pictures but shows them black, and its second screen cannot be touched. So how the GamePad's picture looks, and touching it, are not tested.
+
 ## 0.0.15-d (build 44)
 
 **The Wind Waker HD and Minecraft: Story Mode can look like 60 pictures a second: new "Smooth motion". The see-through pipe in SUPER MARIO 3D WORLD gets its missing part. And LEGO City should stop less when it loads.**

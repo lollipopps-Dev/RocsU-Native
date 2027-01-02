@@ -48,5 +48,7 @@ void main() {
     const vec3 d = abs(textureLod(before, there, .5).rgb - textureLod(after, there, .5).rgb);
     if (d.r + d.g + d.b < .03) x = texelFetch(before, point, 0).rgb, y = texelFetch(after, point, 0).rgb; else if (noA) x = y; else y = x;
   }
-  imageStore(middle, point, vec4((x + y) * .5, 1));
+  // Both show the same thing, if the way is right. If they differ much, half of each would be a smear: then only the newer one counts, and the place stays sharp.
+  const vec3 apart = abs(x - y);
+  imageStore(middle, point, vec4(mix((x + y) * .5, y, smoothstep(.3, .6, apart.r + apart.g + apart.b)), 1));
 }
