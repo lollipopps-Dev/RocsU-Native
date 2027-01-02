@@ -94,6 +94,7 @@ class System {
   std::atomic<uint32_t> slidTooFar{0}, latePieces{0}, lostPieces{0};
   struct Busy { std::atomic<uint32_t> thread, core; std::atomic<int32_t> priority; std::atomic<uint64_t> ticks; } busy[32]{};  // the time of each thread, in Timing::ticks
   std::string slowCalls();                                // since the start: the functions that took more than 4 ms, because others may have waited for them
+  std::string longestIn(bool tell);                       // since the last time: where the time in system functions went, if somebody wants to know. Always for the same thread
   std::string mostCalled(double pictures);                // since the last time: the functions that the program calls most
   std::atomic<uint32_t> loudest[2] = {};                  // of the TV and the GamePad since somebody set this to 0. The most is 32768
   std::function<std::string()> whileResting;  // called by the program's thread, several times a second, while the program rests
@@ -141,7 +142,8 @@ class System {
   uint64_t graphicsTime() const;                   // when the graphics have something to tell, or 0
   std::array<uint32_t, 2> graphicsMemory{};        // functions of the program that give memory for pictures, and take it back
   void graphicsNews(bool all);                     // an error of the thread for graphics is our error. all: when it has done everything so far
-  void touched(uint32_t address, uint64_t bytes);  // this memory has changed, and the graphics chip should see it
+  void touched(uint32_t address, uint64_t bytes);  // this memory has changed, and the graphics chip should see it. Quick functions may call this, too
+  void tellTouched();                              // for the functions for graphics, before every command
   void message(const std::string& s);
   std::string text(uint32_t a, size_t most = 4096) const;
 
@@ -259,6 +261,9 @@ class System {
   std::atomic<uint32_t> waitingAt_[1024] = {};  // how many threads wait for something at such an address. Changed with the lock, read without it
   static size_t waitingAt(uint32_t address) { return (address >> 2 ^ address >> 12) & 1023; }
   std::mutex kernel_;
+  std::mutex touchLock_;                       // only for touches_, and never for longer than a moment
+  std::vector<std::pair<uint32_t, uint32_t>> touches_;  // where, and how many bytes
+  std::atomic<size_t> touchCount_{0};
   std::condition_variable wakeUp_;
   std::atomic<uint32_t> news_{0};
   bool tellOthers_ = false, asleep_[3] = {};
@@ -276,6 +281,9 @@ class System {
   std::mutex slowLock_;
   std::atomic<uint32_t> recent_[COUNTED] = {}; // calls since the last mostCalled()
   std::atomic<const Function*> quick_[COUNTED] = {};  // those of functions_ that are quick
+  std::atomic<uint64_t> spentIn_[COUNTED] = {};   // Timing::ticks in each function, but not in quick calls
+  std::atomic<uint32_t> lockedCalls_[COUNTED] = {};
+  std::vector<std::pair<uint64_t, uint32_t>> before_ = std::vector<std::pair<uint64_t, uint32_t>>(COUNTED);  // both, when longestIn() looked last
   std::atomic<uint64_t> quickCalls_[COUNTED] = {};
   void runQuick(Thread& t, Stop& r, uint32_t seen);
   Thread* running_ = nullptr;

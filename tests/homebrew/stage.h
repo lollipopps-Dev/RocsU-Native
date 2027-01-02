@@ -33,6 +33,9 @@ static f32 wave(f32 t) {  /* a sine; t counts whole turns */
 
 static void show(void) { GX2CopyColorBufferToScanBuffer(color, 1); GX2CopyColorBufferToScanBuffer(color, 4); GX2SwapScanBuffers(); GX2Flush(); }
 
+#ifndef PACE
+#define PACE 1   /* how many pictures of the screen each of ours stays */
+#endif
 #ifdef SRGB
 #define SCREEN 0x41A  /* the TV and the GamePad get sRGB, so the plain picture must be changed */
 #else
@@ -47,7 +50,7 @@ static void begin(void) {
   GX2CalcTVSize(3, 0x1A, 2, &size, &more); if (size != W * H * 4 * 2) FAIL("TV size %u\n", size);
   GX2SetTVBuffer(get(size, 4096), size, 3, SCREEN, 2);
   GX2CalcDRCSize(1, 0x1A, 2, &size, &more); GX2SetDRCBuffer(get(size, 4096), size, 1, SCREEN, 2);
-  GX2SetTVScale(W, H); GX2SetDRCScale(W, H); GX2SetTVEnable(1); GX2SetDRCEnable(1); GX2SetSwapInterval(1);
+  GX2SetTVScale(W, H); GX2SetDRCScale(W, H); GX2SetTVEnable(1); GX2SetDRCEnable(1); GX2SetSwapInterval(PACE);
 
   surface(color, 0x1A, 2 | 1); surface(depth, 0x80E, 4);
   if (color[15] != W || color[8] != W * H * 4) FAIL("color size %u %u\n", color[15], color[8]);

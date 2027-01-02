@@ -71,6 +71,7 @@ void nothing(System&, Thread&) {}
 template <uint32_t V> void always(System&, Thread& t) { answer(t, V); }
 
 void flush(System& o) {
+  o.tellTouched();
   if (!o.gx2 || o.gx2->list.empty()) return;
   std::vector<uint32_t> list;
   list.swap(o.gx2->list);
@@ -95,6 +96,7 @@ void put(System& o, Thread& t, const uint32_t* words, size_t n) {
     for (size_t k = 0; k < n; k++, d.used += 4) o.w32(d.at + d.used, words[k]);
     return;
   }
+  o.tellTouched();
   o.gx2->list.insert(o.gx2->list.end(), words, words + n);
   if (o.gx2->list.size() > 1 << 16) flush(o);
 }
@@ -609,8 +611,20 @@ template <int SHIFT> void shaderNeeds(System& o, Thread& t) { answer(t, o.r32(ar
 void streamBuffer(System& o, Thread& t) {
   const uint32_t n = arg(t, 0), s = arg(t, 1);
   if (n > 3) return o.fail("a stream out buffer that does not exist");
-  set(o, t, VGT_STRMOUT_BUFFER_SIZE_0 + 4 * n, {o.r32(s) >> 2});
-  set(o, t, VGT_STRMOUT_BUFFER_BASE_0 + 4 * n, {o.r32(s + 4) >> 8});
+  const bool own = o.r32(s + 4);  // or a buffer that the library made
+  set(o, t, VGT_STRMOUT_BUFFER_SIZE_0 + 4 * n, {(own ? o.r32(s) : o.r32(s + 0x10) * o.r32(s + 0x14)) >> 2});
+  set(o, t, VGT_STRMOUT_BUFFER_BASE_0 + 4 * n, {o.r32(s + (own ? 4 : 0x18)) >> 8});
+}
+// How much is in the buffer already: starts again at 0, or goes on where it was. The program keeps that number. As in Cemu's GX2_Streamout.cpp.
+void streamFrom(System& o, Thread& t) {
+  const uint32_t n = arg(t, 0), s = arg(t, 1), how = arg(t, 2);
+  if (n > 3 || how > 1) return o.fail("a stream out buffer or a way of using it that does not exist");
+  put(o, t, {header(STRMOUT_BUFFER_UPDATE, 5), (how ? 0u : 2u) << 1 | n << 8, 0, 0, o.r32(s + 0x1C), 0});
+}
+void streamSave(System& o, Thread& t) {
+  const uint32_t n = arg(t, 0), s = arg(t, 1);
+  if (n > 3) return o.fail("a stream out buffer that does not exist");
+  put(o, t, {header(STRMOUT_BUFFER_UPDATE, 5), 1u | 3u << 1 | n << 8, o.r32(s + 0x1C), 0, 0, 0});
 }
 
 void setPixel(System& o, Thread& t) {
@@ -745,6 +759,7 @@ void drawDone(System& o, Thread& t) {
   Graphics& g = *o.gx2;
   auto [mine, first] = g.waiting.try_emplace(t.addr, 0);
   if (first) {
+    o.tellTouched();
     g.list.insert(g.list.end(), {header(OUR_FINISH, 1), g.strict ? 1u : 0u});
     flush(o);
     mine->second = g.submitted();
@@ -797,7 +812,7 @@ void countedPoints(System& o, Thread& t) {
     if (o.quickly() && o.gx2 && (o.gx2->promises || o.gx2->done(o.gx2->asked))) return o.later();  // programs ask again and again until it is there
     if (!o.gx2 || o.quickly()) return answer(t, 0);
     Graphics& g = *o.gx2;
-    if (g.done(g.asked)) { g.list.insert(g.list.end(), {header(OUR_COUNTS, 1), 0}); flush(o); g.asked = g.submitted(); }  // it may stand still until it has the answer
+    if (g.done(g.asked)) { o.tellTouched(); g.list.insert(g.list.end(), {header(OUR_COUNTS, 1), 0}); flush(o); g.asked = g.submitted(); }  // it may stand still until it has the answer
     if (const auto q = g.questions.find(from); q != g.questions.end() && q->second <= g.promised) return o.wait(t, 0, "the graphics chip", true, o.now() + SOON);  // it asks again, with the same question
     return answer(t, 0);
   }
@@ -994,7 +1009,7 @@ const System::Function GX2_FUNCTIONS[] = {
   {"GX2SetGeometryShader", setGeometry}, {"GX2SetGeometryTexture", setTexture<GEOMETRY_TEXTURES>}, {"GX2SetGeometrySampler", setSampler<GEOMETRY_SAMPLERS>}, {"GX2SetGeometrySamplerBorderColor", setBorder<GEOMETRY_BORDER_COLORS>}, {"GX2SetGeometryUniformBlock", uniformBlock<GEOMETRY_BLOCKS>},
   {"GX2CalcGeometryShaderInputRingBufferSize", ringSize}, {"GX2CalcGeometryShaderOutputRingBufferSize", ringSize}, {"GX2SetGeometryShaderInputRingBuffer", ring<SQ_ESGS_RING_BASE>}, {"GX2SetGeometryShaderOutputRingBuffer", ring<SQ_GSVS_RING_BASE>},
   {"GX2GetGeometryShaderGPRs", shaderNeeds<0>}, {"GX2GetGeometryShaderStackEntries", shaderNeeds<8>}, {"GX2GetPixelShaderGPRs", shaderNeeds<0>}, {"GX2GetPixelShaderStackEntries", shaderNeeds<8>}, {"GX2GetVertexShaderGPRs", shaderNeeds<0>}, {"GX2GetVertexShaderStackEntries", shaderNeeds<8>},
-  {"GX2SetComputeShader", setCompute}, {"GX2SetStreamOutEnable", [](System& o, Thread& t) { set(o, t, VGT_STRMOUT_EN, {arg(t, 0) & 1}); }}, {"GX2SetStreamOutBuffer", streamBuffer}, {"GX2SetStreamOutContext", nothing, true}, {"GX2SaveStreamOutContext", nothing, true},
+  {"GX2SetComputeShader", setCompute}, {"GX2SetStreamOutEnable", [](System& o, Thread& t) { set(o, t, VGT_STRMOUT_EN, {arg(t, 0) & 1}); }}, {"GX2SetStreamOutBuffer", streamBuffer}, {"GX2SetStreamOutContext", streamFrom}, {"GX2SaveStreamOutContext", streamSave},
   // Tessellation cuts triangles into smaller ones. Draws that use it have their own primitive types, and those are refused.
   {"GX2SetTessellation", [](System& o, Thread& t) { set(o, t, VGT_HOS_CNTL, {arg(t, 0) & 3}); }}, {"GX2SetMaxTessellationLevel", [](System& o, Thread& t) { set(o, t, VGT_HOS_MAX_TESS_LEVEL, {bits(real(t, 0))}); }}, {"GX2SetMinTessellationLevel", [](System& o, Thread& t) { set(o, t, VGT_HOS_MIN_TESS_LEVEL, {bits(real(t, 0))}); }},
   {"GX2SetEventCallback", onEvent}, {"GX2SubmitUserTimeStamp", userTime},
@@ -1015,10 +1030,22 @@ const System::Function GX2_FUNCTIONS[] = {
   {"GX2GetDisplayListWriteStatus", [](System& o, Thread& t) { if (ready(o)) answer(t, o.gx2->display[t.core].at ? 1 : 0); }},
   {nullptr, nullptr}};
 
-void System::touched(uint32_t address, uint64_t bytes) {  // it takes its turn between the drawings
+// Games say this thousands of times for one picture, so it works without the lock of the system functions. tellTouched, which has that lock, passes everything on
+// before the next command for the graphics chip. So it takes its turn between the drawings, also if another core draws.
+void System::touched(uint32_t address, uint64_t bytes) {
   if (!gx2 || !bytes) return;
-  gx2->list.insert(gx2->list.end(), {header(OUR_TOUCH, 2), address, uint32_t(std::min<uint64_t>(bytes, 0xFFFFFFFF))});
-  if (gx2->list.size() > 1 << 16) flush(*this);
+  const uint32_t size = uint32_t(std::min<uint64_t>(bytes, 0xFFFFFFFF));
+  std::lock_guard hold(touchLock_);
+  if (!touches_.empty()) if (auto& [at, had] = touches_.back(); address >= at && address - at <= had && uint64_t(address - at) + size <= 0xFFFFFFFF) { had = std::max(had, address - at + size); return; }  // goes on where the last one ended
+  touches_.push_back({address, size});
+  touchCount_.store(touches_.size(), std::memory_order_release);
+}
+void System::tellTouched() {
+  if (!gx2 || !touchCount_.load(std::memory_order_acquire)) return;
+  std::lock_guard hold(touchLock_);
+  for (const auto& [address, size] : touches_) gx2->list.insert(gx2->list.end(), {header(OUR_TOUCH, 2), address, size});
+  touches_.clear();
+  touchCount_.store(0, std::memory_order_relaxed);
 }
 const System::Function GRAPHICS_HELPERS[] = {{"rocsuSurfaceMemory", surfaceMemory}, {"rocsuBufferMemory", bufferMemory}, {nullptr, nullptr}};
 
@@ -1035,6 +1062,7 @@ uint64_t System::graphicsTime() const {
 void System::graphicsNews(bool all) {
   if (!gx2) return;
   Graphics& g = *gx2;
+  if (touchCount_.load(std::memory_order_relaxed) > 1 << 14) flush(*this);  // a program that loads for a long time without drawing
   auto tell = [&](uint32_t what) { if (g.events[what].function) callLater(g.events[what].function, {what, g.events[what].with, 0, 0}); };
   if (g.expects || g.events[0].function || g.events[1].function) {  // a display list may ask, too
     const bool done = g.done(g.submitted()) && g.list.empty();  // before we look

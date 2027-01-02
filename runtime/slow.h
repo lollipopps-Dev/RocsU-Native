@@ -2,6 +2,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdio>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -17,19 +18,22 @@ class SlowPictures {
   using News = uint32_t[NEWS];                        // how many since the start of the run
 
   // After every picture, from the thread that made it.
-  void done(const News& news) {
+  // more: hears after every picture if it was slow, and can say why.
+  void done(const News& news, const std::function<std::string(bool)>& more = {}) {
     Seen now;
     now.at = Timing::ticks();
     for (int l = 0; l < Timing::LANES; l++) for (int k = 0; k < WORKS; k++) now.spent[l][k] = Timing::spent[l][k].load(std::memory_order_relaxed);
     std::copy(news, news + NEWS, now.news);
     std::lock_guard hold(lock_);
+    const double since = last_.at ? Timing::milliseconds(now.at - last_.at) : 0;
+    const std::string extra = more ? more(since > SLOW && since < 3000) : "";
     if (last_.at) {
       const double ms = Timing::milliseconds(now.at - last_.at);
       if (ms < 3000) {  // more than that is a pause
         all_++;
         slow_ += ms > SLOW; verySlow_ += ms > VERY_SLOW;
         if (ms > SLOW && (worst_.size() < MOST || ms > worst_.back().ms)) {
-          worst_.push_back({ms, describe(last_, now)});
+          worst_.push_back({ms, describe(last_, now) + extra});
           std::sort(worst_.begin(), worst_.end(), [](const One& a, const One& b) { return a.ms > b.ms; });
           if (worst_.size() > MOST) worst_.pop_back();
         }

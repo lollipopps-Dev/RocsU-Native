@@ -11,6 +11,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "evaluate.h"
 #include "notes.h"
 #include "shader.h"
 #include "texture.h"
@@ -41,7 +42,7 @@ struct TextureUse {  // one picture that a shader reads
   uint32_t stage = 0, binding = 0;
   std::shared_ptr<const Texture> texture; // from the program's memory. Null: the program drew it itself, on `drawn`
   Target drawn;
-  struct Part { Target target; uint32_t level = 0, layer = 0, y = 0; uint64_t version = 0; };  // y: it begins this far below the top
+  struct Part { Target target; uint32_t level = 0, layer = 0, y = 0; uint64_t version = 0; std::shared_ptr<const std::vector<uint32_t>> words{}; };  // y: it begins this far below the top. words: its bytes are in other places now, see Gpu::sameBytes
   std::vector<Part> parts;                // with `texture`: the program drew these parts of it. The same number: nothing was drawn on it since then
   bool compares = false, srgb = false, list = false;  // for `drawn`. list: the shader wants a list of pictures, with only this one in it
   std::array<uint8_t, 4> order{0, 1, 2, 3};
@@ -145,7 +146,7 @@ class Gpu {
   std::function<void(const std::string&)> firstSkip;  // hears of everything once
   std::string skipped() const;
   std::string lastTextures() const { std::lock_guard hold(skippedLock_); return lastTextures_; }  // which ones a picture read, and how                        // the list. May be called by another thread
-  std::atomic<uint64_t> draws{0}, leftOut{0};
+  std::atomic<uint64_t> draws{0}, leftOut{0}, streams{0};  // streams: draws whose vertices went into the memory
 
  private:
   struct Answers { uint8_t* memory; std::atomic<uint32_t> missing{0}; };  // for counted points
@@ -166,6 +167,10 @@ class Gpu {
   std::string mesh(Draw& d, const std::vector<Input>& inputs, uint32_t count, bool indexed, uint32_t indices);
   std::string gather(Draw& d, const std::vector<Input>& inputs, uint32_t count, bool indexed, uint32_t indices, uint32_t& number);
   std::string shaders(Draw& d, VertexState& state);
+  std::string streamOut(uint32_t count, bool indexed, uint32_t indices);
+  uint32_t streamed_[4]{};  // how many bytes are in each of the buffers
+  struct Program;
+  std::string program(uint32_t start, const char* kind, Program*& out);
   std::string shader(uint32_t start, const char* kind, VertexState* vertex, PixelState* pixel, const Shader*& out);
   std::string texture(uint32_t stage, const Sampling& s, const Draw& d, TextureUse& out);
   struct Drawn { Target target; uint64_t memory = 0, version = 0, sample = 0; uint32_t touch = 0; };
@@ -179,6 +184,8 @@ class Gpu {
   // places: for every address of a part of it, which size and layer that is. about, read, empty (all points are the same): for reports
   std::string drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use, Kept& kept);
   void smoothed(Target& t);
+  std::shared_ptr<const std::vector<uint32_t>> sameBytes(const Target& t, const TextureInfo& i);
+  std::map<std::array<uint32_t, 8>, std::shared_ptr<const std::vector<uint32_t>>> sameBytes_;  // both pictures: width, height, bytes of a point; and their layout
 
   std::string load(const uint32_t* a, size_t n, uint32_t base);
   std::string copy(const uint32_t* a);
@@ -192,7 +199,7 @@ class Gpu {
   bool keeping_ = false;
   uint32_t indexType_ = 0, instances_ = 1;
   // Translated shaders. A program may put another shader in the same place, so the code itself is compared.
-  struct Program { std::vector<uint8_t> code; std::string name; uint32_t textures = 0; std::map<std::string, std::unique_ptr<Shader>> forms; std::map<std::string, std::string> errors; std::string last; const Shader* lastForm = nullptr; };  // last: most draws use the same form as the one before
+  struct Program { std::vector<uint8_t> code; std::string name; uint32_t textures = 0; std::map<std::string, std::unique_ptr<Shader>> forms; std::map<std::string, std::string> errors; std::string last; const Shader* lastForm = nullptr; std::unique_ptr<Evaluator> evaluator; };  // last: most draws use the same form as the one before
   std::map<std::string, Program> programs_;  // by fingerprint
   Notes notes_;
   std::unordered_map<std::string, std::string> remembered_;  // by the program's fingerprint and the key of the form: a packed Shader

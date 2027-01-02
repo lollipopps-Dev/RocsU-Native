@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include "../runtime/gfx/evaluate.h"
 #include "../runtime/gfx/registers.h"
 #include "../runtime/gfx/vulkan.h"
 #include "check.h"
@@ -65,6 +66,7 @@ struct Asm {
   void lookClause() { clauses.push_back(list.size()); list.push_back(uint32_t(from / 2)); list.push_back((looks - 1) << 10 | 1 << 23 | 1u << 31); from = code.size(); looks = 0; }
   void step(uint32_t op, uint32_t pop = 0) { list.push_back(0); list.push_back(pop | op << 23 | 1u << 31); }
   void output(uint32_t type, uint32_t base, uint32_t reg, bool end, uint32_t order = 0x688, uint32_t count = 1) { list.push_back(base | type << 13 | reg << 15 | 3u << 30); list.push_back(order | (count - 1) << 17 | uint32_t(end) << 21 | 0x28 << 23 | 1u << 31); }
+  void write(uint32_t buffer, uint32_t at, uint32_t reg, uint32_t mask, bool end) { list.push_back(at | reg << 15); list.push_back(3 | mask << 12 | uint32_t(end) << 21 | (0x20 + buffer) << 23 | 1u << 31); }
   std::vector<uint32_t> finish() {
     std::vector<uint32_t> all = list;
     for (size_t c : clauses) all[c] += uint32_t(list.size() / 2);

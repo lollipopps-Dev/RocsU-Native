@@ -1,5 +1,6 @@
 #include "../../core/timing.h"
 #include "vulkan.h"
+#include "steps.inc"
 #include <atomic>
 #include <bit>
 #include <dlfcn.h>
@@ -23,14 +24,15 @@
 
 // Every Vulkan function we use, loaded by name, so the program also starts on a machine without Vulkan.
 #define INSTANCE_FUNCTIONS(F) F(DestroyInstance) F(EnumeratePhysicalDevices) F(GetPhysicalDeviceProperties) F(GetPhysicalDeviceProperties2) F(GetPhysicalDeviceFeatures2) F(GetPhysicalDeviceMemoryProperties) \
-  F(GetPhysicalDeviceQueueFamilyProperties) F(GetPhysicalDeviceFormatProperties) F(CreateDevice) F(GetDeviceProcAddr)
+  F(GetPhysicalDeviceQueueFamilyProperties) F(GetPhysicalDeviceFormatProperties) F(CreateDevice) F(GetDeviceProcAddr) F(EnumerateDeviceExtensionProperties)
 #define DEVICE_FUNCTIONS(F) F(DestroyDevice) F(GetDeviceQueue) F(DeviceWaitIdle) F(CreateCommandPool) F(DestroyCommandPool) F(AllocateCommandBuffers) F(ResetCommandBuffer) F(BeginCommandBuffer) F(EndCommandBuffer) \
   F(CreateFence) F(DestroyFence) F(WaitForFences) F(ResetFences) F(CreateSemaphore) F(DestroySemaphore) F(QueueSubmit) F(CreateBuffer) F(DestroyBuffer) F(GetBufferMemoryRequirements) F(BindBufferMemory) \
   F(CreateImage) F(DestroyImage) F(GetImageMemoryRequirements) F(BindImageMemory) F(CreateImageView) F(DestroyImageView) F(AllocateMemory) F(FreeMemory) F(MapMemory) F(CreateShaderModule) F(DestroyShaderModule) \
   F(CreatePipelineLayout) F(DestroyPipelineLayout) F(CreateGraphicsPipelines) F(DestroyPipeline) F(CmdPipelineBarrier) F(CmdClearColorImage) F(CmdClearDepthStencilImage) F(CmdBlitImage) F(CmdCopyImage) F(CmdCopyImageToBuffer) F(CmdCopyBufferToImage) F(CreateSampler) F(DestroySampler) \
   F(CmdBeginRendering) F(CmdEndRendering) F(CmdBindPipeline) F(CmdSetViewport) F(CmdSetScissor) F(CmdSetBlendConstants) F(CmdSetDepthBias) F(CmdSetStencilReference) F(CmdSetStencilCompareMask) F(CmdSetStencilWriteMask) F(CmdPushConstants) F(CmdBindVertexBuffers) F(CmdBindIndexBuffer) \
-  F(CreateDescriptorSetLayout) F(DestroyDescriptorSetLayout) F(CreateDescriptorPool) F(DestroyDescriptorPool) F(ResetDescriptorPool) F(AllocateDescriptorSets) F(UpdateDescriptorSets) F(CmdBindDescriptorSets) F(CmdDraw) F(CmdDrawIndexed) F(CreateQueryPool) F(DestroyQueryPool) F(CmdResetQueryPool) F(CmdBeginQuery) F(CmdEndQuery) F(CmdWriteTimestamp) F(GetQueryPoolResults) F(GetFenceStatus) F(CreatePipelineCache) F(DestroyPipelineCache) F(GetPipelineCacheData)
+  F(CreateDescriptorSetLayout) F(DestroyDescriptorSetLayout) F(CreateDescriptorPool) F(DestroyDescriptorPool) F(ResetDescriptorPool) F(AllocateDescriptorSets) F(UpdateDescriptorSets) F(CmdBindDescriptorSets) F(CmdDraw) F(CmdDrawIndexed) F(CreateComputePipelines) F(CmdFillBuffer) F(CmdDispatch) F(CreateQueryPool) F(DestroyQueryPool) F(CmdResetQueryPool) F(CmdBeginQuery) F(CmdEndQuery) F(CmdWriteTimestamp) F(GetQueryPoolResults) F(GetFenceStatus) F(CreatePipelineCache) F(DestroyPipelineCache) F(GetPipelineCacheData)
 #define WINDOW_FUNCTIONS(F) F(CreateSwapchainKHR) F(DestroySwapchainKHR) F(GetSwapchainImagesKHR) F(AcquireNextImageKHR) F(QueuePresentKHR)
+#define TIMING_FUNCTIONS(F) F(GetRefreshCycleDurationGOOGLE) F(GetPastPresentationTimingGOOGLE)
 #define SURFACE_FUNCTIONS(F) F(DestroySurfaceKHR) F(GetPhysicalDeviceSurfaceSupportKHR) F(GetPhysicalDeviceSurfaceCapabilitiesKHR) F(GetPhysicalDeviceSurfaceFormatsKHR)
 
 namespace rocsu::gfx {
@@ -40,7 +42,7 @@ namespace {
 #define DECLARE(f) PFN_vk##f f = nullptr;
 struct Functions {
   PFN_vkGetInstanceProcAddr GetInstanceProcAddr = nullptr;
-  INSTANCE_FUNCTIONS(DECLARE) DEVICE_FUNCTIONS(DECLARE) WINDOW_FUNCTIONS(DECLARE) SURFACE_FUNCTIONS(DECLARE)
+  INSTANCE_FUNCTIONS(DECLARE) DEVICE_FUNCTIONS(DECLARE) WINDOW_FUNCTIONS(DECLARE) SURFACE_FUNCTIONS(DECLARE) TIMING_FUNCTIONS(DECLARE)
 };
 
 struct Memory { VkDeviceMemory memory = VK_NULL_HANDLE; void* at = nullptr; uint32_t kind = 0; VkDeviceSize size = 0; };
@@ -211,7 +213,37 @@ class Vulkan final : public VulkanRenderer {
   std::string sampler(const Sampler& s, bool whole, VkSampler& out);
   std::string makeSwapchain();
   void destroySwapchain();
-  std::string present();
+  std::string present(Image& picture, uint64_t when = 0);
+  // Our own small programs for the chip (runtime/gfx/steps).
+  enum Small { Match, Between, Reorder, SMALL };
+  std::string runSmall(Small which, const std::array<VkDescriptorImageInfo, 4>& images, const std::array<VkDescriptorBufferInfo, 3>& buffers, const void* numbers, uint32_t size, uint32_t x, uint32_t y);
+  void afterSmall(VkPipelineStageFlags next, VkAccessFlags reads, VkPipelineStageFlags before = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VkAccessFlags writes = VK_ACCESS_SHADER_WRITE_BIT);
+  VkPipeline small_[SMALL]{};
+  VkPipelineLayout smallLayout_ = VK_NULL_HANDLE;
+  VkDescriptorSetLayout smallSet_ = VK_NULL_HANDLE;
+  std::map<std::shared_ptr<const std::vector<uint32_t>>, Buffer> tables_;  // see Gpu::sameBytes
+  std::string moveBytes(Image& from, Image& to, const std::shared_ptr<const std::vector<uint32_t>>& words);
+  // Smooth motion: a game that draws 30 pictures in a second gets another one between each two of them.
+  std::string makeStorage(uint32_t width, uint32_t height, VkFormat format, uint32_t levels, VkImageUsageFlags use, Image& out);
+  std::string takePast(Image& now);                 // remembers this picture, with smaller copies of it
+  std::string makeMiddle();                         // from the last two of them
+  std::string middle(const std::vector<uint8_t>& before, const std::vector<uint8_t>& after, uint32_t width, uint32_t height, std::vector<uint8_t>& out) override;
+  std::string takeOut(Image& i, std::vector<uint8_t>& rgba);
+  void smooth(bool on) override { smooth_ = on; }
+  std::atomic<bool> smooth_{false};
+  static constexpr uint32_t FINEST = 2;             // ways are searched down to this copy: a quarter of the width
+  Image past_[2], ways_[8], middle_;
+  Buffer sum_;
+  VkSampler plainSampler_ = VK_NULL_HANDLE;
+  uint32_t pastCount_ = 0;                          // how many pictures were taken one after the other
+  uint32_t slowSwaps_ = 0;                          // and how many of them came as slowly as 30 in a second
+  uint64_t lastSwap_ = 0;
+  double usualSwap_ = 0;                            // nanoseconds from one to the next, about
+  // When a picture should be seen. Only with VK_GOOGLE_display_timing, which Android has, and a screen that is faster than 60 pictures in a second.
+  bool timing_ = false;
+  uint64_t cycle_ = 0, seenAt_ = 0, nextAt_ = 0;    // nanoseconds: how long the screen shows a picture, when it showed one, and when the next one of ours is due
+  uint32_t presents_ = 0;
+  uint64_t due(uint64_t step);
 
   Functions vk;
   void* library_ = nullptr;
@@ -395,7 +427,15 @@ std::string Vulkan::start(const VulkanOptions& options) {
   VkPhysicalDeviceVulkan12Features want12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
   want12.samplerMirrorClampToEdge = mirrorsOnce_;
   want.pNext = &want12;
-  const char* swapchain = "VK_KHR_swapchain";
+  std::vector<const char*> with;
+  if (surface_) {
+    with.push_back("VK_KHR_swapchain");
+    vk.EnumerateDeviceExtensionProperties(chip_, nullptr, &n, nullptr);
+    std::vector<VkExtensionProperties> has(n);
+    vk.EnumerateDeviceExtensionProperties(chip_, nullptr, &n, has.data());
+    for (const auto& e : has) timing_ |= !strcmp(e.extensionName, "VK_GOOGLE_display_timing");
+    if (timing_) with.push_back("VK_GOOGLE_display_timing");
+  }
   VkDeviceCreateInfo device{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &want};
   device.queueCreateInfoCount = 1; device.pQueueCreateInfos = &queue;
   VkPhysicalDeviceFeatures basic{};
@@ -405,11 +445,12 @@ std::string Vulkan::start(const VulkanOptions& options) {
   basic.largePoints = largePoints_; basic.occlusionQueryPrecise = exactCounts_;
   basic.samplerAnisotropy = slantedLimit_ > 1;
   device.pEnabledFeatures = &basic;
-  if (surface_) device.enabledExtensionCount = 1, device.ppEnabledExtensionNames = &swapchain;
+  device.enabledExtensionCount = uint32_t(with.size()); device.ppEnabledExtensionNames = with.data();
   TRY(check(vk.CreateDevice(chip_, &device, nullptr, &device_), "starting the graphics chip"));
 #define LOAD_DEVICE(f) if (!(vk.f = reinterpret_cast<PFN_vk##f>(vk.GetDeviceProcAddr(device_, "vk" #f)))) return "Vulkan has no vk" #f;
   DEVICE_FUNCTIONS(LOAD_DEVICE)
   if (surface_) { WINDOW_FUNCTIONS(LOAD_DEVICE) }
+  if (timing_) { TIMING_FUNCTIONS(LOAD_DEVICE) }
   vk.GetDeviceQueue(device_, family_, 0, &queue_);
 
   VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, family_};
@@ -435,7 +476,7 @@ std::string Vulkan::start(const VulkanOptions& options) {
   openKept();
   later_ = options.later; slowly_ = options.slowly; fewMixes_ = options.fewMixes;
   if (later_ && !keep_.empty()) remember();
-  if (later_) for (int k = 0; k < 4; k++) helpers_.emplace_back([this, k] { prepareLater(k < 3); });  // one of them only before the program starts: then it needs the cores
+  if (later_) for (int k = 0; k < 4; k++) helpers_.emplace_back([this, k] { prepareLater(k < 3); });  // one of them does the remembered ones only before the program starts: then it needs the cores
   return "";
 }
 
@@ -486,6 +527,14 @@ Vulkan::~Vulkan() {
     for (auto& [address, i] : pictures_) destroy(i);
     for (auto& [id, i] : textures_) destroy(i);
     for (auto& [key, x] : samplers_) vk.DestroySampler(device_, x, nullptr);
+    for (Image* i : {&past_[0], &past_[1], &middle_}) destroy(*i);
+    for (Image& i : ways_) destroy(i);
+    destroy(sum_);
+    for (auto& [words, b] : tables_) destroy(b);
+    for (VkPipeline p : small_) vk.DestroyPipeline(device_, p, nullptr);
+    vk.DestroyPipelineLayout(device_, smallLayout_, nullptr);
+    vk.DestroyDescriptorSetLayout(device_, smallSet_, nullptr);
+    vk.DestroySampler(device_, plainSampler_, nullptr);
     destroy(tv_); destroy(gamepad_); destroy(between_[0]); destroy(between_[1]);
     for (auto& [key, p] : pipelines_) vk.DestroyPipeline(device_, p.pipeline, nullptr);
     vk.DestroyPipelineCache(device_, kept_, nullptr);
@@ -819,7 +868,7 @@ std::string Vulkan::upload(const void* data, size_t size, VkBuffer& buffer, VkDe
   auto b = std::find_if(all.begin(), all.end(), [&](const Buffer& x) { return x.used + size <= x.size; });
   if (b == all.end()) {
     Buffer fresh;
-    TRY(makeBuffer(std::max<VkDeviceSize>(4 << 20, size), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, fresh));
+    TRY(makeBuffer(std::max<VkDeviceSize>(4 << 20, size), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, fresh));
     all.push_back(fresh);
     b = all.end() - 1;
   }
@@ -862,9 +911,9 @@ std::string Vulkan::setLayout(uint32_t stage, const Shader& s, VkDescriptorSetLa
 std::string Vulkan::roomForSet(std::vector<VkDescriptorPool>& pools, size_t& pool, VkDescriptorSetLayout layout, VkDescriptorSet& out) {
   for (int k = 0;; k++) {
     if (pool == pools.size()) {
-      const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4096}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4096}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096}};
+      const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4096}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4096}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 64}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 192}};
       VkDescriptorPoolCreateInfo p{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-      p.maxSets = 1024; p.poolSizeCount = 3; p.pPoolSizes = sizes;
+      p.maxSets = 1024; p.poolSizeCount = uint32_t(std::size(sizes)); p.pPoolSizes = sizes;
       VkDescriptorPool fresh;
       TRY(check(vk.CreateDescriptorPool(device_, &p, nullptr, &fresh), "making a descriptor pool"));
       pools.push_back(fresh);
@@ -1054,6 +1103,23 @@ std::string Vulkan::copyPart(const Image& i, const VkImageSubresourceLayers& fro
   }
   return "";
 }
+std::string Vulkan::moveBytes(Image& from, Image& to, const std::shared_ptr<const std::vector<uint32_t>>& words) {
+  const VkDeviceSize size = 4 * words->size();
+  Buffer& table = tables_[words];
+  if (!table.buffer) { TRY(makeBuffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, table)); memcpy(table.memory.at, words->data(), size); }
+  VkBuffer a, b;
+  VkDeviceSize atA, atB;
+  TRY(upload(nullptr, size, a, atA));
+  TRY(upload(nullptr, size, b, atB));
+  const VkBufferImageCopy out{atA, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, {from.width, from.height, 1}}, in{atB, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, {to.width, to.height, 1}};
+  vk.CmdCopyImageToBuffer(commands(), from.image, from.layout, a, 1, &out);
+  afterSmall(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+  const uint32_t n = uint32_t(words->size()), row = 65536 / 64;
+  TRY(runSmall(Reorder, {}, {{{a, atA, size}, {b, atB, size}, {table.buffer, 0, size}}}, &n, 4, std::min(row, (n + 63) / 64), (n + 65535) / 65536));
+  afterSmall(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+  vk.CmdCopyBufferToImage(commands(), b, to.image, to.layout, 1, &in);
+  return "";
+}
 std::string Vulkan::putTogether(const TextureUse& u, Image& all) {
   for (const TextureUse::Part& p : u.parts) {
     uint64_t& has = all.parts[p.level | p.layer << 4 | p.y << 17];
@@ -1067,7 +1133,7 @@ std::string Vulkan::putTogether(const TextureUse& u, Image& all) {
     const VkImageSubresourceLayers from{depth ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT) : i->aspect, 0, 0, 1}, into{all.aspect, p.level, solid ? 0 : p.layer, 1};
     const VkOffset3D at{0, int32_t(p.y), solid ? int32_t(p.layer) : 0};
     const VkExtent3D size{i->width, i->height, 1};
-    TRY(copyPart(*i, from, all, into, at, size));
+    if (p.words) TRY(moveBytes(*i, all, p.words)); else TRY(copyPart(*i, from, all, into, at, size));
     to(*i, depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);  // the same draw may also read it directly
     has = p.version;
   }
@@ -1246,7 +1312,7 @@ std::string Vulkan::pipeline(const Draw& d, Way*& out) {
   if (!later_) { prepareNow(d, p); return ""; }
   Order o(&p, d, *d.vertexShader, *d.pixelShader);
   { std::lock_guard hold(ordering_); orders_.push_front(std::move(o)); }  // before the remembered ones: this is needed now
-  ordered_.notify_one();
+  ordered_.notify_all();  // not every helper takes every order
   return "";
 }
 void Vulkan::prepareNow(const Draw& d, Way& p) {
@@ -1265,15 +1331,14 @@ void Vulkan::prepareNow(const Draw& d, Way& p) {
 void Vulkan::prepareLater(bool always) {
 #if defined(__linux__)
   pthread_setname_np(pthread_self(), "preparing");  // for reports of a crash
-  bool gentle = false;
+  auto gentle = [is = false](bool wanted) mutable { if (is != wanted) setpriority(PRIO_PROCESS, 0, wanted ? 5 : 0), is = wanted; };  // on Linux this is only about this thread
 #endif
   for (;;) {
     std::unique_lock hold(ordering_);
-    ordered_.wait(hold, [this] { return stop_ || !orders_.empty(); });
+    ordered_.wait(hold, [&] { return stop_ || (!orders_.empty() && (always || !started || !orders_.front().way->remembered)); });
     if (stop_) return;
-    if (!always && started) return hold.unlock(), ordered_.notify_one();
 #if defined(__linux__)
-    if (started && !gentle) setpriority(PRIO_PROCESS, 0, 5), gentle = true;  // on Linux this is only about this thread. The threads that draw go first now
+    gentle(started && orders_.front().way->remembered);  // the threads that draw go first, but not if a thing is missing in the picture until this is done
 #endif
     Order o = std::move(orders_.front());
     orders_.pop_front();
@@ -1585,6 +1650,7 @@ void Vulkan::destroySwapchain() {
   for (VkSemaphore s : rendered_) vk.DestroySemaphore(device_, s, nullptr);
   rendered_.clear();
   windowImages_.clear();
+  cycle_ = seenAt_ = 0;
 }
 std::string Vulkan::makeSwapchain() {
   vk.DeviceWaitIdle(device_);
@@ -1604,7 +1670,7 @@ std::string Vulkan::makeSwapchain() {
   if (!windowSize_.width || !windowSize_.height) return "";
   VkSwapchainCreateInfoKHR s{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
   s.surface = surface_;
-  s.minImageCount = std::max(3u, can.minImageCount);
+  s.minImageCount = std::max(smooth_ ? 4u : 3u, can.minImageCount);  // smooth motion gives two at a time
   if (can.maxImageCount) s.minImageCount = std::min(s.minImageCount, can.maxImageCount);
   s.imageFormat = format.format; s.imageColorSpace = format.colorSpace;
   s.imageExtent = windowSize_;
@@ -1626,10 +1692,10 @@ std::string Vulkan::makeSwapchain() {
   }
   return "";
 }
-std::string Vulkan::present() {
+std::string Vulkan::present(Image& picture, uint64_t when) {
   const Doing doing(Work::Chip);
   std::lock_guard hold(queueLock_);
-  if (!surface_ || !tv_.image) return finish();
+  if (!surface_ || !picture.image) return finish();
   uint32_t n = 0;
   VkSemaphore acquired = VK_NULL_HANDLE;
   VkResult r = VK_ERROR_OUT_OF_DATE_KHR;
@@ -1656,26 +1722,29 @@ std::string Vulkan::present() {
   barrier(window, all.aspectMask, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
   vk.CmdClearColorImage(commands(), window, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
   barrier(window, all.aspectMask, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-  to(tv_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+  to(picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
   uint32_t w = windowSize_.width, h = windowSize_.height, cutX = 0, cutY = 0;
-  const bool wide = uint64_t(w) * tv_.height > uint64_t(h) * tv_.width;  // the window is wider than the picture
+  const bool wide = uint64_t(w) * picture.height > uint64_t(h) * picture.width;  // the window is wider than the picture
   const Shape shape = shape_;
   if (shape == Shape::Whole) {  // as large as fits, in the right shape
-    if (wide) w = std::max<uint32_t>(1, uint64_t(h) * tv_.width / tv_.height);
-    else h = std::max<uint32_t>(1, uint64_t(w) * tv_.height / tv_.width);
+    if (wide) w = std::max<uint32_t>(1, uint64_t(h) * picture.width / picture.height);
+    else h = std::max<uint32_t>(1, uint64_t(w) * picture.height / picture.width);
   } else if (shape == Shape::Filled) {
-    if (wide) cutY = uint32_t((tv_.height - uint64_t(tv_.width) * h / w) / 2);
-    else cutX = uint32_t((tv_.width - uint64_t(tv_.height) * w / h) / 2);
+    if (wide) cutY = uint32_t((picture.height - uint64_t(picture.width) * h / w) / 2);
+    else cutX = uint32_t((picture.width - uint64_t(picture.height) * w / h) / 2);
   }
-  VkImageBlit b = whole(tv_.width, tv_.height, {int32_t(windowSize_.width - w) / 2, int32_t(windowSize_.height - h) / 2}, w, h);
+  VkImageBlit b = whole(picture.width, picture.height, {int32_t(windowSize_.width - w) / 2, int32_t(windowSize_.height - h) / 2}, w, h);
   b.srcOffsets[0].x += int32_t(cutX); b.srcOffsets[0].y += int32_t(cutY);
   b.srcOffsets[1].x -= int32_t(cutX); b.srcOffsets[1].y -= int32_t(cutY);
-  vk.CmdBlitImage(commands(), tv_.image, tv_.layout, window, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, sharp_ ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+  vk.CmdBlitImage(commands(), picture.image, picture.layout, window, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, sharp_ ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
   barrier(window, all.aspectMask, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
   TRY(submit(acquired, rendered_[n]));
   VkPresentInfoKHR p{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
   p.waitSemaphoreCount = 1; p.pWaitSemaphores = &rendered_[n];
   p.swapchainCount = 1; p.pSwapchains = &swapchain_; p.pImageIndices = &n;
+  const VkPresentTimeGOOGLE at{++presents_, when};
+  const VkPresentTimesInfoGOOGLE times{VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, nullptr, 1, &at};
+  if (timing_) p.pNext = &times;
   r = vk.QueuePresentKHR(queue_, &p);
   bool again = r == VK_ERROR_OUT_OF_DATE_KHR;
   if (r == VK_SUBOPTIMAL_KHR) {  // Android also says this when it only has to turn the picture. Only a new size matters
@@ -1689,9 +1758,212 @@ std::string Vulkan::present() {
   return check(r, "showing a picture");
 }
 
+// --- smooth motion ---------------------------------------------------------------------------------
+
+std::string Vulkan::runSmall(Small which, const std::array<VkDescriptorImageInfo, 4>& images, const std::array<VkDescriptorBufferInfo, 3>& buffers, const void* numbers, uint32_t size, uint32_t x, uint32_t y) {
+  if (!smallSet_) {
+    VkDescriptorSetLayoutBinding all[7];
+    for (uint32_t k = 0; k < 7; k++) all[k] = {k, k < 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : k == 3 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo i{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    i.bindingCount = 7; i.pBindings = all;
+    TRY(check(vk.CreateDescriptorSetLayout(device_, &i, nullptr, &smallSet_), "describing what a step reads"));
+    const VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, 32};
+    VkPipelineLayoutCreateInfo l{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    l.setLayoutCount = 1; l.pSetLayouts = &smallSet_; l.pushConstantRangeCount = 1; l.pPushConstantRanges = &range;
+    TRY(check(vk.CreatePipelineLayout(device_, &l, nullptr, &smallLayout_), "making a pipeline layout"));
+  }
+  if (!small_[which]) {
+    static constexpr struct { const uint32_t* code; size_t size; } CODE[] = {{MATCH, sizeof MATCH}, {BETWEEN, sizeof BETWEEN}, {REORDER, sizeof REORDER}};
+    VkShaderModuleCreateInfo m{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    m.codeSize = CODE[which].size; m.pCode = CODE[which].code;
+    VkShaderModule module;
+    TRY(check(vk.CreateShaderModule(device_, &m, nullptr, &module), "loading a step"));
+    VkComputePipelineCreateInfo c{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    c.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, module, "main", nullptr};
+    c.layout = smallLayout_;
+    const VkResult r = vk.CreateComputePipelines(device_, kept_, 1, &c, nullptr, &small_[which]);
+    vk.DestroyShaderModule(device_, module, nullptr);
+    TRY(check(r, "preparing a step"));
+  }
+  Frame& f = frames_[frame_];
+  VkDescriptorSet set;
+  TRY(roomForSet(f.pools, f.pool, smallSet_, set));
+  VkWriteDescriptorSet writes[7];
+  uint32_t n = 0;
+  for (uint32_t k = 0; k < 4; k++) if (images[k].imageView) {
+    writes[n] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, k, 0, 1, k < 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &images[k], nullptr, nullptr};
+    n++;
+  }
+  for (uint32_t k = 0; k < 3; k++) if (buffers[k].buffer) writes[n++] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 4 + k, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &buffers[k], nullptr};
+  vk.UpdateDescriptorSets(device_, n, writes, 0, nullptr);
+  vk.CmdBindPipeline(commands(), VK_PIPELINE_BIND_POINT_COMPUTE, small_[which]);
+  vk.CmdBindDescriptorSets(commands(), VK_PIPELINE_BIND_POINT_COMPUTE, smallLayout_, 0, 1, &set, 0, nullptr);
+  vk.CmdPushConstants(commands(), smallLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, size, numbers);
+  vk.CmdDispatch(commands(), x, y, 1);
+  return "";
+}
+void Vulkan::afterSmall(VkPipelineStageFlags next, VkAccessFlags reads, VkPipelineStageFlags before, VkAccessFlags writes) {
+  const VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, writes, reads};
+  vk.CmdPipelineBarrier(commands(), before, next, 0, 1, &b, 0, nullptr, 0, nullptr);
+}
+std::string Vulkan::makeStorage(uint32_t width, uint32_t height, VkFormat format, uint32_t levels, VkImageUsageFlags use, Image& out) {
+  if (out.image) frames_[frame_].old.push_back(out);
+  out = {};
+  out.width = width; out.height = height; out.format = format; out.levels = levels; out.aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+  VkImageCreateInfo i{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  i.imageType = VK_IMAGE_TYPE_2D; i.format = format; i.extent = {width, height, 1}; i.mipLevels = levels; i.arrayLayers = 1;
+  i.samples = VK_SAMPLE_COUNT_1_BIT; i.tiling = VK_IMAGE_TILING_OPTIMAL; i.usage = use;
+  TRY(check(vk.CreateImage(device_, &i, nullptr, &out.image), "making a picture for smooth motion"));
+  VkMemoryRequirements need;
+  vk.GetImageMemoryRequirements(device_, out.image, &need);
+  TRY(allocate(need, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, out.memory));
+  TRY(check(vk.BindImageMemory(device_, out.image, out.memory.memory, 0), "placing a picture"));
+  VkImageViewCreateInfo v{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  v.image = out.image; v.viewType = VK_IMAGE_VIEW_TYPE_2D; v.format = format;
+  v.subresourceRange = {out.aspect, 0, levels, 0, 1};
+  return check(vk.CreateImageView(device_, &v, nullptr, &out.view), "looking at a picture");
+}
+std::string Vulkan::takePast(Image& now) {
+  endRendering();
+  const uint32_t levels = std::clamp<uint32_t>(uint32_t(std::bit_width(std::min(now.width, now.height))) - 4, FINEST + 1, uint32_t(std::size(ways_)));  // the smallest one has 8 to 16 rows
+  Image& p = past_[pastCount_ % 2];
+  if (now.width < 64 || now.height < 64) { pastCount_ = 0; return ""; }
+  if (!p.image || p.width != now.width || p.height != now.height) {
+    pastCount_ = 0;
+    for (Image& i : past_) TRY(makeStorage(now.width, now.height, VK_FORMAT_R8G8B8A8_UNORM, levels, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, i));
+    return takePast(now);
+  }
+  to(now, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+  p.layout = VK_IMAGE_LAYOUT_UNDEFINED;  // what was in it may go
+  to(p, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+  const VkImageCopy same{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, {p.width, p.height, 1}};
+  vk.CmdCopyImage(commands(), now.image, now.layout, p.image, p.layout, 1, &same);
+  const auto turn = [&](uint32_t level, VkImageLayout from, VkImageLayout into, VkPipelineStageFlags next, VkAccessFlags reads) {
+    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, from == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL ? VkAccessFlags(VK_ACCESS_TRANSFER_WRITE_BIT) : 0, reads, from, into, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, p.image, {VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0, 1}};
+    vk.CmdPipelineBarrier(commands(), VK_PIPELINE_STAGE_TRANSFER_BIT, next, 0, 0, nullptr, 0, nullptr, 1, &b);
+  };
+  for (uint32_t n = 0; n + 1 < levels; n++) {
+    turn(n, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    VkImageBlit b = whole(std::max(1u, p.width >> n), std::max(1u, p.height >> n), {0, 0}, std::max(1u, p.width >> (n + 1)), std::max(1u, p.height >> (n + 1)));
+    b.srcSubresource.mipLevel = n; b.dstSubresource.mipLevel = n + 1;
+    vk.CmdBlitImage(commands(), p.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, p.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+    turn(n, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+  }
+  turn(levels - 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+  p.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; p.readers = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+  pastCount_++;
+  return "";
+}
+std::string Vulkan::makeMiddle() {
+  const Image &after = past_[(pastCount_ + 1) % 2], &before = past_[pastCount_ % 2];
+  const uint32_t w = after.width, h = after.height, levels = after.levels;
+  if (!plainSampler_) {
+    VkSamplerCreateInfo i{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    i.magFilter = i.minFilter = VK_FILTER_LINEAR; i.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR; i.maxLod = VK_LOD_CLAMP_NONE;
+    i.addressModeU = i.addressModeV = i.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    TRY(check(vk.CreateSampler(device_, &i, nullptr, &plainSampler_), "making a way of reading pictures"));
+    TRY(makeBuffer(8, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, sum_));
+  }
+  if (middle_.width != w || middle_.height != h) {
+    TRY(makeStorage(w, h, VK_FORMAT_R8G8B8A8_UNORM, 1, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, middle_));
+    for (uint32_t n = FINEST; n < levels; n++) {
+      const uint32_t block = 2u << n;
+      TRY(makeStorage((w + block - 1) / block, (h + block - 1) / block, VK_FORMAT_R16G16B16A16_SFLOAT, 1, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, ways_[n]));
+      to(ways_[n], VK_IMAGE_LAYOUT_GENERAL);
+    }
+  }
+  const VkMemoryBarrier sum{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT};
+  vk.CmdPipelineBarrier(commands(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &sum, 0, nullptr, 0, nullptr);
+  vk.CmdFillBuffer(commands(), sum_.buffer, 0, 8, 0);
+  const VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
+  vk.CmdPipelineBarrier(commands(), VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &ready, 0, nullptr, 0, nullptr);
+  const auto look = [&](const Image& i) { return VkDescriptorImageInfo{plainSampler_, i.view, i.layout}; };
+  const VkDescriptorBufferInfo numbers{sum_.buffer, 0, 8};
+  for (uint32_t n = levels; n-- > FINEST;) {
+    const struct { float w, h, level; uint32_t first, last; } push{float(w), float(h), float(n), n + 1 == levels, n == FINEST};
+    TRY(runSmall(Match, {look(before), look(after), look(ways_[n + 1 == levels ? n : n + 1]), {VK_NULL_HANDLE, ways_[n].view, VK_IMAGE_LAYOUT_GENERAL}}, {numbers}, &push, sizeof push, (ways_[n].width + 7) / 8, (ways_[n].height + 7) / 8));
+    afterSmall(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+  }
+  middle_.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+  to(middle_, VK_IMAGE_LAYOUT_GENERAL);
+  const struct { float w, h, block; } push{float(w), float(h), float(2u << FINEST)};
+  return runSmall(Between, {look(before), look(after), look(ways_[FINEST]), {VK_NULL_HANDLE, middle_.view, VK_IMAGE_LAYOUT_GENERAL}}, {numbers}, &push, sizeof push, (w + 7) / 8, (h + 7) / 8);
+}
+std::string Vulkan::takeOut(Image& i, std::vector<uint8_t>& rgba) {
+  endRendering();
+  Buffer b;
+  struct Clean { Vulkan& v; Buffer& b; ~Clean() { v.destroy(b); } } clean{*this, b};
+  TRY(makeBuffer(VkDeviceSize(4) * i.width * i.height, VK_BUFFER_USAGE_TRANSFER_DST_BIT, b));
+  to(i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+  VkBufferImageCopy c{};
+  c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  c.imageExtent = {i.width, i.height, 1};
+  vk.CmdCopyImageToBuffer(commands(), i.image, i.layout, b.buffer, 1, &c);
+  VkMemoryBarrier seen{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
+  vk.CmdPipelineBarrier(commands(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &seen, 0, nullptr, 0, nullptr);
+  Frame& f = frames_[frame_];
+  TRY(finish());
+  TRY(waitFor(f));
+  const uint8_t* p = static_cast<const uint8_t*>(b.memory.at);
+  rgba.assign(p, p + size_t(4) * i.width * i.height);
+  return "";
+}
+std::string Vulkan::middle(const std::vector<uint8_t>& before, const std::vector<uint8_t>& after, uint32_t width, uint32_t height, std::vector<uint8_t>& out) {
+  TRY(begin());
+  pastCount_ = 0;
+  Image i;
+  TRY(makeImage(width, height, Pixels::Rgba8, i));
+  for (const auto* p : {&before, &after}) {
+    VkBuffer buffer; VkDeviceSize at;
+    TRY(upload(p->data(), p->size(), buffer, at));
+    to(i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    const VkBufferImageCopy c{at, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, {width, height, 1}};
+    vk.CmdCopyBufferToImage(commands(), buffer, i.image, i.layout, 1, &c);
+    TRY(takePast(i));
+  }
+  frames_[frame_].old.push_back(i);
+  TRY(makeMiddle());
+  pastCount_ = 0;
+  return takeOut(middle_, out);
+}
+// A screen with 120 pictures in a second would show ours for 1 and 3 of its steps, if we did not say when. 0: as soon as possible, one after the other.
+uint64_t Vulkan::due(uint64_t step) {
+  if (!timing_ || !swapchain_) return 0;
+  if (!cycle_) {
+    VkRefreshCycleDurationGOOGLE c{};
+    if (vk.GetRefreshCycleDurationGOOGLE(device_, swapchain_, &c) != VK_SUCCESS || !c.refreshDuration) return 0;
+    cycle_ = c.refreshDuration;
+  }
+  if (cycle_ * 3 > step * 2) return 0;  // 60 in a second: each of its steps gets one picture anyway
+  uint32_t n = 16;
+  VkPastPresentationTimingGOOGLE past[16];
+  const VkResult r = vk.GetPastPresentationTimingGOOGLE(device_, swapchain_, &n, past);
+  if (r == VK_SUCCESS || r == VK_INCOMPLETE) for (uint32_t k = 0; k < n; k++) seenAt_ = std::max(seenAt_, past[k].actualPresentTime);
+  const uint64_t now = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+  nextAt_ += step;
+  const uint64_t soon = now + 4'000'000;  // the chip may still be drawing
+  if (nextAt_ < soon || nextAt_ > soon + 2 * step) nextAt_ = soon + step / 2;
+  if (!seenAt_ || seenAt_ > nextAt_) return nextAt_;
+  return seenAt_ + (nextAt_ - seenAt_ + cycle_ / 2) / cycle_ * cycle_ - cycle_ / 2;  // the middle between two of the screen's steps, so that small errors change nothing
+}
 std::string Vulkan::swap() {
   TRY(begin());
-  TRY(present());
+  // Only for games that make 30 pictures in a second all the time. One that wants 60 and is late for a moment must not get more to do.
+  const uint64_t time = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()), took = time - lastSwap_;
+  lastSwap_ = time;
+  const double slowest = checked_ ? 1e9 : 45e6;  // Vulkan's checker makes everything slow
+  usualSwap_ = took > 2 * slowest ? 0 : usualSwap_ + (double(took) - usualSwap_) / 5;
+  slowSwaps_ = usualSwap_ > 28e6 && usualSwap_ < slowest ? slowSwaps_ + 1 : 0;
+  if (!smooth_ || slowSwaps_ < 8 || !tv_.image) pastCount_ = 0;
+  else TRY(takePast(tv_));
+  if (pastCount_ >= 2) {
+    const uint64_t step = 16'683'350;
+    TRY(makeMiddle());
+    TRY(present(middle_, due(step)));
+    made.between++;
+    TRY(begin());
+    TRY(present(tv_, due(step)));
+  } else TRY(present(tv_));
   TRY(check(VK_SUCCESS, ""));
   swaps_++;
   TRY(lookAtCounts(false));
@@ -1716,30 +1988,15 @@ void Vulkan::look(Shape shape, bool sharp) { shape_ = shape; sharp_ = sharp; sta
 std::string Vulkan::again() {
   if (!tv_.image || !stale_.exchange(false)) return "";
   TRY(begin());
-  return present();
+  pastCount_ = 0;
+  return present(tv_);
 }
 
 std::string Vulkan::read(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) {
   if (!tv_.image) return "the program has not shown a picture on the TV yet";
   TRY(begin());
-  endRendering();
-  Buffer b;
-  struct Clean { Vulkan& v; Buffer& b; ~Clean() { v.destroy(b); } } clean{*this, b};
   width = tv_.width; height = tv_.height;
-  TRY(makeBuffer(VkDeviceSize(4) * width * height, VK_BUFFER_USAGE_TRANSFER_DST_BIT, b));
-  to(tv_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-  VkBufferImageCopy c{};
-  c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-  c.imageExtent = {width, height, 1};
-  vk.CmdCopyImageToBuffer(commands(), tv_.image, tv_.layout, b.buffer, 1, &c);
-  VkMemoryBarrier seen{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
-  vk.CmdPipelineBarrier(commands(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &seen, 0, nullptr, 0, nullptr);
-  Frame& f = frames_[frame_];
-  TRY(finish());
-  TRY(waitFor(f));
-  const uint8_t* p = static_cast<const uint8_t*>(b.memory.at);
-  rgba.assign(p, p + size_t(4) * width * height);
-  return "";
+  return takeOut(tv_, rgba);
 }
 
 }  // namespace

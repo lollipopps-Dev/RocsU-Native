@@ -10,6 +10,7 @@ class PlaySettings {
         CORNER("Top left", "Top right", "Bottom left", "Bottom right"),
         SHAPE("All of it", "Stretched", "No black bars"),
         EDGES("Smooth", "Sharp"),
+        SMOOTH("On", "Off"),
         FILTER("None", "Old TV", "Warm", "Dark"),
         BUTTONS("By letter", "By place"),
         HOLD("Opens this menu", "Does nothing"),

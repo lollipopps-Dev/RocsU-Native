@@ -11,8 +11,12 @@ static u8 fetchCode[256] __attribute__((aligned(256)));
 static u32 code[2][256] __attribute__((aligned(256)));
 typedef struct { f32 place[4], at[4]; } Vertex;
 static Vertex cube[36] __attribute__((aligned(64))), square[4] __attribute__((aligned(64))) = {{{0, 0, 0, 1}, {0, 0}}, {{0, 1, 0, 1}, {0, 1}}, {{1, 0, 0, 1}, {1, 0}}, {{1, 1, 0, 1}, {1, 1}}};
-static u32 small[0x9C / 4], smallDepth[0xAC / 4], textures[5][0x9C / 4];
-enum { COLORS, PACKED, GREY, SIZES, DRAWN };
+static u32 small[0x9C / 4], smallDepth[0xAC / 4], textures[6][0x9C / 4];
+enum { COLORS, PACKED, GREY, SIZES, DRAWN, WORDS };
+#ifdef BYTES
+extern void GX2SetPolygonControl(int, int, int, int, int, int, int, int, int), GX2SetPolygonOffset(f32, f32, f32, f32, f32);
+static u32 words[0x9C / 4];  /* a quarter of the points, four bytes each */
+#endif
 
 static void makeCube(void) {
   static const f32 light[3][2] = {{.8f, .5f}, {1, .4f}, {.65f, .5f}};
@@ -42,6 +46,7 @@ static u32 where(u32 mode, u32 pitch, u32 bits, u32 swizzle, u32 x, u32 y) {
   return (in >> 8) << 11 | bank << 9 | pipe << 8 | in & 255;
 }
 
+extern void* OSBlockMove(void*, const void*, u32, int); extern void DCFlushRange(const void*, u32);
 static u32* make(int n, u32 width, u32 levels, u32 format, u32 parts, u32 swizzle) {
   u32* t = textures[n];
   t[0] = 1; t[1] = t[2] = width; t[3] = 1; t[4] = levels; t[5] = format; t[7] = 1;
@@ -70,6 +75,7 @@ static void packed(u8* p, u32 x, u32 y) {  /* 4x4 points: two colors, and which 
   p[0] = a; p[1] = a >> 8; p[2] = b; p[3] = b >> 8; p[4] = p[5] = 0x50; p[6] = p[7] = 0x05;
 }
 static void rings(u8* p, u32 x, u32 y) { const int a = x - 32, b = y - 32; p[0] = 255 - (a * a + b * b) / 8; }
+static void largeRings(u8* p, u32 x, u32 y) { rings(p, x / 4, y / 4); }
 static void floats(u8* p, u32 x, u32 y) { union { f32 f; u32 u; } v; rings(p, x, y); v.f = p[0] / 255.f; for (int k = 0; k < 4; k++) p[k] = v.u >> 8 * k; }
 static void largest(u8* p, u32 x, u32 y) { p[0] = 255; p[1] = p[2] = 0; p[3] = 255; }
 static void half(u8* p, u32 x, u32 y) { p[0] = x * 2; p[1] = y * 2; p[2] = 128; p[3] = 255; }
@@ -84,6 +90,18 @@ static void onScreen(int texture, f32 x, f32 y, f32 size) {
   GX2SetVertexUniformReg(0, 16, v);
   GX2SetPixelTexture(textures[texture], 0); GX2DrawEx(6, 4, 0, 1);
 }
+#ifdef BYTES  /* The grey picture is made as some games do it: drawn with four bytes at a time on a smaller picture, and then read as one with single bytes. */
+static void drawWords(void) {
+  static const f32 v[4][4] = {{2, 0, 0, -1}, {0, -2, 0, 1}, {0, 0, 0, .5f}, {1, 0}};
+  GX2SetColorBuffer(words, 0); GX2SetViewport(0, 0, words[1], words[2], 0, 1); GX2SetScissor(0, 0, words[1], words[2]);
+  GX2ClearColor(words, 1, 0, 1, 0);
+  GX2SetDepthOnlyControl(0, 0, 7); GX2SetCullOnlyControl(0, 0, 0);
+  GX2SetAttribBuffer(0, sizeof square, sizeof *square, square);
+  GX2SetVertexUniformReg(0, 16, v);
+  GX2SetPixelTexture(textures[WORDS], 0); GX2DrawEx(6, 4, 0, 1);
+  GX2SetDepthOnlyControl(1, 1, 1);
+}
+#endif
 static void start3d(u32* c, u32* d, u32 w, u32 h, f32 r, f32 g, f32 b) {
   GX2SetColorBuffer(c, 0); GX2SetDepthBuffer(d); GX2SetViewport(0, 0, w, h, 0, 1); GX2SetScissor(0, 0, w, h);
   GX2ClearColor(c, r, g, b, 1); GX2ClearDepthStencilEx(d, 1, 0, 3);
@@ -95,6 +113,9 @@ static void draw(f32 c, f32 s) {
   GX2SetDefaultState();
   GX2SetFetchShader(fetchShader); GX2SetShaderModeEx(0, 48, 64, 0, 0, 200, 192); GX2SetVertexShader(vertexShader); GX2SetPixelShader(pixelShader);
   GX2SetPixelSampler(samplers[0], 0);
+#ifdef BYTES
+  drawWords();
+#endif
   /* the picture for the small screen */
 #ifdef TALL  /* as two pictures, one below the other. Games do that with shadows */
   for (int n = 0; n < 2; n++) {
@@ -138,7 +159,16 @@ static void draw(f32 c, f32 s) {
   }
   GX2SetCullOnlyControl(0, 0, 0); GX2SetDepthOnlyControl(0, 0, 7);
   GX2SetAttribBuffer(0, sizeof square, sizeof *square, square);
+#ifdef BYTES  /* Three times in the same place. Only the fronts of triangles are moved away. The second one shows its back, so it stays; the third one is behind it. */
+  GX2SetDepthOnlyControl(1, 1, 3); GX2SetPolygonOffset(1000, 0, 0, 0, 0);
+  const int front = 0;
+  GX2SetPolygonControl(front, 0, 0, 0, 2, 2, 0, 0, 0); onScreen(COLORS, 960, 56, 256);
+  GX2SetPolygonControl(!front, 0, 0, 0, 2, 2, 1, 0, 0); onScreen(DRAWN, 960, 56, 256);
+  GX2SetPolygonControl(front, 0, 0, 0, 2, 2, 1, 0, 0); onScreen(COLORS, 960, 56, 256);
+  GX2SetPolygonControl(front, 0, 0, 0, 2, 2, 0, 0, 0); GX2SetDepthOnlyControl(0, 0, 7);
+#else
   onScreen(DRAWN, 960, 56, 256);
+#endif
   GX2SetPixelSampler(samplers[1], 0);
   onScreen(SIZES, 960, 400, 128); onScreen(SIZES, 1120, 400, 64);
   show();
@@ -166,8 +196,23 @@ int start(void) {
   fill(make(PACKED, 64, 1, 0x31, 0x00010203, 6), 0, packed);
 #ifdef FLOATS  /* the same numbers with 32 bits */
   fill(make(GREY, 64, 1, 0x80E, 0x00000005, 0), 0, floats);
+#elif defined BYTES  /* four times as large, because small pictures have room at their sides. It looks the same */
+  fill(make(GREY, 256, 1, 1, 0x00000005, 0), 0, largeRings);
 #else
   fill(make(GREY, 64, 1, 1, 0x00000005, 0), 0, rings);
+#endif
+#ifdef BYTES
+  for (int k = 0; k < 2; k++) {  /* the same memory with four bytes for each point, to read it; and another one to draw on */
+    u32* s = k ? words : textures[WORDS];
+    s[0] = 1; s[1] = s[2] = 256 / 2; s[3] = s[4] = 1; s[5] = 0x1A; s[7] = 3; s[12] = textures[GREY][12]; s[13] = textures[GREY][13]; GX2CalcSurfaceSizeAndAlignment(s);
+    if (s[8] != textures[GREY][8]) FAIL("the two pictures are not equally large: %u, %u\n", s[8], textures[GREY][8]);
+    s[9] = k ? (u32)get(s[8], s[14]) : textures[GREY][9]; s[0x7C / 4] = 1;
+    if (k) { GX2InitColorBufferRegs(s); break; }
+    GX2Invalidate(0x40, (void*)s[9], s[8]);
+    s[0x78 / 4] = s[0x80 / 4] = 1; s[0x7C / 4] = 0; s[0x84 / 4] = 0x00010203; GX2InitTextureRegs(s);
+  }
+  textures[GREY][9] = words[9]; GX2InitTextureRegs(textures[GREY]);
+  if (words[12] != 4) FAIL("layout\n");
 #endif
   u32* sizes = make(SIZES, 256, 3, 0x1A, 0x00010203, 5);
   fill(sizes, 0, largest); fill(sizes, 1, half); fill(sizes, 2, quarter);
@@ -184,6 +229,11 @@ int start(void) {
   GX2InitSampler(samplers[0], 0, 0); GX2InitSampler(samplers[1], 2, 0); GX2InitSampler(samplers[2], 0, 1); GX2InitSamplerZMFilter(samplers[1], 1, 1); GX2InitSamplerLOD(samplers[1], 0, 13, 0);
 
   GX2Invalidate(0x42, fetchCode, sizeof fetchCode); GX2Invalidate(0x42, code, sizeof code); GX2Invalidate(0x40, cube, sizeof cube); GX2Invalidate(0x40, square, sizeof square);
-  for (int n = 0; n < 180; n++) { const f32 t = n / 120.f; if (n < 120) draw(wave(t + .25f), wave(t)); else draw(1, 0); }
+  /* A texture has wrong points in many small places, until just before the picture that is looked at. Who does not listen to what the program says finds that out too late. */
+  u8* points = (u8*)textures[COLORS][9]; const u32 size = textures[COLORS][8]; u8* right = (u8*)get(size, 64);
+  OSBlockMove(right, points, size, 0);
+  for (u32 k = 0; k < size; k++) if (k % 260 >= 64 && k % 260 < 224) points[k] = 0x55;
+  DCFlushRange(points, size);
+  for (int n = 0; n < 180; n++) { const f32 t = n / 120.f; if (n == 149) { GX2DrawDone(); OSBlockMove(points, right, size, 1); } if (n < 120) draw(wave(t + .25f), wave(t)); else draw(1, 0); }
   finish(180);
 }

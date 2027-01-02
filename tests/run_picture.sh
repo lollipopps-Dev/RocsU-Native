@@ -18,6 +18,7 @@ run $name & a=$!; run $name-wrong & b=$!; run $name -window window & d=$!  # als
   python3 $root/tests/make_$name.py $t/floats.ppm floats
   floats() { timeout 100 $cli slow $hb/textured-floats.rpx messages graphics=checked compare=$at:$t/floats.ppm $2 > $t/textured-floats$1.out 2> $t/textured-floats$1.err; }
   floats & i=$!; floats -few few-mixes & j=$!
+  run textured-bytes & m=$!  # the same picture, but a texture is drawn with four of its points at a time, and the fronts of triangles are moved away
 }  # a texture with 32 bit numbers, also on a chip that cannot mix them
 [ $name != triangle ] || {
   run triangle-shader & c=$!
@@ -63,6 +64,12 @@ wait $d && grep -q "^picture $at is right" $t/$name-window.out && grep -q "^pict
 [ $name != textured ] || { wait $e && grep -q "^picture $at is right" $t/$name-disturbed.out && grep -q "^pictures: $all" $t/$name-disturbed.out; } || say "the test with pauses and new windows failed" <(cat $t/$name-disturbed.*)
 [ $name != textured ] || { wait $h && grep -q "^picture $at is right" $t/textured-tall.out; } || say "a texture that was drawn in two halves is wrong" <(cat $t/textured-tall.*)
 [ $name != textured ] || { wait $i && wait $j && grep -q "^picture $at is right" $t/textured-floats.out && grep -q "^picture $at is right" $t/textured-floats-few.out; } || say "a texture with 32 bit numbers is wrong" <(cat $t/textured-floats*)
+[ $name != textured ] || { wait $m && grep -q "^picture $at is right" $t/textured-bytes.out; } || say "a picture read as one with smaller points, or an offset for one side, is wrong" <(cat $t/textured-bytes.*)
+[ $name != cube ] || {  # smooth motion: the same with 30 pictures in a second. Nearly as many are made in between
+  timeout 100 $cli slow $hb/cube-half.rpx messages graphics=checked smooth compare=$at:$t/right.ppm window > $t/cube-half.out 2> $t/cube-half.err || say "30 pictures in a second failed" $t/cube-half.err
+  shown=$(sed -n "s/^pictures: $all, shown in the window: //p" $t/cube-half.out)
+  grep -q "^picture $at is right" $t/cube-half.out && [ "${shown:-0}" -ge $((all * 3 / 2)) ] || say "smooth motion showed too few pictures" <(cat $t/cube-half.*)
+}
 ! wait $b || say "a picture with a small mistake was accepted" $t/$name-wrong.out
 grep -q "^picture $at is right: 1280x720 points" $t/$name.out && grep -q "^$all pictures drawn$" $t/$name.out && grep -q "^pictures: $all$" $t/$name.out || say "no result" $t/$name.out
 ! grep -q "^Vulkan: " $t/*.err || say "Vulkan's checker complains" <(cat $t/*.err)
@@ -76,9 +83,9 @@ if [ $name = states ]; then  # what we cannot draw ends the run, or is left out 
   ! run states-leaveout || say "a picture with smoothed edges was accepted" $t/states-leaveout.out
   grep -q "^ERROR: this program cannot draw yet: a color buffer with smoothed edges (AA)" $t/states-leaveout.err || say "wrong reason" $t/states-leaveout.err
   run states-leaveout -skip skip || say "leaving out did not work" $t/states-leaveout-skip.err
-  grep -q "^picture $at is right" $t/states-leaveout-skip.out && grep -q "20 pictures, 140 draws, 80 left out" $t/states-leaveout-skip.err || say "wrong list" <(cat $t/states-leaveout-skip.*)
+  grep -q "^picture $at is right" $t/states-leaveout-skip.out && grep -q "20 pictures, 140 draws, 60 left out" $t/states-leaveout-skip.err || say "wrong list" <(cat $t/states-leaveout-skip.*)
   grep -q "^NOTE: drawn, but simpler.*(AA)" $t/states-leaveout-skip.err && grep -q "^  20 x drawn, but simpler.*(AA)" $t/states-leaveout-skip.err || say "nothing about smoothed edges" $t/states-leaveout-skip.err
-  for what in "polygons drawn as lines or points" "drawing in the special state 7" "stream out" "geometry shaders"; do
+  for what in "polygons drawn as lines or points" "drawing in the special state 7" "geometry shaders"; do
     [ $(grep -c "^LEFT OUT: this program cannot draw yet: $what$" $t/states-leaveout-skip.err) = 1 ] && grep -q "^  20 x this program cannot draw yet: $what$" $t/states-leaveout-skip.err || say "$what is not in the list" $t/states-leaveout-skip.err
   done
 fi

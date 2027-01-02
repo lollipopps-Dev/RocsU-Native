@@ -205,13 +205,13 @@ const System::Function MEMORY_FUNCTIONS[] = {
   {"MEMAllocFromBlockHeapEx", [](System& o, Thread& t) { if (isHeap(o, arg(t, 0), BLOCKS)) answer(t, blockAlloc(o, arg(t, 0), arg(t, 1), int32_t(arg(t, 2)))); }},
   {"MEMFreeToBlockHeap", [](System& o, Thread& t) { if (isHeap(o, arg(t, 0), BLOCKS)) blockFree(o, arg(t, 0), arg(t, 1)); }},
   {"MEMGetTotalFreeSizeForBlockHeap", blockRoom<true>}, {"MEMGetAllocatableSizeForBlockHeapEx", blockRoom<false>},
-  {"memcpy", copy, false, true}, {"memmove", copy, false, true}, {"memset", fill, false, true}, {"OSBlockMove", [](System& o, Thread& t) { if (arg(t, 3) && o.quickly()) return o.later(); copy(o, t); if (arg(t, 3)) o.touched(arg(t, 0), arg(t, 2)); }, false, true}, {"OSBlockSet", fill, false, true},
+  {"memcpy", copy, false, true}, {"memmove", copy, false, true}, {"memset", fill, false, true}, {"OSBlockMove", [](System& o, Thread& t) { const uint32_t to = arg(t, 0), size = arg(t, 2), tells = arg(t, 3); copy(o, t); if (tells) o.touched(to, size); }, false, true}, {"OSBlockSet", fill, false, true},
   {"DCZeroRange", [](System& o, Thread& t) {  // whole cache lines
     const uint32_t from = arg(t, 0) & ~31u;
     const uint64_t end = (uint64_t(arg(t, 0)) + arg(t, 1) + 31) & ~31ull;
     if (arg(t, 1) && o.range(from, end - from)) memset(o.mem + from, 0, size_t(end - from));
   }, false, true},
-  {"DCFlushRange", written}, {"DCFlushRangeNoSync", written}, {"DCInvalidateRange", written}, {"DCStoreRange", written}, {"DCStoreRangeNoSync", written},
+  {"DCFlushRange", written, false, true}, {"DCFlushRangeNoSync", written, false, true}, {"DCInvalidateRange", written, false, true}, {"DCStoreRange", written, false, true}, {"DCStoreRangeNoSync", written, false, true},
   {"OSMemoryBarrier", nothingToDo, false, true}, {"OSCoherencyBarrier", nothingToDo, false, true},
   {"OSIsAddressRangeDCValid", [](System&, Thread& t) { answer(t, 1); }},
 

@@ -27,6 +27,9 @@ static int answers(int n, void* p) { for (int i = 0; i < 2000; i++) { OSWaitEven
 static int worker(int n, void* p) { u32 sum = 0; for (;;) { OSWaitSemaphore(&jobs); u32 k = work[(add(&first, 1) - 1) & 63]; if (!k) return sum; for (volatile u32 i = 0; i < k % 50; i++) {} sum += k; OSSignalSemaphore(&done); } }
 static int sender(int n, void* p) { for (int i = 0; i < 2000; i++) { Message m = {{n, i, n ^ i, 0}}; OSSendMessage(&queue, &m, 1); } return 0; }
 static int endless(int n, void* p) { while (!stop) { moved++; if (n) OSGetCoreId(); } return 9; }
+/* As LEGO City Undercover does while it loads: thousands of copies in a row, and the graphics chip should know about each. */
+extern void* OSBlockMove(void*, const void*, u32, int); extern void DCFlushRange(void*, u32); static u8 pile[2][65536] __attribute__((aligned(64)));
+static int copies(int n, void* p) { u32 k = 0; while (!stop) { moved++; pile[n][k & 32767] = k; OSBlockMove(pile[n] + 32768, pile[n], 32768, 1); CHECK(pile[n][32768 + (k & 32767)] == (u8)k); DCFlushRange(pile[n], 4096); k++; } return 0; }
 static void beat(Alarm* a, void* c) { beats++; }
 /* So much work that taking turns would need three times as long as one core alone. */
 static int busy(int n, void* p) { u32 h = n; for (u32 i = 0; i < 3000000; i++) h = h * 31 + (h >> 7) + i; return h; }
@@ -46,6 +49,9 @@ void start(void) {
   /* after OSSuspendThread, a thread on another core stands still */
   for (int n = 0; n < 2; n++) { stop = 0; run(0, endless, n, 4); for (int i = 0; i < 100; i++) { u32 from = moved; while (moved == from) {} CHECK(OSSuspendThread(&threads[0]) == 0); from = moved; for (volatile int k = 0; k < 500; k++) {} CHECK(moved == from); CHECK(OSResumeThread(&threads[0]) == 1); } stop = 1; CHECK(join(0) == 9); } OSReport("standing still: %s\n", failures ? "FAILED" : "ok");
   static Alarm alarm; OSCreateAlarm(&alarm); OSSetPeriodicAlarm(&alarm, OSGetTime(), MS / 4, beat); stop = 0; run(0, endless, 0, 1); run(1, endless, 1, 4); for (int i = 0; i < 40; i++) OSSleepTicks(MS / 2); stop = 1; join(0); join(1); OSCancelAlarm(&alarm); CHECK(beats >= 10); OSReport("timers beside work: %s\n", failures ? "FAILED" : "ok");
+  /* threads that copy all the time must not keep the others from the system */
+  stop = 0; run(0, copies, 0, 1); run(2, copies, 1, 4); s64 worst = 0, sum = 0; for (int i = 0; i < 20000; i++) { const s64 from = OSGetSystemTime(); OSSignalSemaphore(&done); const s64 took = OSGetSystemTime() - from; sum += took; if (took > worst) worst = took; } stop = 1; join(0); join(2);
+  OSReport("the longest wait for the system: %d us, all together %d us\n", (int)((float)(u32)worst * 1000.f / MS), (int)((float)(u32)sum * 1000.f / MS));
   s64 t = OSGetSystemTime(); run(1, busy, 1, 2); int right = join(1); s64 alone = OSGetSystemTime() - t;
   t = OSGetSystemTime(); for (int c = 0; c < 3; c++) run(c, busy, 1, 1 << c); for (int c = 0; c < 3; c++) CHECK(join(c) == right); s64 together = OSGetSystemTime() - t;
   OSReport("%s\n", failures ? "SOMETHING FAILED" : "ALL PARTS OK"); OSReport("three times the work took %d%% of the time\n", (int)((float)(u32)(together >> 8) * 100.f / (float)(u32)(alone >> 8))); exit(failures ? 1 : used - 1);

@@ -47,11 +47,11 @@ The project is inspired by Peanuts Native, which takes a similar approach to Nin
 | Game | Status |
 | --- | --- |
 | Captain Toad: Treasure Tracker | Playable on one device, an AYN Thor Max: the first levels, with sound, at 60 pictures a second most of the time. Not finished: moments with new textures still stutter |
-| LEGO City Undercover | Runs on the AYN Thor Max with picture and sound, at 60 pictures a second most of the time (0.0.15-b). It sometimes drops to 54 |
-| Minecraft: Story Mode | Runs on the AYN Thor Max (0.0.15-b), at 25 to 30 pictures a second. Clothes and some objects are blurry |
-| SUPER MARIO 3D WORLD | Runs on the AYN Thor Max (0.0.15-b), at 60 pictures a second most of the time, 44 at the start. Some light is wrong, a see-through tube looks bad, and the picture was black for a moment. 0.0.15-c should help with some of it, not tested yet |
+| LEGO City Undercover | Runs on the AYN Thor Max with picture and sound, at 60 pictures a second most of the time (0.0.15-c). Busy places and the start of cutscenes stutter, and some things appear late |
+| Minecraft: Story Mode | Runs on the AYN Thor Max (0.0.15-c), at 30 pictures a second, for which the game is made. Clothes and some blocks are blurry. 0.0.15-d can show 60 with pictures made in between, not tested on the device yet |
+| SUPER MARIO 3D WORLD | Runs on the AYN Thor Max (0.0.15-c), at 60 pictures a second most of the time. A see-through pipe looks wrong, and the picture flashes for a moment. 0.0.15-d should help with the pipe, not tested yet |
 | Mario Tennis: Ultra Smash | Can be built, but not started: 141 system functions are missing. A video decoder comes next |
-| The Legend of Zelda: The Wind Waker HD | Started on the AYN Thor Max for 2 seconds (0.0.15-b), then it needed the console's keyboard. 0.0.15-c has one, not tested with the game yet |
+| The Legend of Zelda: The Wind Waker HD | Runs on the AYN Thor Max (0.0.15-c), with the keyboard, at 30 pictures a second, for which the game is made. 0.0.15-d can show 60 with pictures made in between, not tested on the device yet |
 
 Development focuses on one game at a time. Other games may start or stop early: "Check game" in the app says what is missing.
 

@@ -1,0 +1,71 @@
+#version 450
+// Where did everything move between two pictures? We look from the middle between them: a point that moves by v is at -v/2 in the picture before and at +v/2 in
+// the one after. First in tiny copies of the pictures, where a few tries cover large ways, then finer and finer, beginning with what the coarser copy found.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D before;
+layout(binding = 1) uniform sampler2D after;
+layout(binding = 2) uniform sampler2D coarse;                    // ways in points of the full size
+layout(binding = 3, rgba16f) uniform writeonly image2D ways;
+layout(binding = 4) buffer Sum { uint different, blocks; };
+layout(push_constant) uniform Push { vec2 size; float level; uint first, last; };
+
+vec2 center;
+float unit;  // one point of this copy, in points of the full size
+// When everything gets darker or lighter, all points differ by about the same. That alone is no reason to look for another place.
+// What one of them does not show, because it is outside of the picture, cannot be compared. It counts a little less than standing still, but only for ways
+// that a coarser copy has found: so the ways at the edges are like those beside them.
+float outside = .02;
+float cost(vec2 way) {
+  vec3 d[16], usual = vec3(0);
+  bool there[16];
+  float n = 0;
+  for (int k = 0; k < 16; k++) {
+    const vec2 at = center + (vec2(k & 3, k >> 2) - 1.5) * 1.25 * unit, a = at - way * .5, b = at + way * .5;
+    there[k] = all(greaterThanEqual(min(a, b), vec2(0))) && all(lessThanEqual(max(a, b), size));
+    if (!there[k]) continue;
+    d[k] = textureLod(before, a / size, level).rgb - textureLod(after, b / size, level).rgb;
+    usual += d[k];
+    n++;
+  }
+  if (first != 0 && n < 8) return 1;
+  if (n == 0) return outside;
+  usual /= n;
+  vec3 all = abs(usual) * n * .25;
+  for (int k = 0; k < 16; k++) if (there[k]) all += abs(d[k] - usual);
+  return (all.r + all.g + all.b + (16 - n) * 3 * outside) / 48;
+}
+vec2 best;
+float least, plain;
+// A longer way, and one that is far from what the neighbours do, must be clearly better. Otherwise plain surfaces would move at random.
+void attempt(vec2 way, vec2 usual) {
+  const float c = cost(way) + .0008 * min(length(way - usual) / unit, 6) + .0002 * min(length(way) / unit, 8);
+  if (c < least) least = c, best = way;
+}
+void main() {
+  const ivec2 room = imageSize(ways), block = ivec2(gl_GlobalInvocationID.xy);
+  if (any(greaterThanEqual(block, room))) return;
+  unit = exp2(level);
+  center = (vec2(block) + .5) * 2 * unit;
+  best = vec2(0);
+  plain = least = cost(vec2(0));
+  outside = first != 0 ? plain : plain * .7;
+  if (first != 0) {
+    for (int y = -4; y <= 4; y++) for (int x = -4; x <= 4; x++) if (x != 0 || y != 0) attempt(vec2(x, y) * unit, vec2(0));
+  } else if (plain > .002) {
+    const ivec2 most = textureSize(coarse, 0) - 1, above = block / 2, side = (block & 1) * 2 - 1;
+    const vec2 usual = texelFetch(coarse, min(above, most), 0).xy;
+    least += .0008 * min(length(usual) / unit, 6);
+    attempt(usual, usual);
+    attempt(texelFetch(coarse, clamp(above + ivec2(side.x, 0), ivec2(0), most), 0).xy, usual);
+    attempt(texelFetch(coarse, clamp(above + ivec2(0, side.y), ivec2(0), most), 0).xy, usual);
+    attempt(texelFetch(coarse, clamp(above + side, ivec2(0), most), 0).xy, usual);
+    attempt(texelFetch(coarse, clamp(above - ivec2(side.x, 0), ivec2(0), most), 0).xy, usual);
+    attempt(texelFetch(coarse, clamp(above - ivec2(0, side.y), ivec2(0), most), 0).xy, usual);
+    for (float s = 1; s > .2; s *= .5) {
+      const vec2 from = best;
+      for (int k = 0; k < 9; k++) if (k != 4) attempt(from + (vec2(k % 3, k / 3) - 1) * s * unit, usual);
+    }
+  }
+  imageStore(ways, block, vec4(best, least, plain));
+  if (last != 0) { atomicAdd(different, uint(clamp(cost(best), 0, 1) * 4096)); atomicAdd(blocks, 1); }
+}

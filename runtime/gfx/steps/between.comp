@@ -1,0 +1,52 @@
+#version 450
+// The picture in the middle between two others, from the ways that match.comp found.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D before;
+layout(binding = 1) uniform sampler2D after;
+layout(binding = 2) uniform sampler2D ways;
+layout(binding = 3, rgba8) uniform writeonly image2D middle;
+layout(binding = 4) readonly buffer Sum { uint different, blocks; };
+layout(push_constant) uniform Push { vec2 size; float block; };  // block: how many points one way stands for
+
+vec2 at;
+float cost(vec2 way) {
+  const vec2 offs[5] = {vec2(0), vec2(-1.5, -.5), vec2(1.5, .5), vec2(-.5, 1.5), vec2(.5, -1.5)};
+  float all = 0;
+  for (int k = 0; k < 5; k++) {
+    const vec2 a = at + offs[k] - way * .5, b = at + offs[k] + way * .5;
+    if (any(lessThan(min(a, b), vec2(0))) || any(greaterThan(max(a, b), size))) { all += .1; continue; }
+    const vec3 d = abs(textureLod(before, a / size, .5).rgb - textureLod(after, b / size, .5).rgb);
+    all += d.r + d.g + d.b;
+  }
+  return all;
+}
+void main() {
+  const ivec2 point = ivec2(gl_GlobalInvocationID.xy);
+  if (any(greaterThanEqual(point, ivec2(size)))) return;
+  at = vec2(point) + .5;
+  // Nearly nothing fits: another scene begins. Two scenes mixed would look like a mistake, so the new one comes half a step early.
+  if (different > blocks * 4096 / 25) { imageStore(middle, point, vec4(texelFetch(after, point, 0).rgb, 1)); return; }
+  const vec2 place = at / block - .5;
+  const ivec2 low = ivec2(floor(place)), most = textureSize(ways, 0) - 1;
+  const vec2 part = place - vec2(low);
+  vec2 v[4];
+  for (int k = 0; k < 4; k++) v[k] = texelFetch(ways, clamp(low + ivec2(k & 1, k >> 1), ivec2(0), most), 0).xy;
+  const vec2 mixed = mix(mix(v[0], v[1], part.x), mix(v[2], v[3], part.x), part.y);
+  const vec2 lowest = min(min(v[0], v[1]), min(v[2], v[3])), highest = max(max(v[0], v[1]), max(v[2], v[3]));
+  vec2 way = mixed;
+  const bool same = all(lessThan(highest - lowest, vec2(1.5)));
+  if (!same || any(greaterThan(abs(mixed), vec2(.25)))) {
+    float least = cost(mixed);
+    if (!same) for (int k = 0; k < 4; k++) { const float c = cost(v[k]); if (c < least) least = c, way = v[k]; }
+    if (cost(vec2(0)) < least + .02) way = vec2(0);  // it stands still in front of what moves: numbers, hearts, a map
+  }
+  const vec2 a = at - way * .5, b = at + way * .5;
+  const bool noA = any(lessThan(a, vec2(0))) || any(greaterThan(a, size)), noB = any(lessThan(b, vec2(0))) || any(greaterThan(b, size));
+  vec3 x = textureLod(before, a / size, 0).rgb, y = textureLod(after, b / size, 0).rgb;
+  if (noA != noB) {  // only one of them shows it. But if it stands still there, it is a number or a sign in front of the world, and must not appear twice
+    const vec2 there = (noA ? b : a) / size;
+    const vec3 d = abs(textureLod(before, there, .5).rgb - textureLod(after, there, .5).rgb);
+    if (d.r + d.g + d.b < .03) x = texelFetch(before, point, 0).rgb, y = texelFetch(after, point, 0).rgb; else if (noA) x = y; else y = x;
+  }
+  imageStore(middle, point, vec4((x + y) * .5, 1));
+}

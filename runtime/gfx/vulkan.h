@@ -41,13 +41,17 @@ class VulkanRenderer : public Renderer {
   virtual void look(Shape shape, bool sharp) = 0;
   // Shows the last picture once more if the window or the look is new. For while the program rests; only its own thread may call this.
   virtual std::string again() = 0;
+  // Smooth motion: while a program makes 30 pictures in a second, show one more between each two of them. Any thread may call this.
+  virtual void smooth(bool on) = 0;
+  // For tests: that picture between two others, 4 bytes for each point.
+  virtual std::string middle(const std::vector<uint8_t>& before, const std::vector<uint8_t>& after, uint32_t width, uint32_t height, std::vector<uint8_t>& out) = 0;
   virtual uint32_t swaps() const = 0, shown() const = 0;  // finished pictures, and how many of them went to the window
   // Writes VulkanOptions::keep if there is something new and nothing more came for a while, or at the end. Call it every few seconds, from any thread.
   virtual void save(bool end = false) = 0;
   std::atomic<bool> started{false};  // the program runs. Before that, remembered ways of drawing are prepared
   // Since the start. Times in microseconds. ways: prepared ways of drawing. missed: drawings left out for a moment. memory: asked the driver for more.
   // sent: lists that an idle chip got in the middle of a picture. screen: microseconds of waiting for a free picture of the window
-  struct Made { std::atomic<uint32_t> ways{0}, wayTime{0}, slowestWay{0}, missed{0}, waited{0}, textures{0}, memory{0}, remembered{0}, early{0}, sets{0}, passes{0}; std::atomic<uint64_t> chip{0}, sent{0}, screen{0}; } made;  // waited: a picture waited for a new way of drawing. chip: how long the chip itself worked  // remembered: ways of the last runs. early: how many of them are ready. sets: lists of what a shader reads, made new. passes: how often the chip began to draw on other pictures made;
+  struct Made { std::atomic<uint32_t> ways{0}, wayTime{0}, slowestWay{0}, missed{0}, waited{0}, textures{0}, memory{0}, remembered{0}, early{0}, sets{0}, passes{0}, between{0}; std::atomic<uint64_t> chip{0}, sent{0}, screen{0}; } made;  // waited: a picture waited for a new way of drawing. chip: how long the chip itself worked  // remembered: ways of the last runs. early: how many of them are ready. sets: lists of what a shader reads, made new. passes: how often the chip began to draw on other pictures made;
   virtual std::string about() const = 0;  // the graphics chip and its driver
 };
 

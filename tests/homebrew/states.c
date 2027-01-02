@@ -33,6 +33,29 @@ static void common(void) {
   GX2SetFetchShader(fetchShader); GX2SetVertexShader(vertexShader); GX2SetPixelShader(pixelShader);
   GX2SetAttribBuffer(0, sizeof all, sizeof *all, all);
 }
+/* A shader writes the vertices of the last box into memory, in two parts. They were upside down. Nothing is drawn meanwhile. Then the box is drawn with them. */
+extern void GX2SetStreamOutBuffer(u32, void*), GX2SetStreamOutContext(u32, void*, int), GX2SaveStreamOutContext(u32, void*), GX2SetRasterizerClipControl(int, int);
+static u32 streamShader[0x134 / 4], rawFetch[8], stream[8], filledUntil;
+static u8 rawFetchCode[256] __attribute__((aligned(256)));
+static Vertex made[6] __attribute__((aligned(256)));
+/* y = -y; then x, y, z go to place 0, and the color to place 3 of each vertex */
+static u32 streamCode[] __attribute__((aligned(256))) = {0, LE(0x89800000u), LE(4u), LE(0xA0000000u), LE(0x00008000u), LE(0x90007003u), LE(0x00010003u), LE(0x9020F003u), LE(0x80001401u), LE(0x20200C90u)};
+/* The same with numbers of 16 bits as input. */
+static u32 halfFetch[8], halfStream[8]; static u8 halfFetchCode[256] __attribute__((aligned(256))); static Vertex fromHalves __attribute__((aligned(256)));
+static const u16 halves[4] __attribute__((aligned(64))) = {0x3800, 0xBD00, 0x4200, 0x3C00};  /* 0.5, -1.25, 3, 1 */
+static void streamed(void) {
+  GX2SetVertexShader(streamShader); GX2SetFetchShader(halfFetch); GX2SetAttribBuffer(0, sizeof halves, sizeof halves, halves);
+  GX2SetStreamOutBuffer(0, halfStream); GX2SetStreamOutEnable(1); GX2SetRasterizerClipControl(0, 1); GX2SetStreamOutContext(0, halfStream, 1); GX2DrawEx(1, 1, 0, 1);
+  GX2SetFetchShader(fetchShader); GX2SetAttribBuffer(0, sizeof all, sizeof *all, all);
+  GX2SetVertexShader(streamShader); GX2SetStreamOutBuffer(0, stream); GX2SetStreamOutEnable(1); GX2SetRasterizerClipControl(0, 1);
+  GX2SetStreamOutContext(0, stream, 1); GX2DrawEx(1, 2, 32, 1); GX2SaveStreamOutContext(0, stream);
+  GX2SetStreamOutContext(0, stream, 1);   /* from the start again, and then back to where it was */
+  GX2SetStreamOutContext(0, stream, 0); GX2DrawEx(1, 4, 34, 1);   /* only two of these four have room */
+  GX2SetStreamOutEnable(0); GX2SetRasterizerClipControl(1, 1);
+  GX2SetVertexShader(vertexShader); GX2SetFetchShader(rawFetch); GX2SetAttribBuffer(0, sizeof made, sizeof *made, made);
+  GX2DrawEx(0x13, 4, 0, 1);
+  GX2SetFetchShader(fetchShader); GX2SetAttribBuffer(0, sizeof all, sizeof *all, all);
+}
 /* A picture of points in rows goes into the chip's order and back. */
 static void copies(void) {
   static const u32 modes[3] = {16, 4, 2};
@@ -78,6 +101,16 @@ int start(void) {
   smooth[0] = 6; smooth[1] = W; smooth[2] = H; smooth[3] = smooth[4] = 1; smooth[5] = 0x1A; smooth[6] = 1; smooth[7] = 2 | 1; smooth[12] = 4; smooth[0x7C / 4] = 1;
   GX2CalcSurfaceSizeAndAlignment(smooth); smooth[9] = (u32)get(smooth[8], smooth[14]); GX2InitColorBufferRegs(smooth);
 #endif
+  for (int k = 0; k < 0x134 / 4; k++) streamShader[k] = vertexShader[k];
+  streamShader[0xD0 / 4] = sizeof streamCode; streamShader[0xD4 / 4] = (u32)streamCode; streamShader[0x110 / 4] = 1; streamShader[0x114 / 4] = sizeof *made;
+  static const u32 raw[16] = {0, 0, 0, 0x811, 0, 0, 0x00010205, 0,  1, 0, 12, 0x813, 0, 0, 0x00010203, 0};
+  GX2InitFetchShaderEx(rawFetch, rawFetchCode, 2, raw, 0, 0); GX2Invalidate(0x42, rawFetchCode, sizeof rawFetchCode);
+  for (int k = 32; k < 36; k++) all[k].y = -all[k].y;
+  GX2Invalidate(0x40, all, sizeof all);
+  static const u32 half[16] = {0, 0, 0, 0x80F, 0, 0, 0x00010203, 3,  1, 0, 0, 0x80F, 0, 0, 0x00010203, 3};
+  GX2InitFetchShaderEx(halfFetch, halfFetchCode, 2, half, 0, 0); GX2Invalidate(0x42, halfFetchCode, sizeof halfFetchCode); GX2Invalidate(0x40, (void*)halves, sizeof halves);
+  halfStream[0] = sizeof fromHalves; halfStream[1] = (u32)&fromHalves; halfStream[2] = sizeof fromHalves;
+  stream[0] = 4 * sizeof *made; stream[1] = (u32)made; stream[2] = sizeof *made; stream[7] = (u32)&filledUntil;
   copies(); small();
 
   /* State A mixes colors on the other picture, on the left side only. State B draws on the right side of the screen's picture. Everything is set once. */
@@ -114,16 +147,21 @@ int start(void) {
     GX2DrawEx(2, 2, 26, 1);
     GX2SetScissor(640, 540, 640, 100); GX2DrawEx(0x12, 4, 28, 1);
     GX2SetContextState(0); GX2SetScissor(0, 0, 10, 10);   /* nobody remembers this */
-    GX2SetContextState(stateB); GX2DrawEx(0x13, 4, 32, 1);
+    GX2SetContextState(stateB); streamed();
 #ifdef LEAVEOUT
     GX2SetScissor(0, 0, W, H);
     GX2SetPolygonControl(0, 0, 0, 1, 0, 0, 0, 0, 0); GX2DrawEx(0x13, 4, 36, 1); GX2SetCullOnlyControl(0, 0, 0);
     GX2SetSpecialState(7, 1); GX2DrawEx(0x13, 4, 36, 1); GX2SetSpecialState(7, 0);
-    GX2SetStreamOutEnable(1); GX2DrawEx(0x13, 4, 36, 1); GX2SetStreamOutEnable(0);
+    
     static u32 geometry[0xC0 / 4]; geometry[2] = 1; geometry[0x4C / 4] = geometry[0x54 / 4] = sizeof vertexCode; geometry[0x50 / 4] = geometry[0x58 / 4] = (u32)vertexCode;
     GX2SetShaderModeEx(2, 48, 64, 0, 0, 200, 192); GX2SetGeometryShader(geometry); GX2DrawEx(0x13, 4, 36, 1); GX2SetShaderModeEx(0, 48, 64, 0, 0, 200, 192); GX2SetVertexShader(vertexShader);
 #endif
     show();
   }
+  if (!GX2DrawDone()) FAIL("the last one\n");
+  for (u32 k = 0; k < 4 * 7; k++) if (((u32*)made)[k] != (LE(((u32*)&all[32])[k]) ^ (k % 7 == 1 ? 0x80 : 0))) FAIL("stream out changed number %u\n", k);
+  static const f32 numbers[7] = {.5f, 1.25f, 3, .5f, -1.25f, 3, 1};
+  for (int k = 0; k < 7; k++) if (((u32*)&fromHalves)[k] != LE(((u32*)numbers)[k])) FAIL("stream out with 16 bit numbers: number %d is %08X\n", k, ((u32*)&fromHalves)[k]);
+  if (filledUntil != 2 * sizeof *made || *(u32*)&made[4]) FAIL("stream out: %u\n", filledUntil);
   finish(20);
 }

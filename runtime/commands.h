@@ -20,7 +20,7 @@ struct Host {
   // Opens Vulkan with a graphics driver of the user's, a file, and returns the library; or nullptr and why not. Without it, `driver=` is refused.
   std::function<void*(const std::string& file, std::string& why)> openDriver;
   // What the user can do with a running program, from any thread. It gets this when the program starts, and empty ones when it ends.
-  struct Numbers { double seconds; uint32_t pictures; uint64_t draws, leftOut; };
+  struct Numbers { double seconds; uint32_t pictures; uint64_t draws, leftOut; uint32_t between; };  // between: made by smooth motion
   struct Controls {
     std::function<void()> report;  // writes down how far the run is
     std::function<void(bool)> pause;

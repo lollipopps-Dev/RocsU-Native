@@ -78,9 +78,9 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
     private native void loseWindow();
     private native void newWindow(Surface window);
     private native void pause(boolean on);
-    private native void look(int shape, boolean sharp);
+    private native void look(int shape, boolean sharp, boolean smooth);
     private native int preparing();  // thousandths of what the last runs drew, or -1
-    private native boolean numbers(long[] to);  // milliseconds played, pictures, draws, draws left out
+    private native boolean numbers(long[] to);  // milliseconds played, pictures, draws, draws left out, pictures made in between
     private static native void press(int buttons);  // all that are down, in the Wii U's numbers
     private static native void move(float x, float y, float rightX, float rightY);
     private static native void touch(float x, float y, boolean down);  // a finger on the GamePad's screen, 0 to 1 from the left and the top
@@ -116,9 +116,9 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
     private File saves, played, picture;  // the game's saves; how long it was played; and where the user left off
     private Bitmap cover, leftOff;
     private long before, lastPlayed, counted;  // milliseconds of all earlier sessions; when the last one was; how much of this one is written down
-    private final long[] now = new long[4];
-    private long lastPictures, lastTime, lastDraws, lastLeft;
-    private double speed = -1, skipped = -1;
+    private final long[] now = new long[5];
+    private long lastPictures, lastTime, lastDraws, lastLeft, lastBetween;
+    private double speed = -1, skipped = -1, between = 0;  // between: pictures that smooth motion made
     private boolean driverWorks;  // it has shown pictures
 
     @Override protected void onCreate(Bundle state) {
@@ -185,6 +185,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
 
     @Override public void surfaceCreated(SurfaceHolder holder) {
         hasWindow = true;
+        holder.getSurface().setFrameRate(60, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);  // a faster screen only costs battery
         if (started) newWindow(holder.getSurface());
         rest();
         if (started) return;
@@ -430,17 +431,18 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
         if (numbers(now)) {
             if (lastTime != 0 && time - lastTime >= 500 && !resting) {
                 speed = (now[1] - lastPictures) * 1000.0 / (time - lastTime);
+                between = (now[4] - lastBetween) * 1000.0 / (time - lastTime);
                 long all = now[2] - lastDraws + now[3] - lastLeft;
                 skipped = all == 0 ? 0 : 100.0 * (now[3] - lastLeft) / all;
             }
             if (now[1] > 30 && !driverWorks) { driverWorks = true; Drivers.trying(getFilesDir()).delete(); }
-            lastTime = resting ? 0 : time; lastPictures = now[1]; lastDraws = now[2]; lastLeft = now[3];
+            lastTime = resting ? 0 : time; lastPictures = now[1]; lastDraws = now[2]; lastLeft = now[3]; lastBetween = now[4];
             if (now[0] - counted > 30_000) writePlayed();
         }
         if (menu != null) menu.refresh();
         int how = settings.get(PlaySettings.Choice.OVERLAY);
         overlay.setVisibility(how == 0 ? View.GONE : View.VISIBLE);
-        if (how > 0) overlay.setText(speed() + (resting ? "" : " per second") + (how > 1 ? "\n" + power() : "") + (how > 2 ? "\n" + skipped() + " left out\n" + session() : ""));
+        if (how > 0) overlay.setText(speed() + (resting ? "" : " per second") + (between >= 1 && !resting ? String.format(Locale.ROOT, "\n(%.0f by the game)", speed) : "") + (how > 1 ? "\n" + power() : "") + (how > 2 ? "\n" + skipped() + " left out\n" + session() : ""));
         clock.postDelayed(second, 1000);
     }
     @Override public boolean paused() { return paused; }
@@ -456,7 +458,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
     @Override public String session() { return minutes(now[0]); }
     @Override public String total() { return minutes(before + now[0]); }
     @Override public String lastTime() { return lastPlayed == 0 ? "This is the first time" : date(lastPlayed); }
-    @Override public String speed() { return paused ? "Paused" : speed < 0 ? "..." : String.format(Locale.ROOT, "%.0f", speed); }
+    @Override public String speed() { return paused ? "Paused" : speed < 0 ? "..." : String.format(Locale.ROOT, "%.0f", speed + between); }
     @Override public String skipped() { return skipped < 0 ? "..." : String.format(Locale.ROOT, "%.0f%%", skipped); }
     @Override public String power() {
         Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
@@ -486,7 +488,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ga
         return s.length() == 0 ? "None" : s.toString();
     }
     @Override public void changed() {
-        look(settings.get(PlaySettings.Choice.SHAPE), settings.get(PlaySettings.Choice.EDGES) == 1);
+        look(settings.get(PlaySettings.Choice.SHAPE), settings.get(PlaySettings.Choice.EDGES) == 1, settings.get(PlaySettings.Choice.SMOOTH) == 0);
         filter.kind = settings.get(PlaySettings.Choice.FILTER);
         filter.invalidate();
         int corner = settings.get(PlaySettings.Choice.CORNER);

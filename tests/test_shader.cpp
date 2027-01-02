@@ -2,6 +2,7 @@
 //   test_shader draw [strict]   on a graphics chip: every calculation with 128 sets of numbers, conditions and loops, and the programs of
 //                               tests/shaders/cases.h as made by LLVM. Each answer is 32 bits, painted as one point. The right ones are worked out here in C++.
 //                               strict: endless numbers and "not a number" must be right too (chips may differ there), and Vulkan's checker listens.
+//   test_shader processor       the same calculations on the processor, for stream out
 //   test_shader damaged [spirv-val]   damaged shaders must be refused or become valid ones, and never crash.
 #include <algorithm>
 #include <cmath>
@@ -15,7 +16,9 @@
 #include "shaders/compiled.inc"
 
 // Reads this point's numbers into R1 and R2. The point's column decides which: this also tests addressing.
+static bool onProcessor = false;  // as a vertex shader that writes its answers into memory. There, R0 is the number of the vertex
 static void readNumbers(Asm& s) {
+  if (onProcessor) s.group({{false, UINT_TO_FLT, 0, 0, R(0, 0)}});
   s.group({{false, FLOOR, 0, 1, R(0, 0)}});
   s.group({{false, MUL_IEEE, 0, 1, {254, 1}, L0}}, {B(2)});
   s.group({{false, MOVA_FLOOR, 0, 0, R(0, 1), {}, {}, false}});
@@ -95,6 +98,12 @@ static void judge(const char* what, uint32_t got, uint32_t right, bool good, boo
   if (++g_failed < 25) printf("FAILED: %s of %g %g %g (%08x %08x %08x): %08x %g, right is %08x %g\n", what, F(in[0]), F(in[1]), F(in[2]), in[0], in[1], in[2], got, F(got), right, F(right));
 }
 
+static void finishRow(Asm& s) {  // the answer is in R3
+  if (!onProcessor) { paint(s, R(3, 0)); s.clause(); s.output(0, 0, 10, true); return; }
+  if (s.code.size() > s.from) s.clause();
+  s.step(NOP_);
+  s.write(0, 1, 3, 1, true);
+}
 static void drawAll(bool strict) {
   strictNumbers = strict;
   const std::vector<Rule> all = rules();
@@ -134,9 +143,7 @@ static void drawAll(bool strict) {
     if (form == 2 && !fifthOnly) r.s.group({{false, MOV, 4, 0, R(2, 0)}, o}); else r.s.group({o});
     if (form == 2) r.s.group({{false, MOV, 3, 0, LAST_T}});
     if (form == 0 && !fifthOnly) r.s.group({{false, MOV, 3, 0, LAST_X}});
-    paint(r.s, R(3, 0));
-    r.s.clause();
-    r.s.output(0, 0, 10, true);
+    finishRow(r.s);
     rows.push_back(std::move(r));
   }
   auto add = [&](const char* name, char kind, std::function<uint32_t(const uint32_t*)> right, std::function<void(Asm&)> make, float close = 0) {
@@ -146,8 +153,7 @@ static void drawAll(bool strict) {
     readNumbers(r.s);
     make(r.s);
     if (r.s.code.size() > r.s.from) r.s.clause();
-    paint(r.s, R(3, 0)); r.s.clause();
-    r.s.output(0, 0, 10, true);
+    finishRow(r.s);
     rows.push_back(std::move(r));
   };
   auto four = [](Asm& s, uint32_t op) { std::vector<Op> g; for (uint32_t c = 0; c < 4; c++) g.push_back({false, op, 3, c, R(1, c), R(2, c), {}, c == 0}); s.group(g); };
@@ -234,6 +240,26 @@ static void drawAll(bool strict) {
     {KILLNE, "KILLNE", 'f', [](uint32_t a, uint32_t b) { return F(a) != F(b); }}, {KILLE_INT, "KILLE_INT", 'i', [](uint32_t a, uint32_t b) { return a == b; }}, {KILLGT_INT, "KILLGT_INT", 'i', [](uint32_t a, uint32_t b) { return int32_t(a) > int32_t(b); }},
     {KILLGE_INT, "KILLGE_INT", 'i', [](uint32_t a, uint32_t b) { return int32_t(a) >= int32_t(b); }}, {KILLNE_INT, "KILLNE_INT", 'i', [](uint32_t a, uint32_t b) { return a != b; }}, {KILLGT_UINT, "KILLGT_UINT", 'i', [](uint32_t a, uint32_t b) { return a > b; }}, {KILLGE_UINT, "KILLGE_UINT", 'i', [](uint32_t a, uint32_t b) { return a >= b; }}};
   for (const KillRule& k : KILLS) add(k.name, k.kind, [&k](const uint32_t* v) { return k.is(v[0], v[1]) ? 0u : 333u; }, [&](Asm& s) { s.group({{false, k.op, 0, 0, R(1, 0), R(1, 1), {}, false}}); put(s, 333); });
+
+  if (onProcessor) {
+    for (const Row& row : rows) {
+      if (row.name.rfind("KILL", 0) == 0) continue;  // only for points
+      const std::vector<uint32_t> words = Asm(row.s).finish();
+      std::string e;
+      const auto run = makeEvaluator(reinterpret_cast<const uint8_t*>(words.data()), 4 * words.size(), e);
+      if (!run) { printf("FAILED: %s: %s\n", row.name.c_str(), e.c_str()); exit(1); }
+      CHECK_EQ(run->writes, 1u);
+      std::vector<uint32_t> answers(3 * 130, 7);
+      Evaluation go;
+      go.vertices = 128; go.registers = row.in.all.data();
+      go.out[0] = {reinterpret_cast<uint8_t*>(answers.data()), 12 * 128 + 8, 12};
+      if (e = run->run(go); !e.empty()) { printf("FAILED: %s: %s\n", row.name.c_str(), e.c_str()); exit(1); }
+      for (int x = 0; x < 128; x++) { row.check(row.in.at(x), answers[3 * x + 1]); CHECK(answers[3 * x] == 7 && answers[3 * x + 2] == 7); }
+      for (size_t k = 3 * 128; k < answers.size(); k++) CHECK_EQ(answers[k], 7u);
+    }
+    printf("%zu forms of calculations on the processor: %d answers, %d wrong\n", rows.size(), g_checks, g_failed);
+    exit(g_failed ? 1 : 0);
+  }
 
   // The programs that LLVM made
   struct Program { const char* name; const uint32_t* words; size_t count; float close; uint32_t (*right)(const float*, const float*, const float*); };
@@ -341,6 +367,7 @@ static int damaged(const char* checker) {
 int main(int argc, char** argv) {
   const std::string what = argc > 1 ? argv[1] : "";
   if (what == "draw") drawAll(argc > 2);
+  if (what == "processor") onProcessor = true, drawAll(true);
   if (what == "damaged") return damaged(argc > 2 ? argv[2] : nullptr);
   return 2;
 }

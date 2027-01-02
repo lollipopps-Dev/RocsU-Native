@@ -21,7 +21,7 @@ target_compile_definitions(rocsu_third_party PRIVATE Z_PREFIX)
 
 add_library(rocsu STATIC
   core/selftest.cpp core/loader/report.cpp core/loader/rpx.cpp core/loader/wua.cpp core/loader/zstd.cpp core/ppc/decode.cpp core/ppc/estimate.cpp core/ppc/interpreter.cpp core/os/system.cpp
-  core/os/threads.cpp core/os/locks.cpp core/os/memory.cpp core/os/files.cpp core/os/filesystem.cpp core/os/text.cpp core/os/runtime.cpp core/os/libraries.cpp core/os/offline.cpp core/os/zip.cpp core/os/keyboard.cpp core/os/gx2.cpp core/os/sound.cpp runtime/gfx/gpu.cpp runtime/gfx/relay.cpp runtime/gfx/tiling.cpp runtime/gfx/texture.cpp runtime/gfx/shader.cpp runtime/gfx/notes.cpp runtime/gfx/vulkan.cpp runtime/commands.cpp
+  core/os/threads.cpp core/os/locks.cpp core/os/memory.cpp core/os/files.cpp core/os/filesystem.cpp core/os/text.cpp core/os/runtime.cpp core/os/libraries.cpp core/os/offline.cpp core/os/zip.cpp core/os/keyboard.cpp core/os/gx2.cpp core/os/sound.cpp runtime/gfx/gpu.cpp runtime/gfx/relay.cpp runtime/gfx/tiling.cpp runtime/gfx/texture.cpp runtime/gfx/shader.cpp runtime/gfx/shader_read.cpp runtime/gfx/evaluate.cpp runtime/gfx/notes.cpp runtime/gfx/vulkan.cpp runtime/commands.cpp
   core/translator/translate.cpp core/translator/savefile.cpp core/translator/sha256.cpp core/translator/run.cpp)
 target_link_libraries(rocsu PUBLIC rocsu_third_party ${CMAKE_DL_LIBS})
 target_compile_options(rocsu PRIVATE -Wall -Wextra)
@@ -37,7 +37,7 @@ set_source_files_properties(core/ppc/interpreter.cpp PROPERTIES COMPILE_OPTIONS 
 # What RocsU remembers about a game's shaders is only right for the same translation. So its version is a fingerprint of these files. Of the larger ones only the
 # part between two marks, or nearly every update would throw away what the user's device has prepared.
 set(pictures "")
-foreach(f shader.h shader.cpp shader_ops.def spirv.h registers.h texture.h notes.h gpu.h vulkan.cpp)
+foreach(f shader.h shader.cpp shader_read.h shader_read.cpp shader_ops.def spirv.h registers.h texture.h notes.h gpu.h vulkan.cpp)
   file(READ runtime/gfx/${f} part)
   if(f MATCHES "gpu.h|vulkan.cpp")
     string(FIND "${part}" "REMEMBERED" from)
@@ -54,7 +54,8 @@ foreach(f shader.h shader.cpp shader_ops.def spirv.h registers.h texture.h notes
 endforeach()
 string(SHA256 pictures "${pictures}")
 # 0.0.15-b counted in another way. As long as nothing has changed, its notes are still right.
-if(pictures STREQUAL 29a3e30d96131e60d7b276d319f48a2aece7321c38a68f8daf87d631d276e845)
+# The same for 0.0.15-d, which only moved the code that reads shaders to a file of its own: 30,000 random programs gave the same translations as before.
+if(pictures STREQUAL 29a3e30d96131e60d7b276d319f48a2aece7321c38a68f8daf87d631d276e845 OR pictures STREQUAL 0c5c776710f308309eff37f5c5d0b12db3c780433fcf197c806dce9f18d97e2d)
   set(pictures 216b2767363d4a1e740d3540e64b2d103f2b9bac868c851934540d2db192a913)
 endif()
 message(STATUS "Remembered pictures: ${pictures}")

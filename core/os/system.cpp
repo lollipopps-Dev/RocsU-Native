@@ -331,7 +331,9 @@ std::string System::turn(Thread& t) {
     const uint32_t pc = t.s.pc;
     const uint64_t began = Timing::ticks();
     f->run(*this, t);
-    if (const uint64_t took = Timing::ticks() - began; Timing::milliseconds(took) > 4) { std::lock_guard hold(slowLock_); Slow& s = slow_[n]; s.times++; s.longest = std::max(s.longest, took); }
+    const uint64_t took = Timing::ticks() - began;
+    if (n < COUNTED) { spentIn_[n].fetch_add(took, std::memory_order_relaxed); lockedCalls_[n].fetch_add(1, std::memory_order_relaxed); }
+    if (Timing::milliseconds(took) > 4) { std::lock_guard hold(slowLock_); Slow& s = slow_[n]; s.times++; s.longest = std::max(s.longest, took); }
     if (t.s.pc == pc && !t.waiting && !t.done) t.s.pc = t.s.lr;  // a handler that waits or jumps has set it already
   }
   return error_;
@@ -360,6 +362,25 @@ std::string System::slowCalls() {
     text += (k ? "; " : "") + imports_[all[k].second].name + b;
   }
   return text.empty() ? "none" : text;
+}
+std::string System::longestIn(bool tell) {
+  struct One { double ms; uint32_t calls; size_t n; };
+  std::vector<One> all;
+  const size_t end = std::min(COUNTED, std::min(imports_.size(), before_.size()));
+  for (size_t n = 0; n < end; n++) {
+    const uint64_t spent = spentIn_[n].load(std::memory_order_relaxed);
+    const uint32_t calls = lockedCalls_[n].load(std::memory_order_relaxed);
+    if (tell && calls != before_[n].second) if (const double ms = Timing::milliseconds(spent - before_[n].first); ms >= 2) all.push_back({ms, calls - before_[n].second, n});
+    before_[n] = {spent, calls};
+  }
+  std::sort(all.begin(), all.end(), [](const One& a, const One& b) { return a.ms > b.ms; });
+  std::string s;
+  for (size_t k = 0; k < std::min<size_t>(4, all.size()); k++) {
+    char b[48];
+    snprintf(b, sizeof b, " %.0f ms in %u calls", all[k].ms, all[k].calls);
+    s += (k ? ", " : "; system functions: ") + imports_[all[k].n].name + b;
+  }
+  return s;
 }
 std::string System::mostCalled(double pictures) {
   std::vector<std::pair<uint32_t, size_t>> all;

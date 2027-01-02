@@ -229,8 +229,8 @@ class GameMenu extends FrameLayout {
             row("Drawing left out", host::skipped, null);
             row("Frame rate", () -> "As the game wants", null);
             row("Picture quality", () -> "Like a console", null);
-            row("Frame generation", () -> "Not made yet", null);
-            words("Settings for frame rate, picture quality and frame generation will come here in a later version. \"Drawing left out\" is what RocsU cannot draw yet.");
+            choice("Smooth motion", PlaySettings.Choice.SMOOTH);
+            words("Some games only draw 30 pictures in a second, also on a Wii U. Smooth motion makes one more between each two of them, so you see 60. The game itself stays the same, and its picture comes a moment later (about 1/60 of a second). If you see shimmering edges, turn it off. Games with 60 pictures do not need it.\n\n\"Drawing left out\" is what RocsU cannot draw yet.");
         } else if (n == 2) {
             choice("Performance overlay", PlaySettings.Choice.OVERLAY);
             choice("Place", PlaySettings.Choice.CORNER);

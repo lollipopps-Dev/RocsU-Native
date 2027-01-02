@@ -74,7 +74,7 @@ static int windowNumber, usedNumber;  // every change of window counts; the one 
 static rocsu::Host::Controls controls;
 static bool resting, started;
 static rocsu::gfx::VulkanRenderer::Shape shape;
-static bool sharp;
+static bool sharp, smoothMotion = true;
 static rocsu::Pad pad;
 static rocsu::Keyboard keyboard;
 
@@ -299,6 +299,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_run(JNIEnv* en
     renderer = r;
     if (!r) return;
     r->look(shape, sharp);
+    r->smooth(smoothMotion);
     if (usedNumber != windowNumber) changeWindow();
   };
   host.controls = [](rocsu::Host::Controls c) { std::lock_guard hold(windowLock); controls = std::move(c); if (controls.pause) controls.pause(resting); };
@@ -353,11 +354,11 @@ extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_pause(JNIEnv*,
   if (started) changeSound(!on);  // not before the log is there
   if (controls.pause) controls.pause(on);
 }
-extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_look(JNIEnv*, jobject, jint how, jboolean hard) {
+extern "C" JNIEXPORT void JNICALL Java_dev_rocsu_app_GameActivity_look(JNIEnv*, jobject, jint how, jboolean hard, jboolean smooth) {
   std::lock_guard hold(windowLock);
   shape = rocsu::gfx::VulkanRenderer::Shape(how);
-  sharp = hard;
-  if (renderer) renderer->look(shape, sharp);
+  sharp = hard; smoothMotion = smooth;
+  if (renderer) { renderer->look(shape, sharp); renderer->smooth(smooth); }
 }
 // How much of what the last runs drew is ready: thousandths, or -1 when there is nothing to wait for.
 extern "C" JNIEXPORT jint JNICALL Java_dev_rocsu_app_GameActivity_preparing(JNIEnv*, jobject) {
@@ -365,12 +366,12 @@ extern "C" JNIEXPORT jint JNICALL Java_dev_rocsu_app_GameActivity_preparing(JNIE
   if (!renderer || renderer->started || !renderer->made.remembered) return -1;
   return jint(uint64_t(renderer->made.early) * 1000 / renderer->made.remembered);
 }
-// Milliseconds that the program ran, pictures, draws, and draws left out; or nothing before it starts.
+// Milliseconds that the program ran, pictures, draws, draws left out, and pictures that smooth motion made; or nothing before it starts.
 extern "C" JNIEXPORT jboolean JNICALL Java_dev_rocsu_app_GameActivity_numbers(JNIEnv* env, jobject, jlongArray to) {
   std::lock_guard hold(windowLock);
   if (!controls.numbers) return false;
   const auto n = controls.numbers();
-  const jlong all[4] = {jlong(n.seconds * 1000), jlong(n.pictures), jlong(n.draws), jlong(n.leftOut)};
-  env->SetLongArrayRegion(to, 0, 4, all);
+  const jlong all[5] = {jlong(n.seconds * 1000), jlong(n.pictures), jlong(n.draws), jlong(n.leftOut), jlong(n.between)};
+  env->SetLongArrayRegion(to, 0, 5, all);
   return true;
 }

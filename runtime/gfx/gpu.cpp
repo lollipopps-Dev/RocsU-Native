@@ -1,7 +1,9 @@
 #include "gpu.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include "../../core/ppc/state.h"
 #include "../../core/timing.h"
 #include "../../core/translator/sha256.h"
@@ -157,6 +159,7 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
       case OUR_SHOW: need = 6; break;
       case OUR_TOUCH: case OUR_COUNT: need = 2; break;
       case OUR_TIME: need = 4; break;
+      case STRMOUT_BUFFER_UPDATE: need = 5; break;
       case OUR_CLEAR: need = 17; break;
       case OUR_COPY: need = 26; break;
     }
@@ -178,6 +181,14 @@ std::string Gpu::run(const uint32_t* p, size_t left, int depth) {
       case LOAD_SAMPLER: e = load(a, n, SAMPLER_BASE); break;
       case INDEX_TYPE: indexType_ = a[0]; break;
       case NUM_INSTANCES: instances_ = a[0]; break;
+      case STRMOUT_BUFFER_UPDATE: {
+        uint32_t& bytes = streamed_[a[0] >> 8 & 3];
+        const uint32_t from = a[0] >> 1 & 3;
+        if (from == 0) bytes = 0;
+        else if (from == 2 && a[3]) bytes = rd32(mem_, a[3] & ~3u);
+        if (a[0] & 1 && a[1]) { wr32(mem_, a[1] & ~3u, bytes); touched(a[1] & ~3u, 4); }
+        break;
+      }
       case DRAW_INDEX_2: e = draw(a[3], true, a[1]); leaveOut(e); break;
       case DRAW_INDEX_AUTO: e = draw(a[0], false, 0); leaveOut(e); break;
       case INDIRECT_BUFFER: {
@@ -384,7 +395,7 @@ void Gpu::remember(const std::string& file) {
   notes_.trust();  // nothing in here goes to a driver by itself
 }
 
-std::string Gpu::shader(uint32_t start, const char* kind, VertexState* vertex, PixelState* pixel, const Shader*& out) {
+std::string Gpu::program(uint32_t start, const char* kind, Program*& out) {
   const uint32_t at = regs_[start] << 8, size = regs_[start + 1] << 3;
   if (!at || !size || size > 1 << 20 || uint64_t(at) + size > 1ull << 32) return std::string("a draw without a ") + kind + " shader";
   Program*& p = places_[uint64_t(at) << 32 | size];
@@ -393,6 +404,13 @@ std::string Gpu::shader(uint32_t start, const char* kind, VertexState* vertex, P
     p = &programs_[print];
     if (p->code.empty()) p->code.assign(mem_ + at, mem_ + at + size), p->name = print.substr(0, 16), p->textures = texturesOf(p->code.data(), size);
   }
+  out = p;
+  return "";
+}
+std::string Gpu::shader(uint32_t start, const char* kind, VertexState* vertex, PixelState* pixel, const Shader*& out) {
+  Program* p = nullptr;
+  if (std::string e = program(start, kind, p); !e.empty()) return e;
+  const uint32_t size = uint32_t(p->code.size());
   const Doing doing(Work::FindShaders);
   // The translation depends on what kind of texture the program has set, but only for those that this shader reads.
   for (uint32_t n = 0; n < TEXTURES; n++) {
@@ -507,6 +525,37 @@ std::vector<Gpu::Drawn*> Gpu::drawnIn(uint32_t address, uint32_t bytes) {
   }
   return all;
 }
+// Programs draw a picture with four bytes for each point and then read the same memory as one with four times as many points of one byte: a quick way to
+// make a large picture. The bytes stay, only their places in the picture change. For each 4 bytes of the new one: where they are in the old one. Null: not so.
+std::shared_ptr<const std::vector<uint32_t>> Gpu::sameBytes(const Target& t, const TextureInfo& i) {
+  const ColorFormat* c = colorFormat(t.pixels);
+  const auto bytes = [](Points p) { return p == Points::R8 ? 1u : p == Points::Rg8 ? 2u : p == Points::Rgba8 ? 4u : 0u; };  // larger numbers have their bytes in another order
+  const uint32_t a = c ? bytes(c->points) : 0, b = bytes(i.points);
+  if (!a || !b || a == b || (t.width * a) % 4 || (i.width * b) % 4) return nullptr;
+  auto [known, fresh] = sameBytes_.try_emplace({t.width, t.height, a, i.width, i.height, b, i.mode, i.swizzle});
+  if (!fresh) return known->second;
+  Level from, to;
+  Surface s;
+  s.width = t.width; s.height = t.height; s.format = c->gx2; s.mode = i.mode;
+  if (!levelOf(s, 0, from)) return nullptr;
+  s.width = i.width; s.height = i.height; s.format = i.format;
+  if (!levelOf(s, 0, to) || from.mode != to.mode || from.size != to.size || to.pitch != i.pitch) return nullptr;
+  const uint32_t swizzle = isMacro(to.mode) ? i.swizzle : 0;
+  // Goes over all words of a picture: its number, and where it is in memory. False: a word is not in one piece.
+  const auto each = [&](const Level& l, uint32_t width, uint32_t height, uint32_t unit, auto with) {
+    for (uint32_t y = 0, n = 0; y < height; y++) for (uint32_t x = 0; x < width; x += 4 / unit, n++) {
+      const uint32_t at = elementAt(l, x, y, 0, swizzle, false);
+      if (at % 4 || at + 4 > l.size) return false;
+      for (uint32_t k = 1; k < 4 / unit; k++) if (elementAt(l, x + k, y, 0, swizzle, false) != at + k * unit) return false;
+      with(n, at / 4);
+    }
+    return true;
+  };
+  std::vector<uint32_t> places(from.size / 4);
+  auto words = std::make_shared<std::vector<uint32_t>>(size_t(i.width) * i.height * b / 4);
+  if (each(from, t.width, t.height, a, [&](uint32_t n, uint32_t at) { places[at] = n; }) && each(to, i.width, i.height, b, [&](uint32_t n, uint32_t at) { (*words)[n] = places[at]; })) known->second = words;
+  return known->second;
+}
 // Did the program draw the picture that it wants to read now, or parts of it?
 std::string Gpu::drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use, Kept& kept) {
   std::vector<Drawn*> all = drawnIn(i.address, i.bytes);
@@ -548,6 +597,7 @@ std::string Gpu::drawnParts(const TextureInfo& i, const Draw& d, TextureUse& use
     // Not a part of it, but in the same memory: something from before, or its neighbour. If the program drew nothing else here, we do not know what it wants to see.
     if (!found) { if (!stranger) stranger = &t; continue; }
     const bool tall = found && one && t.width == i.width && t.height < i.height && !level;
+    if (one && !i.firstLevel && !i.firstLayer && t.address == only && !tall) if (const auto words = sameBytes(t, i)) { use.parts.push_back({t, 0, 0, 0, x->version, words}); continue; }
     if (!fits || (!tall && (t.width != size(i.width, level) || t.height != size(i.height, level)))) return notYet("reading a picture of " + std::to_string(t.width) + "x" + std::to_string(t.height) + " " + name(t.pixels) + " that it drew as a texture of " + std::to_string(i.width) + "x" + std::to_string(i.height) + ", format " + hex(i.format) + ", size " + std::to_string(level) + ", layer " + std::to_string(layer));
     use.parts.push_back({t, level - i.firstLevel, i.shape == TextureKind::Solid ? layer : layer - i.firstLayer, y, x->version});
   }
@@ -891,12 +941,104 @@ std::string Gpu::mesh(Draw& d, const std::vector<Input>& inputs, uint32_t count,
   return "";
 }
 
+namespace {
+float halfToFloat(uint32_t h) {
+  const uint32_t power = h >> 10 & 31, rest = h & 1023;
+  const float v = power == 31 ? (rest ? NAN : INFINITY) : power ? std::ldexp(float(1024 + rest), int(power) - 25) : std::ldexp(float(rest), -24);
+  return h & 0x8000 ? -v : v;
+}
+// One input of a vertex, as the graphics chip reads it and our shaders then change it (see Translator::run).
+void readInput(const Attribute& a, const VertexInput& in, const uint8_t* from, uint32_t* to) {
+  const auto bits = [](float f) { uint32_t b; memcpy(&b, &f, 4); return b; };
+  uint32_t parts[4]{};
+  const bool isSigned = in.kind == VertexInput::Sint || in.kind == VertexInput::SintToFloat || a.kind == Attribute::Snorm || a.kind == Attribute::Sint;
+  const auto cut = [&](uint32_t v, uint32_t size, bool s) { return size == 32 ? v : s ? uint32_t(int32_t(v << (32 - size)) >> (32 - size)) : v & ((1u << size) - 1); };
+  if (in.kind >= VertexInput::Packed) {
+    uint32_t all;
+    memcpy(&all, from, 4);
+    const uint32_t how = in.kind & 15;
+    for (uint32_t c = 0; c < 4; c++) {
+      const uint32_t size = c == 3 ? 2 : 10;
+      const bool s = how == VertexInput::Sint || how >= VertexInput::SintToFloat;
+      const uint32_t v = cut(all >> 10 * c, size, s);
+      parts[c] = how == VertexInput::Float ? bits(float(v) / float((1 << size) - 1)) : how == VertexInput::SintToFloat + 1 ? bits(std::max(float(int32_t(v)) / float((1 << (size - 1)) - 1), -1.0f))
+               : how == VertexInput::UintToFloat ? bits(float(v)) : how == VertexInput::SintToFloat ? bits(float(int32_t(v))) : v;
+    }
+  } else for (uint32_t c = 0; c < a.parts; c++) {
+    uint32_t v = 0;
+    memcpy(&v, from + a.bits / 8 * c, a.bits / 8);
+    v = cut(v, a.bits, isSigned);
+    if (a.kind == Attribute::Float) parts[c] = a.bits == 32 ? v : bits(halfToFloat(uint16_t(v)));
+    else if (a.kind == Attribute::Unorm) parts[c] = bits(float(v) / float((1u << a.bits) - 1));
+    else if (a.kind == Attribute::Snorm) parts[c] = bits(std::max(float(int32_t(v)) / float((1u << (a.bits - 1)) - 1), -1.0f));
+    else parts[c] = in.kind == VertexInput::UintToFloat ? bits(float(v)) : in.kind == VertexInput::SintToFloat ? bits(float(int32_t(v))) : v;
+  }
+  for (uint32_t c = 0; c < 4; c++) if (in.order[c] <= 5) to[c] = in.order[c] < 4 ? parts[in.order[c]] : in.order[c] == 5 ? 0x3F800000 : 0;
+}
+}  // namespace
+
+// The results of the vertex shader go into the program's memory. Which registers say where: as in Cemu's LatteStreamoutGPU.cpp.
+std::string Gpu::streamOut(uint32_t count, bool indexed, uint32_t indices) {
+  const Doing doing(Work::Vertices);
+  Draw d{};
+  d.primitive = regs_[VGT_PRIMITIVE_TYPE];
+  const uint32_t corners = d.primitive == 1 ? 1 : d.primitive == 2 ? 2 : d.primitive == 4 ? 3 : 0;
+  if (!corners) return notYet("stream out of primitive type " + std::to_string(d.primitive));
+  Program* p = nullptr;
+  if (std::string e = program(SQ_PGM_START_VS, "vertex", p); !e.empty()) return e;
+  if (!p->evaluator) {
+    std::string e;
+    p->evaluator = makeEvaluator(p->code.data(), p->code.size(), e);
+    if (!p->evaluator) return e + ". It is for stream out, in vertex shader " + p->name;
+  }
+  if (!p->evaluator->writes) return "";
+  VertexState state;
+  std::vector<Input> inputs;
+  if (regs_[SQ_PGM_START_FS]) if (std::string e = readFetchShader(state, inputs); !e.empty()) return e;
+  d.instances = instances_;
+  uint32_t number = 0;
+  if (std::string e = gather(d, inputs, count - count % corners, indexed, indices, number); !e.empty() || !d.count) return e;
+  Evaluation go;
+  go.vertices = d.count; go.instances = d.instances; go.first = d.firstVertex;
+  go.indices = d.indices.empty() ? nullptr : d.indices.data();
+  go.registers = &regs_[VERTEX_CONSTANTS_START];
+  for (uint32_t n = 0; n < 16; n++) {
+    const uint32_t *r = &regs_[VERTEX_BLOCKS + 7 * n], size = std::min(r[1], 0xFFFFu) + 1;
+    if (r[0] && uint64_t(r[0]) + size <= 1ull << 32) go.blocks[n] = {mem_ + r[0], size};
+  }
+  for (const Attribute& a : d.attributes) go.inputs |= 1u << a.slot;
+  go.fetch = [&](uint32_t vertex, uint32_t instance, uint32_t (*to)[4]) {
+    for (const Attribute& a : d.attributes) readInput(a, state.inputs[a.slot], a.perInstance ? &d.perInstance[size_t(instance) * d.instanceStride + a.offset] : &d.vertices[size_t(vertex) * d.stride + a.offset], to[a.slot]);
+  };
+  uint64_t written[4]{};
+  for (uint32_t n = 0; n < 4; n++) {
+    if (!(p->evaluator->writes >> n & 1)) continue;
+    const uint32_t start = regs_[VGT_STRMOUT_BUFFER_BASE_0 + 4 * n] << 8, size = regs_[VGT_STRMOUT_BUFFER_SIZE_0 + 4 * n] << 2, stride = regs_[VGT_STRMOUT_VTX_STRIDE_0 + 4 * n] << 2;
+    if (!start || uint64_t(start) + size > 1ull << 32) return "stream out into a buffer that the program did not set";
+    if (!stride) return "stream out without the size of a vertex";
+    if (streamed_[n] >= size) continue;  // it is full
+    const uint32_t room = (size - streamed_[n]) / (stride * corners) * (stride * corners);  // only whole triangles
+    go.out[n] = {mem_ + start + streamed_[n], room, stride};
+    written[n] = std::min<uint64_t>(room, uint64_t(go.vertices) * go.instances * stride);
+  }
+  if (std::string e = p->evaluator->run(go); !e.empty()) return e + ". It is for stream out, in vertex shader " + p->name;
+  for (uint32_t n = 0; n < 4; n++) if (written[n]) {
+    touched((regs_[VGT_STRMOUT_BUFFER_BASE_0 + 4 * n] << 8) + streamed_[n], written[n]);
+    streamed_[n] += uint32_t(written[n]);
+  }
+  streams++;
+  return "";
+}
+
 std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
   if (!count || !instances_) return "";
   if (count > 1 << 24) return "a draw with too many vertices";
   Draw d{};
   fresh_ = nullptr;
   const uint32_t clip = regs_[PA_CL_CLIP_CNTL], mode = regs_[PA_SU_SC_MODE_CNTL], z = regs_[DB_DEPTH_CONTROL], control = regs_[CB_COLOR_CONTROL], mask = regs_[CB_TARGET_MASK];
+  if (regs_[VGT_GS_MODE] & 3) return notYet("geometry shaders");
+  if (regs_[VGT_STRMOUT_EN] & 1) if (std::string e = streamOut(count, indexed, indices); !e.empty()) return e;
+  if (clip & 1 << 22) return "";  // the rasterizer is switched off: nothing can be seen of it
   // Say no to everything that would change the picture and that we do not do yet.
   if (regs_[DB_ALPHA_TO_MASK] & 1 && !rougher("transparency made of small dots (alpha to mask) is drawn without the dots")) return notYet("alpha to mask");
   if (control & 2) return notYet("one color for several pictures");
@@ -904,9 +1046,6 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
   if (const uint32_t state = regs_[DB_RENDER_CONTROL] >> 24) return state == 5 ? depthToColor() : notYet("drawing in the special state " + std::to_string(state));
   // Each side of a triangle may be filled, or drawn as lines or points. What is left out anyway does not matter.
   if (mode >> 3 & 3 && ((!(mode & 1) && (mode >> 5 & 7) != 2) || (!(mode & 2) && (mode >> 8 & 7) != 2)) && (d.primitive = regs_[VGT_PRIMITIVE_TYPE]) >= 4) return notYet("polygons drawn as lines or points");
-  if (clip & 1 << 22) return notYet("drawing with the rasterizer switched off");
-  if (regs_[VGT_GS_MODE] & 3) return notYet("geometry shaders");
-  if (regs_[VGT_STRMOUT_EN] & 1) return notYet("stream out");
   d.primitive = regs_[VGT_PRIMITIVE_TYPE];
   if (d.primitive == 2 || d.primitive == 3 || d.primitive == 0x12) { if ((regs_[PA_SU_LINE_CNTL] & 0xFFFF) > 8) return notYet("lines wider than a point"); }
   else if (d.primitive != 1 && (d.primitive < 4 || d.primitive > 6) && d.primitive != 0x13 && d.primitive != 0x14) return notYet("primitive type " + std::to_string(d.primitive));
@@ -957,10 +1096,15 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
     d.front = side(z >> 8, regs_[DB_STENCILREFMASK]);
     d.back = z & 0x80 ? side(z >> 20, regs_[DB_STENCILREFMASK_BF]) : d.front;
   }
+  bool sides = false;  // the back of the triangles gets a drawing of its own
+  float backSteep = 0, backSteps = 0;
+  bool backOffset = false;
   if (mode & 0x3800 && d.depth.address) {  // Vulkan has one offset for both sides of a triangle
     const bool lines = d.primitive < 4, front = mode & 0x800, back = mode & 0x1000;
     const uint32_t* r = &regs_[PA_SU_POLY_OFFSET_FRONT_SCALE];
-    if (lines ? mode & 0x2000 : !(mode & 3) && (front != back || (front && (r[0] != r[2] || r[1] != r[3])))) return notYet(lines ? "points or lines with an offset" : "a polygon offset for one side only");
+    if (lines && mode & 0x2000) return notYet("points or lines with an offset");
+    sides = !lines && !(mode & 3) && (front != back || (front && (r[0] != r[2] || r[1] != r[3])));
+    backOffset = back; backSteep = asFloat(r[2]) / 16; backSteps = asFloat(r[3]);
     if (!lines && mode & 1) r += 2;
     d.offset = !lines && (mode & 1 ? back : front);
     d.offsetSteep = asFloat(r[0]) / 16; d.offsetSteps = asFloat(r[1]); d.offsetMost = asFloat(regs_[PA_SU_POLY_OFFSET_CLAMP]);
@@ -978,9 +1122,28 @@ std::string Gpu::draw(uint32_t count, bool indexed, uint32_t indices) {
   size_t targets = 0;
   for (const Canvas& c : d.colors) if (c.target.address) on[targets++] = c.target;
   if (d.depth.address && (d.depthWrite || d.stencil)) on[targets++] = d.depth;
-  draws++;
-  { const Doing doing(Work::Drawing); if (std::string e = renderer_.draw(d); !e.empty()) { draws--; return e; } }
+  std::optional<Draw> other;
+  if (sides) {
+    if (d.mesh && !d.meshKept) {  // the first drawing gives it to the renderer
+      std::vector<uint8_t> vertices; std::vector<uint32_t> indices;
+      vertices.swap(d.vertices); indices.swap(d.indices);
+      other = d;
+      vertices.swap(d.vertices); indices.swap(d.indices);
+      other->meshKept = true;
+    } else other = d;
+    d.cullBack = true;
+    other->cullFront = true; other->offset = backOffset; other->offsetSteep = backSteep; other->offsetSteps = backSteps;
+  }
+  const auto give = [&](Draw& x) -> std::string {
+    const Doing doing(Work::Drawing);
+    draws++;
+    std::string e = renderer_.draw(x);
+    if (!e.empty()) draws--;
+    return e;
+  };
+  if (std::string e = give(d); !e.empty()) return e;
   if (fresh_) fresh_->given = true;
+  if (other) if (std::string e = give(*other); !e.empty()) return e;
   for (size_t k = 0; k < targets; k++) drawnOn(on[k]);
   return "";
 }

@@ -189,7 +189,7 @@ int command(int argc, char** argv, const Host& host) {
   Program program;
   const bool fast = what == "play";
   std::string game, saves, until;
-  bool messages = false, list = false, skip = false, background = false, first = false, atOnce = false;
+  bool messages = false, list = false, skip = false, background = false, first = false, atOnce = false, smooth = false;
   uint32_t slowly = 0;
   bool fewMixes = false;
   uint32_t limit = 60;
@@ -213,6 +213,7 @@ int command(int argc, char** argv, const Host& host) {
     else if (a == "at-once") atOnce = true;
     else if (a.rfind("driver=", 0) == 0 && host.openDriver) driver = a.substr(7);
     else if (a == "background") background = true;
+    else if (a == "smooth") smooth = true;
     else if (a == "few-mixes") fewMixes = true;
     else if (a.rfind("slowly=", 0) == 0) slowly = uint32_t(strtoul(a.c_str() + 7, nullptr, 10));
     else if (a.rfind("until=", 0) == 0) until = a.substr(6);
@@ -237,6 +238,7 @@ int command(int argc, char** argv, const Host& host) {
 
   static std::atomic<Graphics*> drawing{nullptr};  // it lives until the end of the run
   static SlowPictures slowPictures;
+  static std::function<std::string(bool)> whySlow;  // set before the program starts, and no picture is made before that
   drawing = nullptr;
   std::string notes;  // the file for translated shaders
   std::unique_ptr<gfx::Renderer> renderer;
@@ -288,9 +290,10 @@ int command(int argc, char** argv, const Host& host) {
     renderer->pictureDone = [vulkan, &host] {
       const Graphics* g = drawing;
       const auto& m = vulkan->made;
-      slowPictures.done({g ? g->gpu.shadersMade.load() : 0, m.ways, m.textures, m.memory, m.missed});
+      slowPictures.done({g ? g->gpu.shadersMade.load() : 0, m.ways, m.textures, m.memory, m.missed}, whySlow);
       if (host.pictureDone) host.pictureDone();
     };
+    if (smooth) vulkan->smooth(true);
     if (host.started) host.started(vulkan);
     if (first) {  // get everything ready that the last runs needed. A driver that hangs must not keep the user out for ever
       const auto began = std::chrono::steady_clock::now();
@@ -311,6 +314,7 @@ int command(int argc, char** argv, const Host& host) {
   // millisecond: long next to the work of changing turns, and short for the thread that something waits for.
   constexpr uint32_t TURN = 10000;
   System console(rpx, mem, {});
+  whySlow = [&console](bool slow) { return console.longestIn(slow); };
   console.setRunner([&](State& s) {
     if (!fast) {
       HostRounding hr(s);
@@ -429,6 +433,7 @@ int command(int argc, char** argv, const Host& host) {
     if (vulkan) {
       auto& m = vulkan->made;
       static uint32_t waysBefore, timeBefore;
+      if (m.between) say(text, "  smooth motion made %u pictures between the program's own, since the start\n", m.between.load());
       const uint32_t ways = m.ways, time = m.wayTime;
       say(text, "  %s\n  new ways of drawing since then: %u, prepared in %.0f ms, the slowest since the start in %.0f ms. Since the start: %u drawings missing for a moment, a picture waited %u times, asked for graphics memory %u times. Remembered from the last runs: %u shaders, %u ways of drawing, %u of them ready\n",
               slowPictures.report().c_str(), ways > waysBefore ? ways - waysBefore : 0, (time > timeBefore ? time - timeBefore : 0) / 1000.0, m.slowestWay / 1000.0, m.missed.load(), m.waited.load(), m.memory.load(), g ? g->gpu.shadersRemembered.load() : 0, m.remembered.load(), m.early.load());
@@ -465,7 +470,7 @@ int command(int argc, char** argv, const Host& host) {
   };
   if (host.controls) host.controls({[report] { report(true); }, [&console](bool on) { console.pause(on); }, [&console, vulkan]() -> Host::Numbers {
     Graphics* g = drawing;
-    return {console.seconds(), vulkan ? vulkan->swaps() : 0, g ? uint64_t(g->gpu.draws) : 0, g ? uint64_t(g->gpu.leftOut) : 0};
+    return {console.seconds(), vulkan ? vulkan->swaps() : 0, g ? uint64_t(g->gpu.draws) : 0, g ? uint64_t(g->gpu.leftOut) : 0, vulkan ? vulkan->made.between.load() : 0};
   }});
   if (vulkan) console.whileResting = [vulkan, &renderer] { std::string e = renderer->settle(); return e.empty() ? vulkan->again() : e; };
   static std::mutex windowing; static bool closed; closed = false;  // like in the app: nobody touches the window after the end

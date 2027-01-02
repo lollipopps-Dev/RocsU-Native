@@ -43,8 +43,8 @@ program() { # source, name, options...
 }
 program system.c system; program more.c more; program extra.c extra; program counts.c counts; program counts.c news -DNEWS
 program triangle.c triangle; program triangle.c triangle-wrong -DWRONG; program triangle.c triangle-shader -DSHADER; program triangle.c triangle-srgb -DSRGB; program triangle.c triangle-again -DAGAIN; program triangle.c triangle-often -DOFTEN; program triangle.c triangle-late -DLATE
-program cube.c cube; program cube.c cube-wrong -DWRONG; program cube.c cube-later -DLATER
-program textured.c textured; program textured.c textured-wrong -DWRONG; program textured.c heavy -DHEAVY; program textured.c textured-tall -DTALL; program textured.c textured-floats -DFLOATS
+program cube.c cube; program cube.c cube-wrong -DWRONG; program cube.c cube-later -DLATER; program cube.c cube-half -DPACE=2
+program textured.c textured; program textured.c textured-wrong -DWRONG; program textured.c heavy -DHEAVY; program textured.c textured-tall -DTALL; program textured.c textured-floats -DFLOATS; program textured.c textured-bytes -DBYTES
 program states.c states; program states.c states-wrong -DWRONG; program states.c states-leaveout -DLEAVEOUT
 program cores.c cores; program tls.c tls; program sound.c sound; program late.c late; program stream.c stream; program mix.c mix; program pad.c pad
 program boot.c boot; program boot.c boot-stuck -DSTUCK; program boot.c boot-early -DEARLY; program boot.c boot-busy -DBUSY

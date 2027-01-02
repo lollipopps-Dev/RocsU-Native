@@ -5,6 +5,24 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.15-d (build 44)
+
+**The Wind Waker HD and Minecraft: Story Mode can look like 60 pictures a second: new "Smooth motion". The see-through pipe in SUPER MARIO 3D WORLD gets its missing part. And LEGO City should stop less when it loads.**
+
+**You do not need to build your games again** if you built them with 0.0.14-i or newer.
+
+- **Smooth motion (new, on by default):** The Wind Waker HD and Minecraft: Story Mode are made for 30 pictures a second. The game itself counts on that, so making the game itself run at 60 would most likely make everything happen twice as fast. Instead, RocsU now makes one more picture between every two of the game, so that the screen shows 60. The number in the corner says both, for example "60 (30 by the game)". **Please know:** the buttons still react as at 30, and the picture comes a little later (about one 60th of a second). Around things that move very fast, you may see small mistakes. You can turn it off: Back button, then "Smooth motion". It does nothing in games that already run at 60
+- **The Wind Waker HD:** two kinds of drawings that RocsU left out are drawn now: pictures that the game reads in another form than it drew them, and things that are moved a little away from the surface they lie on
+- **SUPER MARIO 3D WORLD, the pipe:** the game lets the graphics chip calculate shapes and keep them for later ("stream out"). RocsU left that out until now, so some things were drawn with old or empty shapes. Now RocsU does it. We think that this is what the pipe needs, but we have not seen it ourselves
+- **SUPER MARIO 3D WORLD, the short flash:** we have **not** found the reason. The missing shapes may be part of it
+- **LEGO City, the start of cutscenes:** LEGO City copies memory thousands of times for one picture, and during every copy the other two processor cores had to wait. Now they go on. In our own test, the waiting fell to about a third. We think that this is the stop of 0.16 seconds in your log. If not, the log now names the functions that took the time
+- **LEGO City, things that appear late:** the first time that something new is on screen, the graphics driver needs a moment to get it ready, about 0.06 seconds for each. One more helper does this now, and they hurry while something is missing. The first time can still be visible. RocsU remembers it, so the next time should be fine
+- **LEGO City, "Save in progress":** the game draws this message itself, and we have found no mistake in its place. We cannot say for sure that it is the same on a Wii U
+- **Minecraft: Story Mode, blurry clothes and blocks:** **not** repaired. The game asks for sharp textures, and RocsU reads them that way, so we do not know yet where the blur comes from
+
+**Tested:** on Linux, also with an emulated ARM64 processor: made pictures compared with the right ones for slow, fast and turning things; stream out and the other new drawings compared with pictures that we calculated separately; the copies with three cores; and all older tests. The app starts and shows the new choice in an Android emulator, but that emulator does not show game pictures, so Smooth motion is not tested inside the app.
+**Not tested:** a real device, and the real games. How much battery Smooth motion costs on the Thor is not measured.
+
 ## 0.0.15-c (build 43)
 
 **The Wind Waker HD gets a keyboard, which is where it stopped. SUPER MARIO 3D WORLD gets smoother light. And loading files should hold up games less.**

@@ -79,6 +79,7 @@ is missing or wrong. The version after 0.0.2-a must say: uninstall 0.0.2-a first
 - Look inside a program: `build/pc/rocsu-cli info file.rpx`
 - Paired singles against Cemu: `scripts/compare_with_cemu.sh`. Picture layouts against Cemu and decaf-emu: `scripts/compare_tiling.sh` (after every change of `tiling.cpp`)
 - After changing `tests/shaders/*.h`: `scripts/make_test_shaders.py` (needs clang, opt and llc 18; the results are committed)
+- After changing `runtime/gfx/steps/*.comp`: `scripts/make_steps.sh` (needs glslang-tools; the result is committed)
 - Before every commit: `scripts/check_forbidden.sh`
 
 Tests that must stay strict: a new instruction goes in `core/ppc/opcodes.def`, the interpreter and the translator;

@@ -1,0 +1,11 @@
+#version 450
+// The same bytes, seen as a picture of another kind: each word comes from the place that the table says.
+layout(local_size_x = 64) in;
+layout(binding = 4) readonly buffer From { uint from[]; };
+layout(binding = 5) writeonly buffer To { uint to[]; };
+layout(binding = 6) readonly buffer Table { uint table[]; };
+layout(push_constant) uniform Push { uint words; };
+void main() {
+  const uint n = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * 65536;
+  if (n < words) to[n] = from[table[n]];
+}
