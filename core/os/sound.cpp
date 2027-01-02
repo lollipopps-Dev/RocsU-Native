@@ -222,7 +222,7 @@ void startPiece(System& o) {
       v.newState = v.newSpeed = v.newPart = false; v.newPlace = 0;
       takeOver(v);
     }
-    const uint32_t start = v.protectedBy ? v.asked.start : v.playing.start;  // the program may count from another start already
+    const uint32_t start = v.asked.start;  // the program may count from another start already
     if (v.playing.state == 1) {
       if (v.playing.format == ADPCM && int32_t(v.playing.at) < 0) o.soundCounts.below++;
       fromBelow(v.playing);

@@ -5,6 +5,17 @@ Made by **Lollipopps-Dev**.
 The newest version is at the top. When a new version is added here and all tests pass, GitHub publishes it by itself.
 Heading format: `## version (build number)`. The build number goes up by one every time.
 
+## 0.0.15-f (build 46)
+
+**A small repair for the sound. Everything new from 0.0.15-e is in it, too: please read its list below.**
+
+**You do not need to build your games again** if you built them with 0.0.14-i or newer.
+
+- **All games, sound that plays from a stream:** a game can tell the sound chip to count the place in a sound from another point. If the next piece of sound began right after that, RocsU told the game a wrong place. A game that asks for it could then play a wrong piece of music or speech for a moment. We do not know if you have ever heard it: one of our own tests found it, by chance
+
+**Tested:** on Linux, also with an emulated ARM64 processor. A new check found the mistake in the old version, and passes now. All older tests pass, too.
+**Not tested:** a real device, and the real games.
+
 ## 0.0.15-e (build 45)
 
 **The GamePad's picture can be on the second screen. Smooth motion rests when a game is not steady, and each game remembers its own setting. The Wind Waker HD needs much less work for each picture. And many repairs that need your eyes.**

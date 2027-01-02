@@ -118,7 +118,8 @@ static void sound(void) {
   Voice* v = AXAcquireVoice(5, 0, 0); CHECK(v);
   Offsets o = {10, 1, 100, 2000, 0, samples}, now; AXSetVoiceOffsets(v, &o); CHECK(AXCheckVoiceOffsets(&o));
   AXSetVoiceLoopOffset(v, 200); AXSetVoiceEndOffset(v, 3000); AXGetVoiceOffsets(v, &now); CHECK(now.loop == 200 && now.end == 3000 && now.at == 0);
-  AXSetVoiceSamplesAddr(v, samples + 64); AXGetVoiceOffsets(v, &now); CHECK(now.start == samples + 64 && now.at == (u32)-64 && now.end == 3000 - 64);  /* the same sound, counted from another place */
+  waitPieces(3); AXSetVoiceSamplesAddr(v, samples + 64); AXGetVoiceOffsets(v, &now); CHECK(now.start == samples + 64 && now.at == (u32)-64 && now.end == 3000 - 64);  /* the same sound, counted from another place */
+  waitPieces(3); AXGetVoiceOffsets(v, &now); CHECK(now.start == samples + 64 && now.at == (u32)-64 && now.end == 3000 - 64);  /* and still so after the next pieces of sound */
   o.start = (void*)0x1FFFFF00; CHECK(!AXCheckVoiceOffsets(&o));
   voice = v;
   CHECK(AXVoiceBegin(v) == 1 && AXVoiceBegin(v) == 2 && !AXVoiceIsProtected(v)); run(0, other, 0); CHECK(join(0) == 3); waitPieces(2); CHECK(protectedInside);
