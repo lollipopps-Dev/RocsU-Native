@@ -637,8 +637,9 @@ std::string Vulkan::makeImage(uint32_t width, uint32_t height, Pixels pixels, Im
 std::string Vulkan::waitFor(Frame& f) {
   if (!f.running) return "";
   const Doing doing(Work::Chip);
-  const VkResult r = vk.WaitForFences(device_, 1, &f.done, VK_TRUE, 5'000'000'000ull);
-  if (r == VK_TIMEOUT) return "graphics: the graphics chip did not finish in 5 seconds";
+  const uint64_t seconds = checked_ ? 60 : 5;  // Vulkan's checker is for tests, and there the processor often plays the chip, with other work beside it
+  const VkResult r = vk.WaitForFences(device_, 1, &f.done, VK_TRUE, seconds * 1'000'000'000);
+  if (r == VK_TIMEOUT) return "graphics: the graphics chip did not finish in " + std::to_string(seconds) + " seconds";
   TRY(check(r, "waiting for the graphics chip"));
   f.running = false;
   if (uint64_t t[2]; tick_ > 0 && vk.GetQueryPoolResults(device_, f.clock, 0, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
